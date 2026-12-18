@@ -77,8 +77,8 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | T1 | #3245 The ledger concurrency failures are reproduced under load and fixed at their cause, or proven test timing and made deterministic |  | hard |  |  | done |  | 3283 | r1 tests+code: 1 Mod, 3 Low fixed (58b5e8d8 + lead 2022b781), verified by manager | 2026-12-17T19:13-08:00 | 1d | merged 0e51054ee; #3245 closed |
 | T2 | #3244 `compute-derivatives.test.ts` is inside the default typecheck with its errors fixed |  | implement |  |  | done |  | 3277 | r1 types+code+tests: 2 Minor fixed (ee3d9501), verified by manager (178 pass) | 2026-12-17T19:09-08:00 | 4h | merged 4bf43398e; #3244 closed |
 | T4 | #3154 The onboarding workflow parity check compares a PR against the deployed copy at its base, strict on pushes |  | implement |  |  | done |  | 3273 | r1 panel: 1 Imp (redesign), 8 Mod/Minor fixed (a270debc); r2 delta: 1 Mod, 1 Minor fixed (ef49e08f), verified by manager | 2026-12-17T17:43 | 1d | merged ; #3154 closed; F2 unblocked |
-| T5 | #2666 Eight re-pull test headers are proven by mutation or narrowed |  | implement |  | claude-worker | review |  | 3295 | r1 panel: settle 1 Imp 2 Minor; audit 1 Mod 4 Low | 2026-12-17T20:13-08:00 | 20h | fix round on Claude Opus medium; delta check by manager |
-| D1 | #3228 A daily sweep reports a merged dataset PR left untagged; re-dispatch only under a new owner switch and only on an unmoved `main` |  | hard |  | claude-worker | review | F1b | 3296 | r1 panel: 1 Crit (workerd redirect), 3 Imp, 2 Mod, 5 Low/Minor to fix | 2026-12-17T23:20-08:00 | 12h | fix round on Claude Opus high; delta review after |
+| T5 | #2666 Eight re-pull test headers are proven by mutation or narrowed |  | implement |  |  | done |  | 3295 | r1 panel: settle 1 Imp 2 Minor; audit 1 Mod 4 Low; fixed (9ff118ac), verified by manager (19 settle tests pass) | 2026-12-17T20:13-08:00 | 20h | merged ; #2666 and #3286 closed |
+| D1 | #3228 A daily sweep reports a merged dataset PR left untagged; re-dispatch only under a new owner switch and only on an unmoved `main` |  | hard |  |  | done | F1b | 3296 | r1 panel fixed (23aafdac); r2 delta: 3 Minor fixed (390ce83c), verified by manager | 2026-12-17T23:20-08:00 | 12h | merged ; #3228 closed; POST: owner decides PR_MERGE_TAG_SWEEP_DISPATCH_ENABLED |
 | D2 | #3236 The strip script pages the whole catalog and fails loudly on truncation |  | simple |  |  | done |  | 3282 | r1 code+errors+tests: 2 Imp, 1 Mod fixed (2658f362), verified by manager (52 pass) | 2026-12-17T19:35-08:00 | 2h | merged 6ff27271f; #3236 closed |
 | D3 | #3195 `admin doctor` fix mode under `--json` prints exactly one JSON document |  | simple |  |  | done |  | 3284 | r1 code+tests: 1 Med, 3 Low fixed (4f5be50f), verified by manager (15 pass) | 2026-12-17T20:13-08:00 | 2h | merged 5b9258bf5; #3195 closed |
 | D4 | #3167 The Zarr source check reads a truncated listing as unverifiable; the other two readers are pinned by tests |  | implement |  |  | done |  | 3288 | r1 code+errors+tests+comments: 2 Mod, 1 Low fixed (575a2790), verified by manager (all card gates incl. compute-pipeline 73 pass) | 2026-12-17T21:10-08:00 | 4h | merged 1dee912aa; #3167 closed |
@@ -89,9 +89,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | E2c | #3155 The docs.nemar.org page for records.json |  | simple |  |  | todo | E2a,E2b |  |  |  | 4h |  |
 | E3 | #1977 Delivered by #1978 (ADR 0114); the lead records a staging clone and annex get, or moves #1977 to 0.11.0 if staging holds no such dataset |  | lead |  |  | todo |  |  |  |  | 4h |  |
 | E5 | #1545 nm000110 requeued and the catalog swept for collapsed stores |  | lead |  |  | todo |  |  |  |  | 4h |  |
-| L2 | #3259 Measure the stamp-to-job join; close or ask per ruling 1 |  | lead |  |  | todo |  |  |  |  | 2h |  |
-| L3 | #2975 Measure the data host's D1 overloads since ADR 0173 (read-only) |  | lead |  |  | todo |  |  |  |  | 2h |  |
-| L4 | #1806 Break down the NULL-verdict cohort by reason (read-only) |  | lead |  |  | todo |  |  |  |  | 2h |  |
+| L2 | #3259 Measure the stamp-to-job join; close or ask per ruling 1 |  | lead |  |  | done |  |  |  |  | 2h | #3259 closed (keep the join) |
+| L3 | #2975 Measure the data host's D1 overloads since ADR 0173 (read-only) |  | lead |  |  | done |  |  |  |  | 2h | bursts gone: 54 and 232/day after 0.10.75, no 10-min burst >500; comment on #2975 |
+| L4 | #1806 Break down the NULL-verdict cohort by reason (read-only) |  | lead |  |  | done |  |  |  |  | 2h | measured on #1806: 202 never attempted, 153 no verdict, 43 zero-store; sweep stalled since 12-13 (#3300) |
 | L5 | #3104 Count unchecked mirror files by reason word and dataset (read-only) |  | lead |  |  | todo |  |  |  |  | 2h |  |
 | L7 | #1286, #3228 Read ISO-shaped expiry counts (before A1 merges) and the dataset merge rate (before D1 merges) |  | lead |  |  | done |  |  |  | 2026-12-17T17:43-08:00 | 2h | expiry shapes (225/1/0) and merge rate (max 8, median 3 per 72 h): D1 caps stand |
 | B5 | #3255 nm000105 fixed in a patch version (owner merge), revalidated, C2 move |  | lead |  |  | todo |  |  |  |  | 1h |  |
@@ -100,7 +100,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | M1 | Merge `dev` into the epic (dispatched when `dev` moves, and before GATE) |  | simple |  |  | done |  | 3294 | r1 merge integrity: clean (two parents; diff equals dev's; both sides kept; version from dev's bot) | 2026-12-17T22:50-08:00 | 2h | merged (merge commit); epic contains dev incl. #3292 |
 | C1 | Checkpoint: outline cards E1, E4, E6 completed from L3-L5; anticipation pass |  | lead |  |  | todo | L3,L4,L5 |  |  |  | 1d |  |
 | F2 | #3260 The observation schema and queue template are vendored at a pinned nemar-process commit with a drift check |  | implement |  |  | done | T4 | 3278 | r1 code+errors+tests+comments: 1 Imp, 3 Mod, 1 residual fixed (922d21ba), verified by manager | 2026-12-17T19:35-08:00 | 1d | merged 311b3eb9e; #3260 closed |
-| T3 | #3182, #2332 unit-pure shard 1's Miniflare deaths are diagnosed and fixed or quarantined with a measured cause |  | hard |  | claude-worker | active | F2 |  |  | 2026-12-17T23:20-08:00 | 2d | on Claude Opus high (sole writer; Codex stopped 23:29) |
+| T3 | #3182, #2332 unit-pure shard 1's Miniflare deaths are diagnosed and fixed or quarantined with a measured cause |  | hard |  |  | review | F2 | 3297 | r1: 1 Crit, 1 Imp, 3 Mod fixed (5a67a92d), verified by manager | 2026-12-17T23:20-08:00 | 2d | merge on green |
 | E1 | #2975 A parallel downloader of one dataset no longer overloads D1 for everyone (partly landed as ADR 0173; dropped if L3 shows the bursts gone) |  | hard |  |  | outline | C1,E2a |  |  |  | 12h |  |
 | E4 | #1806 Every served store has a verdict and an absent one shows as unverified |  | implement |  |  | outline | C1,D1 |  |  |  | 1d |  |
 | E6 | #3104 The largest unchecked-mirror-file reasons are measured and their readers fixed |  | implement |  |  | outline | C1 |  |  |  | 12h |  |
@@ -116,6 +116,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | H1 | Identifier scanner starts without dependencies (#3290; hotfix .github#192 pins CLI 5db55015) |  | implement | none |  | done | none | 3292 | r1 code+tests+errors: 1 Imp, 2 Mod fixed (ae010502), verified by manager (lazy-import mutation fails) |  | 4h | merged to dev 693b55658 (owner-authorized); POST: repin .github#192 to the release, delete the tag, close #3290 |
 | R1 | Runner or host interruption is the platform's failure and retries (#3291) |  | implement | none |  | done | none | 3293 | r1 panel fixed (bd80e998); r2 delta 1 Mod + 1 Minor fixed (e48b7f1d), verified by manager (mutation caught) | 2026-12-17T22:30-08:00 | 1d | merged bb34b6b5; #3291 open until the R1p runner release |
 | R1p | nemar-process: runner reports its own stop as runner_stopping |  | implement | none |  | review | none | 217 | r1: 3 Imp, 2 Mod + ruling fixed (5199dca3, ab07888a: drift parser resolves constants), verified by manager | 2026-12-17T22:30-08:00 | 6h | draft; POST: repin nemar-cli pin from epic commit bb34b6b5 to the 0.10.79 release, then owner merges and releases the runner |
+| S2 | #3300 The zarr fidelity sweep completes its daily run again |  | hard |  |  | todo |  |  |  |  |  | card written by lead (L4 finding) |
 
 ## Questions
 
@@ -123,6 +124,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 |---|---|---|---|---|---|---|---|
 | Q1 | - | A5/A3 add account-copy sentences: parity vs website staging stays red until W2 mirrors them (ADR 0046; precedent #2915). Merge into the epic with only that test red? | Allow, only that test red (Recommended) / Hold until W2 copy is on staging | none | 2026-12-18T12:00 | answered | Allow, only that test red (owner, 2026-12-17T17:58-08:00) |
 | Q3 | - | Merge nemarDatasets/.github#191 (records provenance fields + --missing backfill; reviewed twice, CI green) and then run the missing-records backfill? | Merge, then dry run first (Recommended) / Merge only / Hold | none | 2026-12-19T17:00:00-08:00 | open |  |
+| Q4 | - | L2 (#3259): the stamp-to-job join is a primary-key lookup (514 stamps, 384 jobs); server timing not measured. Add a nullable image_digest stamp column, or keep the join? | Keep the join, close #3259 (Recommended) / Add the column / Measure server timing first | none | 2026-12-19T17:00:00-08:00 | answered | Keep the join, close #3259 (owner, 2026-12-18T00:13-08:00) |
 
 ## Proposals
 
