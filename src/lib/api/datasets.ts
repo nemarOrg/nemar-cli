@@ -8,6 +8,7 @@
 
 import type {
   CollaboratorAccess,
+  CollaboratorGithubRoleUpdate,
   CollaboratorGrantDecision,
   CollaboratorInviteResponse,
   CollaboratorListItem,
@@ -808,7 +809,12 @@ export async function changeCollaboratorAccess(
   datasetId: string,
   username: string,
   decision: CollaboratorGrantDecision,
-): Promise<{ dataset_id: string; user_id: number; access?: CollaboratorAccess }> {
+): Promise<{
+  dataset_id: string;
+  user_id: number;
+  access?: CollaboratorAccess;
+  github?: CollaboratorGithubRoleUpdate;
+}> {
   return request(
     `/datasets/${datasetId}/collaborators/${usernamePathStep(username)}/access`,
     { method: "PUT", body: JSON.stringify(decision) },

@@ -141,7 +141,7 @@ export interface RecipeTraits {
   inputs: readonly RecipeInput[];
   /** The executors the recipe may be dispatched to; a dispatch to another is refused. */
   executors: readonly RecipeExecutor[];
-  /** The daily dispatcher dispatches a recipe only while this is true. */
+  /** The daily dispatcher and the runner feed dispatch a recipe only while this is true. */
   autoDispatch: boolean;
   /**
    * The entry stands for a recipe that does not exist yet, or whose numbers nobody has verified. No

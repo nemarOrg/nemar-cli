@@ -109,9 +109,10 @@ import { DatasetNotPublicError, buildPageBundle } from "../services/page-bundle"
 import { loadPublicGate, resolveVersionCached } from "../services/public-gate";
 import {
   type ManifestUnavailable,
+  S3ReadError,
   generatePresignedGetUrl,
   isS3ReadRefusal,
-  loadRecords,
+  loadRecordsWithEtag,
   loadSummary,
   resolveArchiveKey,
   s3OptionsFromEnv,
@@ -2006,72 +2007,108 @@ dataRoutes.get("/:datasetId/:version/summary.json", (c) => {
   return summaryJsonHandler(c.env, datasetId, version);
 });
 
+export const RECORDS_CACHE_PREFIX = "/__nemar-internal/records/v1/";
+
+/** Build the configured-host cache key for one resolved records artifact. */
+export function recordsCacheKey(host: string, datasetId: string, version: string): string {
+  return `https://${host}${RECORDS_CACHE_PREFIX}${encodeURIComponent(datasetId)}/${encodeURIComponent(version)}`;
+}
+
 /**
- * GET /<id>/<version>/records.json -> static-passthrough records artifact (#615).
- *
- * Sibling to summary.json. Emitted by the central generate-records workflow
- * on `nemarDatasets/.github` at S3 key `<id>/version/v<X.Y.Z>-records.json`
- * (an array of neuroschema `record` docs, one per primary signal
- * file). The emitter owns the shape contract; this handler serves the bytes
- * verbatim. Same cache policy as summary.json: immutable per (id, version),
- * so a long s-maxage; a missing artifact is `no-store` 404 (no negative
- * caching) so a freshly-published records.json appears on the next request.
+ * GET /<id>/<version>/records.json serves <id>/version/v<version>-records.json from S3.
+ * The emitter owns the neuroschema record array shape and can regenerate it in place.
+ * The versioned edge copy stores a strong ETag ("sha256:<hex>" of the served bytes,
+ * computed on the S3 read) and expires after max-age=3600. Clients receive
+ * max-age=300, s-maxage=3600, stale-while-revalidate=86400 and X-Nemar-Cache: hit|miss.
+ * If-None-Match uses weak comparison and accepts lists or *. A 304 keeps the ETag
+ * and Cache-Control. Cloudflare edge compression may deliver W/"sha256:...".
+ * Clients comparing hashes strip W/ first. A 404 or error is no-store and never
+ * cached. Oversized bodies stream without an ETag or edge caching.
  */
 async function recordsJsonHandler(
   env: Bindings,
+  request: Request,
   datasetId: string,
   versionParam: string,
+  defer: Defer | undefined,
 ): Promise<Response> {
-  const dataset = await loadPublicGate(env, datasetId);
-  if (!dataset) return notFound("Dataset not found", undefined, true);
+  // "The data plane's public gate answer is cached, and purged when a dataset stops being public"
+  // requires the public gate before any response cache lookup.
+  if (!(await loadPublicGate(env, datasetId)))
+    return notFound("Dataset not found", undefined, true);
 
   const resolved = await resolveVersion(env.DB, datasetId, versionParam);
   if (!resolved.ok) return notFound("Version not found", undefined, true);
 
-  let raw: string | null;
-  try {
-    raw = await loadRecords(s3OptionsFromEnv(env), datasetId, resolved.version);
-  } catch (err) {
-    console.error(
-      `[data] records fetch failed dataset=${datasetId} version=${resolved.version}:`,
-      err instanceof Error ? err.message : String(err),
-    );
-    if (isS3ReadRefusal(err))
+  const host = env.DATA_HOSTNAME?.trim().toLowerCase();
+  const cache = host ? edgeCache() : null;
+  // This internal path fails the dataset-id check. The configured host isolates environments
+  // sharing a cache zone and unifies the data host and the API mount within each environment.
+  const key =
+    cache && host ? new Request(recordsCacheKey(host, datasetId, resolved.version)) : null;
+  let response = key ? await cache?.match(key).catch(() => undefined) : undefined;
+  const cacheStatus = response ? "hit" : "miss";
+  if (!response) {
+    let records: Awaited<ReturnType<typeof loadRecordsWithEtag>>;
+    try {
+      records = await loadRecordsWithEtag(s3OptionsFromEnv(env), datasetId, resolved.version);
+    } catch (err) {
+      console.error(
+        `[data] records fetch failed dataset=${datasetId} version=${resolved.version}:`,
+        err instanceof Error ? err.message : String(err),
+      );
+      // Bad S3 requests are non-transient; do not tell clients to retry them.
+      if (err instanceof S3ReadError && err.status !== 400 && err.status !== 405)
+        return Response.json(
+          { error: "Failed to retrieve records" },
+          { status: 503, headers: S3_UNAVAILABLE_HEADERS },
+        );
       return Response.json(
         { error: "Failed to retrieve records" },
-        { status: 503, headers: S3_UNAVAILABLE_HEADERS },
+        { status: 500, headers: { "Cache-Control": "no-store" } },
       );
-    return new Response(JSON.stringify({ error: "Failed to retrieve records" }), {
-      status: 500,
-      headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
-    });
-  }
+    }
 
-  if (raw === null) {
-    // No negative caching: records.json is generated asynchronously after
-    // the version tag (it can lag the publish, esp. before the records
-    // workflow runs). `no-store` ensures a freshly-published records.json
-    // becomes visible on the next request rather than serving a pinned 404.
-    return new Response(JSON.stringify({ error: "Records not found for this version" }), {
-      status: 404,
+    if (!records) {
+      // The artifact can arrive after publication. Let the next request retry S3.
+      return notFound("Records not found for this version", undefined, true);
+    }
+
+    response = new Response(records.body, {
       headers: {
         "Content-Type": "application/json",
-        "Cache-Control": "no-store",
+        ...(records.etag
+          ? { "Cache-Control": "public, max-age=3600", ETag: records.etag }
+          : { "Cloudflare-CDN-Cache-Control": "no-store" }),
       },
     });
+    if (cache && key && records.etag) {
+      const put = cache.put(key, response.clone()).catch(() => {});
+      defer?.(put);
+    }
   }
 
-  return new Response(raw, {
-    headers: {
-      "Content-Type": "application/json",
-      "Cache-Control": "public, max-age=300, s-maxage=86400, stale-while-revalidate=86400",
-    },
-  });
+  const headers = new Headers(response.headers);
+  headers.set("Cache-Control", "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400");
+  headers.set("X-Nemar-Cache", cacheStatus);
+  const condition = request.headers.get("If-None-Match") ?? "";
+  const etag = headers.get("ETag");
+  // Compare weakly for GET. Match complete quoted tags since an opaque tag can contain a comma.
+  const matches =
+    condition.trim() === "*" ||
+    Array.from(condition.matchAll(/(?:^|,)\s*(?:W\/)?"([^"]*)"\s*(?=,|$)/g)).some(
+      ([, opaque]) => `"${opaque}"` === etag,
+    );
+  if (matches) {
+    void response.body?.cancel().catch(() => {});
+    return new Response(null, { status: 304, headers });
+  }
+  return new Response(response.body, { headers });
 }
 
 dataRoutes.get("/:datasetId/:version/records.json", (c) => {
   const { datasetId, version } = c.req.param();
-  return recordsJsonHandler(c.env, datasetId, version);
+  return recordsJsonHandler(c.env, c.req.raw, datasetId, version, deferOf(c));
 });
 
 /**

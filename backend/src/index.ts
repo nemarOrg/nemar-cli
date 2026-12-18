@@ -88,6 +88,10 @@ import {
   pipelineDispatchLogLine,
   runComputePipelineDispatchCron,
 } from "./services/compute-pipeline-dispatch";
+import {
+  RUNNER_FEED_CRON,
+  runComputeRunnerFeedCron,
+} from "./services/compute-pipeline-runner-queue";
 import { retentionLogLine, runComputeRetentionSweep } from "./services/compute-retention";
 import { runnerLeaseLogLine, sweepRunnerLeases } from "./services/compute-runner-queue";
 import { sweepTenantJobs, tenantLogLine } from "./services/compute-tenant-sweep";
@@ -154,6 +158,7 @@ import {
 } from "./services/publication-sweep";
 import { dispatchQueueBatch } from "./services/queue-dispatch";
 import { runRecordingStatsSweepCron } from "./services/recording-stats-sweep";
+import { isExactProduction } from "./services/repull-switches";
 import { runSignalDefaultsSweepCron } from "./services/signal-defaults-sweep";
 import {
   FIRST_WARNING_DAYS,
@@ -1142,10 +1147,38 @@ const workerHandlers = recordHandlerFailures({
       }
       return;
     }
-    // Four production cron schedules share this handler (wrangler-sccn.toml [triggers]):
-    // "0 3 * * *" the daily jobs, "*/30 * * * *" the auto-import tick, "20 5 * * *" the MeSH
-    // sync and "15,45 * * * *" the held-import release sweep. The MeSH and release branches
-    // above return first; this one keeps the daily jobs off the frequent tick (#775). The tick
+    // The runner feed uses a separate invocation for its D1 and subrequest budgets.
+    if (event.cron === RUNNER_FEED_CRON) {
+      if (isExactProduction(env)) {
+        ctx.waitUntil(
+          beat("compute-runner-feed", () => runComputeRunnerFeedCron(env))
+            .then((r) => {
+              if (!r || r.outcome === "off") return;
+              const warning = r.recipes.some(
+                ({ stoppedBy, skipped }) =>
+                  (stoppedBy !== null &&
+                    stoppedBy !== "live_cap" &&
+                    stoppedBy !== "tick_cap" &&
+                    stoppedBy !== "scan_budget") ||
+                  Object.keys(skipped).length > 0,
+              );
+              const error = r.error === undefined ? "" : ` error=${r.error}`;
+              const line = `[compute-runner-feed] outcome=${r.outcome} dispatched=${r.dispatched}${error} recipes=${JSON.stringify(r.recipes)}`;
+              if (r.outcome !== "ok") console.error(line);
+              else if (warning) console.warn(line);
+              else if (r.dispatched > 0) console.log(line);
+            })
+            .catch((err) =>
+              console.error(
+                `[compute-runner-feed] tick failed error=${err instanceof Error ? err.name : "unknown"}`,
+              ),
+            ),
+        );
+      }
+      return;
+    }
+    // The dedicated triggers above return first. This branch keeps the daily jobs off
+    // the frequent auto-import tick (#775). The tick
     // has no pace (ADR 0158): it sends what is eligible within GitHub's and OpenNeuro's rate
     // signals, and does nothing while a back-off runs.
     if (event.cron === AUTO_IMPORT_CRON) {

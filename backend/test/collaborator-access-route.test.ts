@@ -1,6 +1,6 @@
 /** CI TIER: unit-pure. Hono dispatch and auth against the real SQLite schema. */
 import type { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
 import { accountCopy } from "../../shared/contract/account-copy";
 import {
@@ -12,10 +12,18 @@ import { hashApiKey } from "../src/services/token";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
 import { nextTestDatasetId } from "./helpers/fixture-ids";
+import {
+  type CollaboratorStandIn,
+  startCollaboratorStandIn,
+} from "./helpers/github-collaborators-standin";
 
 const OWNER_KEY = "access-fixture-owner-0123456789abcdef";
 const PERSON_KEY = "access-fixture-person-0123456789abcdef";
 const ATTESTATION = { version: COLLABORATOR_ATTESTATION_VERSION };
+const PAT = "tier-role-standin-token";
+const LOGIN = "tier-person-";
+const GITHUB_ID = 940_001;
+let github: CollaboratorStandIn;
 let db: Database;
 let datasetId: string;
 let otherPrefix: string;
@@ -41,19 +49,32 @@ async function addUser(name: string, key?: string): Promise<number> {
   return id;
 }
 
+beforeAll(() => {
+  github = startCollaboratorStandIn(PAT);
+  (globalThis as { NEMAR_GITHUB_API_URL?: string }).NEMAR_GITHUB_API_URL = github.url;
+});
+
+afterAll(() => {
+  (globalThis as { NEMAR_GITHUB_API_URL?: string }).NEMAR_GITHUB_API_URL = undefined;
+  github.stop();
+});
+
 beforeEach(async () => {
+  github.reset();
+  github.addUser(LOGIN, GITHUB_ID);
   db = freshDb();
   datasetId = nextTestDatasetId();
   otherPrefix = nextTestDatasetId();
   ownerId = await addUser("tier-owner", OWNER_KEY);
   personId = await addUser("tier-person", PERSON_KEY);
+  db.query("UPDATE users SET github_username = ? WHERE id = ?").run(LOGIN, personId);
   outsiderId = await addUser("tier-outsider");
   const { lastInsertRowid: datasetPk } = db
     .query(
-      `INSERT INTO datasets (dataset_id, name, owner_user_id, visibility, status)
-     VALUES (?, 'Access fixture', ?, 'private', 'active')`,
+      `INSERT INTO datasets (dataset_id, name, owner_user_id, visibility, status, github_repo)
+     VALUES (?, 'Access fixture', ?, 'private', 'active', ?)`,
     )
-    .run(datasetId, ownerId);
+    .run(datasetId, ownerId, `nemarDatasets/${datasetId}`);
   db.query(
     `INSERT INTO dataset_collaborators
        (dataset_id, user_id, access_type, granted_by, attested_at, attestation_version)
@@ -90,7 +111,7 @@ function change(
             : { attestation: { version: opts.version ?? ATTESTATION.version } }),
         }),
       },
-      { DB: realD1(db), ENVIRONMENT: "test" } as Bindings,
+      { DB: realD1(db), ENVIRONMENT: "test", GITHUB_ADMIN_PAT: PAT } as Bindings,
     );
 }
 
@@ -117,7 +138,159 @@ function audits() {
     .map(({ user_id, details }) => ({ user_id, details: JSON.parse(details) }));
 }
 
+function githubAudits() {
+  return db
+    .query<{ action: string; details: string }, [string]>(
+      `SELECT action, details FROM audit_log
+       WHERE action IN ('collaborator_github_role_set', 'collaborator_github_role_owed')
+         AND resource_type = 'dataset' AND resource_id = ? ORDER BY id`,
+    )
+    .all(datasetId)
+    .map(({ action, details }) => ({ action, details: JSON.parse(details) }));
+}
+
 describe("changing an existing collaborator's access tier", () => {
+  test("upgrading a direct collaborator sets push on the recorded GitHub account", async () => {
+    github.renameUser(LOGIN, "tier-renamed-");
+    github.addUser(LOGIN, GITHUB_ID + 1);
+    github.addCollaborator(datasetId, "tier-renamed-", "read");
+    github.addCollaborator(datasetId, LOGIN, "read");
+    db.query("UPDATE dataset_collaborators SET github_user_id = ? WHERE user_id = ?").run(
+      GITHUB_ID,
+      personId,
+    );
+
+    const res = await change("tier-person", "write");
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ access: "write", github: "updated" });
+    expect(github.writes()).toEqual([
+      {
+        method: "PUT",
+        path: `/repos/nemarDatasets/${datasetId}/collaborators/tier-renamed-`,
+        body: { permission: "push" },
+      },
+    ]);
+    expect(github.collaborators(datasetId).map(({ role_name }) => role_name)).toEqual([
+      "write",
+      "read",
+    ]);
+    expect(githubAudits()).toEqual([
+      {
+        action: "collaborator_github_role_set",
+        details: { grantee_user_id: personId, from: "read", to: "push" },
+      },
+    ]);
+  });
+
+  for (const refusal of [undefined, 403]) {
+    const name = refusal
+      ? "a refused invitation PATCH leaves the downgraded tier committed and audited as owed"
+      : "downgrading a pending invitation patches it to read";
+    test(name, async () => {
+      db.query(
+        "UPDATE user_s3_permissions SET permission = 'read_write' WHERE user_id = ? AND s3_prefix = ?",
+      ).run(personId, datasetId);
+      const id = github.addInvitation(datasetId, LOGIN, { permissions: "write" });
+      github.patchStatus = refusal;
+      const res = await change("tier-person", "read");
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        access: "read",
+        github: refusal ? "owed" : "updated",
+      });
+      expect(permission()).toEqual({ permission: "read" });
+      expect(record()).toMatchObject({ attestation_version: COLLABORATOR_ATTESTATION_VERSION });
+      expect(github.writes()).toEqual([
+        {
+          method: "PATCH",
+          path: `/repos/nemarDatasets/${datasetId}/invitations/${id}`,
+          body: { permissions: "read" },
+        },
+      ]);
+      expect(github.invitations(datasetId)[0]?.permissions).toBe(refusal ? "write" : "read");
+      expect(githubAudits()).toEqual(
+        refusal
+          ? [
+              {
+                action: "collaborator_github_role_owed",
+                details: { grantee_user_id: personId, want: "pull", status: refusal },
+              },
+            ]
+          : [
+              {
+                action: "collaborator_github_role_set",
+                details: { grantee_user_id: personId, from: "write", to: "pull" },
+              },
+            ],
+      );
+    });
+  }
+
+  test("a concurrent tier change during the GitHub read skips the invitation PATCH", async () => {
+    github.addInvitation(datasetId, LOGIN, { permissions: "write" });
+    github.onRequest = (request) => {
+      if (request.method === "GET" && request.path.includes("/invitations?")) {
+        db.query(
+          "UPDATE user_s3_permissions SET permission = 'read_write' WHERE user_id = ? AND s3_prefix = ?",
+        ).run(personId, datasetId);
+      }
+    };
+
+    const res = await change("tier-person", "read");
+
+    expect(await res.json()).toMatchObject({ access: "read", github: "unchanged" });
+    expect(permission()).toEqual({ permission: "read_write" });
+    expect(github.writes()).toEqual([]);
+    expect(githubAudits()).toEqual([]);
+  });
+
+  test("an unreadable GitHub grant records owed and keeps the requested tier", async () => {
+    github.listStatus.invitations = 403;
+    const res = await change("tier-person", "write");
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ access: "write", github: "owed" });
+    expect(permission()).toEqual({ permission: "read_write" });
+    expect(github.writes()).toEqual([]);
+    expect(githubAudits()).toMatchObject([
+      {
+        action: "collaborator_github_role_owed",
+        details: {
+          grantee_user_id: personId,
+          want: "push",
+          status: expect.stringContaining("403"),
+        },
+      },
+    ]);
+  });
+
+  test("an organization-owner refusal leaves the role unchanged without recording owed", async () => {
+    github.addCollaborator(datasetId, LOGIN, "write");
+    github.put = {
+      kind: "refuse",
+      status: 422,
+      body: { message: "Cannot assign tier-person- permission of pull" },
+    };
+    const res = await change("tier-person", "read");
+
+    expect(await res.json()).toMatchObject({ github: "unchanged" });
+    expect(github.writes()).toHaveLength(1);
+    expect(githubAudits()).toEqual([]);
+  });
+
+  test.each(["maintain", "admin", "triage"])(
+    "changing to read preserves the %s direct role",
+    async (role) => {
+      github.addCollaborator(datasetId, LOGIN, role);
+      const res = await change("tier-person", "read");
+
+      expect(await res.json()).toMatchObject({ github: "unchanged" });
+      expect(github.writes()).toEqual([]);
+      expect(githubAudits()).toEqual([]);
+    },
+  );
   test("read to write and back records the current attestation and one audit record per request", async () => {
     const upgraded = await change("tier-person", "write");
     expect(upgraded.status).toBe(200);
@@ -125,6 +298,7 @@ describe("changing an existing collaborator's access tier", () => {
       dataset_id: datasetId,
       user_id: personId,
       access: "write",
+      github: "unchanged",
     });
     expect(permission()).toEqual({ permission: "read_write" });
     expect(record()).toMatchObject({

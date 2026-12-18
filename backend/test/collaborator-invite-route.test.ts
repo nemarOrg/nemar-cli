@@ -33,7 +33,7 @@ import {
 } from "../../shared/contract/collaborators";
 import { datasetRoutes } from "../src/routes/datasets";
 import { ensureCollaboratorGrant } from "../src/services/collaborator-grants";
-import { GRANT_LIST_MAX_PAGES } from "../src/services/github/collaborators";
+import { GRANT_LIST_MAX_PAGES, putCollaborator } from "../src/services/github/collaborators";
 import { hashApiKey } from "../src/services/token";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
@@ -380,7 +380,8 @@ describe("POST /datasets/:id/invite, a first invitation", () => {
     expect(body.error).toBeUndefined();
 
     const [open] = github.invitations(dataset);
-    expect(open?.invitee.login).toBe(INVITEE_LOGIN);
+    expect(open).toMatchObject({ invitee: { login: INVITEE_LOGIN }, permissions: "read" });
+    expect(github.writes()[0]?.body).toEqual({ permission: "pull" });
     const { rows, s3 } = grant();
     expect(s3).toBe(1);
     expect(rows).toHaveLength(1);
@@ -413,6 +414,53 @@ describe("POST /datasets/:id/invite, a first invitation", () => {
         renewed: false,
       },
     ]);
+  });
+
+  test("an attested write grant sends a push invitation", async () => {
+    const res = await call("POST", "/invite", {
+      username: "c1-invitee",
+      access: "write",
+      attestation: ATTESTATION,
+    });
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ code: "sent", access: "write" });
+    expect(github.writes().map(({ method, body }) => ({ method, body }))).toEqual([
+      { method: "PUT", body: { permission: "push" } },
+    ]);
+    expect(github.invitations(dataset)[0]?.permissions).toBe("write");
+  });
+
+  test("a read grant corrects a preexisting push collaborator and confirms the role", async () => {
+    github.addCollaborator(dataset, INVITEE_LOGIN, "write");
+
+    const res = await invite();
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ code: "already_accepted", github_state: "accepted" });
+    expect(github.writes().map(({ method, body }) => ({ method, body }))).toEqual([
+      { method: "PUT", body: { permission: "pull" } },
+    ]);
+    expect(github.collaborators(dataset)[0]?.role_name).toBe("read");
+    expect(grant().rows[0]?.github_state).toBe("accepted");
+  });
+
+  test("a read grant corrects a preexisting push invitation without sending another one", async () => {
+    const id = github.addInvitation(dataset, INVITEE_LOGIN, { permissions: "write" });
+
+    const res = await invite();
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ code: "still_pending", github_state: "pending" });
+    expect(github.writes()).toEqual([
+      {
+        method: "PATCH",
+        path: `/repos/nemarDatasets/${dataset}/invitations/${id}`,
+        body: { permissions: "read" },
+      },
+    ]);
+    expect(github.invitations(dataset)).toMatchObject([{ id, permissions: "read" }]);
+    expect(grant().rows[0]?.github_invitation_id).toBe(id);
   });
 
   // What GitHub refuses is never recorded as a grant, and each refusal has its own answer.
@@ -512,7 +560,10 @@ describe("POST /datasets/:id/invite, a first invitation", () => {
   });
 
   test("GitHub already shows an open invitation and NEMAR has no record (a call that died after the PUT): recorded, nothing sent", async () => {
-    const id = github.addInvitation(dataset, INVITEE_LOGIN, { createdAt: "2026-11-30T08:15:00Z" });
+    const id = github.addInvitation(dataset, INVITEE_LOGIN, {
+      createdAt: "2026-11-30T08:15:00Z",
+      permissions: "read",
+    });
     const res = await invite();
     const body = (await res.json()) as Answer;
 
@@ -532,8 +583,8 @@ describe("POST /datasets/:id/invite, a first invitation", () => {
     });
   });
 
-  test("GitHub already shows access and NEMAR has no record: recorded, 200, nothing sent", async () => {
-    github.addCollaborator(dataset, INVITEE_LOGIN);
+  test("GitHub already shows read access and NEMAR has no record: recorded, 200, nothing sent", async () => {
+    github.addCollaborator(dataset, INVITEE_LOGIN, "read");
     const res = await invite();
     const body = (await res.json()) as Answer;
 
@@ -648,7 +699,10 @@ describe("POST /datasets/:id/invite, a grant that already has a row", () => {
     db.query(
       "UPDATE dataset_collaborators SET granted_by = ?, attested_at = ?, attestation_version = 'old' WHERE user_id = ?",
     ).run(inviteeId, SEEDED_AT, inviteeId);
-    const id = github.addInvitation(dataset, INVITEE_LOGIN, { createdAt: "2026-12-01T09:30:00Z" });
+    const id = github.addInvitation(dataset, INVITEE_LOGIN, {
+      createdAt: "2026-12-01T09:30:00Z",
+      permissions: "read",
+    });
 
     const res = await invite();
     const body = (await res.json()) as Answer;
@@ -716,6 +770,18 @@ describe("POST /datasets/:id/invite, a grant that already has a row", () => {
     expect(github.requests).toEqual([]);
   });
 
+  test("the stand-in rejects invalid collaborator permissions and defaults fixture invitations to write", async () => {
+    github.addInvitation(dataset, INVITEE_LOGIN);
+    const response = await putCollaborator(
+      dataset,
+      INVITEE_LOGIN,
+      "invalid" as Parameters<typeof putCollaborator>[2],
+      { token: PAT },
+    );
+    expect(response).toMatchObject({ answered: true, status: 422 });
+    expect(github.invitations(dataset)[0]?.permissions).toBe("write");
+  });
+
   test("a concurrent tier change wins over a re-invite that already read the old tier", async () => {
     seedExistingGrant();
     github.addInvitation(dataset, INVITEE_LOGIN);
@@ -731,29 +797,36 @@ describe("POST /datasets/:id/invite, a grant that already has a row", () => {
       code: "collaborator_access_differs",
       access: "write",
     });
+    expect(writes()).toEqual([]);
     expect(grant().rows[0]).toMatchObject({ attested_at: null, github_state: null });
     expect(
       db.query("SELECT 1 FROM audit_log WHERE action = 'dataset_access_granted'").get(),
     ).toBeNull();
   });
 
-  test("GitHub shows the person has access: the one true 409", async () => {
-    seedExistingGrant();
-    github.addCollaborator(dataset, INVITEE_LOGIN);
+  test.each(["read", "triage"])(
+    "an accepted %s collaborator at the read tier is reconfirmed without a write",
+    async (role) => {
+      seedExistingGrant();
+      github.addCollaborator(dataset, INVITEE_LOGIN, role);
 
-    const res = await invite();
-    const body = (await res.json()) as Answer;
+      const res = await invite();
+      const body = (await res.json()) as Answer;
 
-    expect(res.status).toBe(409);
-    expect(body).toMatchObject({
-      error: accountCopy("collaborator.invite.already_accepted"),
-      code: "already_accepted",
-      message: accountCopy("collaborator.invite.already_accepted"),
-      github_state: "accepted",
-    });
-    expect(writes()).toEqual([]);
-    expect(grant().rows[0]).toMatchObject({ github_state: "accepted", github_invitation_id: null });
-  });
+      expect(res.status).toBe(409);
+      expect(body).toMatchObject({
+        error: accountCopy("collaborator.invite.already_accepted"),
+        code: "already_accepted",
+        message: accountCopy("collaborator.invite.already_accepted"),
+        github_state: "accepted",
+      });
+      expect(writes()).toEqual([]);
+      expect(grant().rows[0]).toMatchObject({
+        github_state: "accepted",
+        github_invitation_id: null,
+      });
+    },
+  );
 
   test("GitHub shows nothing, as after a decline: the invitation is sent again", async () => {
     seedExistingGrant();
@@ -1077,13 +1150,19 @@ describe("what the lists hold besides the person asked about", () => {
   });
 });
 
-describe("a direct collaborator whose role is below write does not have the grant", () => {
+describe("a write grant needs a direct collaborator role that can push", () => {
+  const inviteWriter = () =>
+    call("POST", "/invite", {
+      username: "c1-invitee",
+      access: "write",
+      attestation: ATTESTATION,
+    });
   for (const withRow of [false, true]) {
     test(`a 'read' collaborator, ${withRow ? "with" : "without"} a record: the role is raised, then read back, then recorded`, async () => {
-      if (withRow) seedExistingGrant();
+      if (withRow) seedExistingGrant({}, "read_write");
       github.addCollaborator(dataset, INVITEE_LOGIN, "read");
 
-      const res = await invite();
+      const res = await inviteWriter();
       const body = (await res.json()) as Answer;
 
       expect(res.status).toBe(200);
@@ -1098,11 +1177,11 @@ describe("a direct collaborator whose role is below write does not have the gran
     });
 
     test(`a 'read' collaborator, ${withRow ? "with" : "without"} a record, whose role GitHub will not raise: nothing new is recorded`, async () => {
-      if (withRow) seedExistingGrant();
+      if (withRow) seedExistingGrant({}, "read_write");
       github.addCollaborator(dataset, INVITEE_LOGIN, "read");
       github.put = { kind: "refuse", status: 422, body: { message: "Validation Failed" } };
 
-      const res = await invite();
+      const res = await inviteWriter();
       const body = (await res.json()) as Answer;
 
       expect(res.status).toBe(502);
@@ -1124,7 +1203,7 @@ describe("a direct collaborator whose role is below write does not have the gran
   for (const role of ["triage", "write", "maintain", "admin"] as const) {
     test(`a '${role}' collaborator ${role === "triage" ? "cannot push either: the PUT is sent" : "can push: nothing is sent"}`, async () => {
       github.addCollaborator(dataset, INVITEE_LOGIN, role);
-      const res = await invite();
+      const res = await inviteWriter();
       expect(res.status).toBe(200);
       expect(writes()).toEqual(role === "triage" ? ["PUT"] : []);
     });
@@ -1307,7 +1386,7 @@ describe("POST /datasets/:id/access-requests/:username/approve", () => {
 
   test("the request is denied while GitHub is being read, and an invitation was already there: it is not this call's, and stays", async () => {
     seedAccessRequest();
-    const existing = github.addInvitation(dataset, INVITEE_LOGIN);
+    const existing = github.addInvitation(dataset, INVITEE_LOGIN, { permissions: "read" });
     let denied: Response | undefined;
     github.onRequest = async () => {
       if (!denied) {
@@ -1334,6 +1413,8 @@ describe("POST /datasets/:id/access-requests/:username/approve", () => {
     expect(res.status).toBe(200);
     expect(body).toMatchObject({ code: "sent", github_state: "pending", username: "c1-invitee" });
     expect(grant()).toMatchObject({ rows: [{ github_state: "pending" }], s3: 1 });
+    expect(github.writes()[0]?.body).toEqual({ permission: "pull" });
+    expect(github.invitations(dataset)[0]?.permissions).toBe("read");
     expect(requestStatus()).toBe("approved");
   });
 

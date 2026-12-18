@@ -4682,6 +4682,8 @@ datasetCommand
           );
         }
         warnIfAccessUnconfirmed(result.access);
+        if (result.github) console.log(`GitHub role: ${result.github}`);
+        if (result.github === "owed") console.warn(accountCopy("collaborator.access.github_owed"));
       } catch (error) {
         failMessage(error instanceof Error ? error.message : String(error), {
           answered: isAnswered(error),

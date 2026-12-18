@@ -2,9 +2,8 @@
  * Unit tests for the GET /<id>/<version>/records.json route (#615, epic P2).
  *
  * Scope: route registration + visibility gate + static-passthrough contract,
- * plus the pure S3-key helper. The body-content path requires real S3 (the
- * records.json artifact) and real D1 (resolveVersion), so it is an E2E /
- * post-deploy check, not unit-tested with fabricated data (no-mock policy).
+ * plus the pure S3-key helper. The body and cache contract is exercised in
+ * backend/test/data-records-etag.test.ts with local D1 and loopback S3.
  * Mirrors test/data-summary-route.test.ts, the directly-analogous sibling.
  */
 
@@ -56,7 +55,7 @@ describe("data records route (#615)", () => {
   });
 
   test("handler is a static passthrough (no presigned-URL injection)", () => {
-    // The records.json contract is "serve S3 bytes verbatim" (s-maxage=86400).
+    // The records.json contract is "serve S3 bytes verbatim".
     // If a future change injects per-request presigned URLs, this fails and
     // forces a review of the cache-policy assumption. Scope to the function
     // body between recordsJsonHandler and the next handler declaration.

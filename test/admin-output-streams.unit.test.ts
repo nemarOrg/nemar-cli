@@ -15,7 +15,6 @@ const findingsMarker = "// stdout report: a non-zero exit here signals findings"
 // The collaborations report (help: "named in that batch's output") prints its verdict lines on stdout; not done is a reported state, not an error.
 const collaborationReportLines = new Set([
   "`Stopped early: ${res.stopped}`",
-  '`GitHub could not be read for: ${res.unavailable.join(", ")} (nothing recorded)`',
   '`Not settled: ${[...unsettled].map(([outcome, n]) => `${outcome}=${n}`).join(" ")}`',
 ]);
 

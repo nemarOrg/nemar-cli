@@ -615,6 +615,8 @@ export const ACCOUNT_COPY = {
     "This collaborator has no dataset tier recorded. Set one with `nemar dataset collaborator-access`.",
   "collaborator.access.read_only":
     "Your access to this dataset is read-only. Ask the dataset owner to grant write access (`nemar dataset collaborator-access`).",
+  "collaborator.access.github_owed":
+    "GitHub did not confirm the role change, so repository push access may be unchanged. An administrator can correct a direct collaborator's role with `nemar admin users collaborations <username> --apply`. For a pending invitation, retry the tier change.",
   "collaborator.access.owner_fixed": "The dataset owner's access cannot be changed.",
   "collaborator.access.change_forbidden":
     "Only the dataset owner or an administrator can change collaborator access.",

@@ -18,6 +18,7 @@ import {
   COLLABORATOR_INVITE_COPY,
   COLLABORATOR_INVITE_REFUSAL_STATUS,
   type CollaboratorAttestation,
+  type CollaboratorGithubRoleUpdate,
   collaboratorAccessSchema,
   collaboratorGrantSchema,
 } from "../../../../shared/contract/collaborators.js";
@@ -26,15 +27,17 @@ import { cliVersionGuard } from "../../middleware/cliVersion";
 import {
   AccessRequestNotPendingError,
   type CollaboratorGrantAnswer,
+  GRANT_GITHUB_DEADLINE_MS,
   GrantRecordError,
   ensureCollaboratorGrant,
+  readGrantGithubState,
 } from "../../services/collaborator-grants";
 import {
   LISTING_REFRESH_AFTER_MINUTES,
   refreshGrantsForListing,
 } from "../../services/collaborator-reconcile";
 import { resolveEmailConfig, sendAccessRequestEmail } from "../../services/email";
-import { getDatasetsToken } from "../../services/github-auth";
+import { getDatasetsToken, getDatasetsTokenWithRefresher } from "../../services/github-auth";
 import {
   OWNER_REMOVAL_LIMITS,
   type OwedRemovalReason,
@@ -42,6 +45,15 @@ import {
   owedStatementsForGrant,
   settleOwedRemovals,
 } from "../../services/github-removals-owed";
+import {
+  githubRoleForTier,
+  invitationPermission,
+  isOrgOwnerRefusal,
+  needsCollaboratorRoleChange,
+  patchRepoInvitationPermission,
+  putCollaborator,
+} from "../../services/github/collaborators";
+import { errText } from "../../services/github/shared";
 import { type Bindings, type Variables, hasRole } from "../../types/bindings";
 import { extractRepoName } from "./shared";
 import type { DatasetsRouter } from "./shared";
@@ -98,6 +110,97 @@ function attestationRequired() {
 
 function ownerAccessFixed() {
   return { code: "owner_access_fixed", error: accountCopy("collaborator.access.owner_fixed") };
+}
+
+async function setCollaboratorGithubRole(
+  env: Bindings,
+  dataset: { id: number; github_repo: string | null },
+  datasetId: string,
+  target: { id: number; github_username: string | null },
+  actorId: number,
+  permission: "read" | "read_write",
+): Promise<CollaboratorGithubRoleUpdate> {
+  if (!dataset.github_repo) return "unchanged";
+  const want = githubRoleForTier(permission);
+  const db = env.DB;
+  const currentGrant = () =>
+    db
+      .prepare(
+        `SELECT dc.github_user_id FROM dataset_collaborators dc
+           JOIN user_s3_permissions p ON p.user_id = dc.user_id AND p.s3_prefix = ?
+          WHERE dc.dataset_id = ? AND dc.user_id = ? AND p.permission = ?`,
+      )
+      .bind(datasetId, dataset.id, target.id, permission)
+      .first<{ github_user_id: number | null }>();
+
+  const audit = async (action: string, details: Record<string, unknown>) => {
+    try {
+      await db
+        .prepare(
+          "INSERT INTO audit_log (user_id, action, resource_type, resource_id, details) VALUES (?, ?, 'dataset', ?, ?)",
+        )
+        .bind(
+          actorId,
+          action,
+          datasetId,
+          JSON.stringify({ grantee_user_id: target.id, ...details }),
+        )
+        .run();
+    } catch (e) {
+      console.error(`[collaborator-role] audit ${datasetId} ${action}: ${errText(e)}`);
+    }
+  };
+  let login = target.github_username ?? "";
+  const owed = async (status: string | number) => {
+    console.warn(`[collaborator-role] owed ${datasetId} ${login} ${want}: ${status}`);
+    await audit("collaborator_github_role_owed", { want, status });
+    return "owed" as const;
+  };
+  try {
+    const repo = extractRepoName(dataset.github_repo);
+    if (!repo) return owed("invalid repository");
+    const grant = await currentGrant();
+    if (!grant) return "unchanged";
+    if (!login && grant.github_user_id === null) return owed("no GitHub identity");
+    const deadline = AbortSignal.timeout(GRANT_GITHUB_DEADLINE_MS);
+    const auth = await getDatasetsTokenWithRefresher(env);
+    const seen = await readGrantGithubState(
+      repo,
+      { githubUserId: grant.github_user_id, login },
+      auth,
+      deadline,
+    );
+    if (!seen.available) return owed(seen.detail);
+    login = seen.login ?? login;
+
+    let from: string | null;
+    let write: () => ReturnType<typeof putCollaborator>;
+    let expectedStatus: number;
+    if (seen.state === "accepted") {
+      from = seen.roleName;
+      if (!needsCollaboratorRoleChange(from, want)) return "unchanged";
+      write = () => putCollaborator(repo, login, want, auth, deadline);
+      expectedStatus = 204;
+    } else if (seen.state === "pending") {
+      from = seen.invitation.permission;
+      if (from === invitationPermission(want)) return "unchanged";
+      write = () => patchRepoInvitationPermission(repo, seen.invitation.id, want, auth, deadline);
+      expectedStatus = 200;
+    } else {
+      return "unchanged";
+    }
+
+    // A removal or another tier change may have committed while GitHub was being read.
+    if ((await currentGrant())?.github_user_id !== grant.github_user_id) return "unchanged";
+    const result = await write();
+    if (isOrgOwnerRefusal(result)) return "unchanged";
+    if (!result.answered) return owed(result.detail);
+    if (result.status !== expectedStatus) return owed(result.status);
+    await audit("collaborator_github_role_set", { from, to: want });
+    return "updated";
+  } catch (e) {
+    return owed(errText(e));
+  }
 }
 
 /**
@@ -716,7 +819,7 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
     });
   });
 
-  /** Change the dataset tier and record the actor's attestation. GitHub's role stays as it was. */
+  /** Commit the tier and attestation, then apply the repository role. */
   datasetRoutes.put(
     "/:id/collaborators/:username/access",
     authMiddleware,
@@ -729,20 +832,21 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
       const actor = c.get("user");
       const db = c.env.DB;
       const dataset = await db
-        .prepare("SELECT id, owner_user_id FROM datasets WHERE dataset_id = ?")
+        .prepare("SELECT id, owner_user_id, github_repo FROM datasets WHERE dataset_id = ?")
         .bind(datasetId)
-        .first<{ id: number; owner_user_id: number }>();
+        .first<{ id: number; owner_user_id: number; github_repo: string | null }>();
       if (!dataset) return c.json({ error: "Dataset not found" }, 404);
       if (dataset.owner_user_id !== actor.id && !hasRole(actor.role, "admin")) {
         return c.json({ error: accountCopy("collaborator.access.change_forbidden") }, 403);
       }
       if (!hasCurrentAttestation(attestation)) return c.json(attestationRequired(), 400);
       const { version } = attestation;
+      const permission = access === "write" ? "read_write" : "read";
 
       const target = await db
-        .prepare("SELECT id FROM users WHERE username = ? AND deleted_at IS NULL")
+        .prepare("SELECT id, github_username FROM users WHERE username = ? AND deleted_at IS NULL")
         .bind(username)
-        .first<{ id: number }>();
+        .first<{ id: number; github_username: string | null }>();
       if (!target) return c.json({ error: "User is not a collaborator on this dataset" }, 404);
       if (target.id === dataset.owner_user_id) return c.json(ownerAccessFixed(), 409);
 
@@ -775,13 +879,7 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
            SELECT user_id, ?, ?, ? FROM dataset_collaborators WHERE dataset_id = ? AND user_id = ?
            ON CONFLICT (user_id, s3_prefix) DO UPDATE SET permission = excluded.permission`,
           )
-          .bind(
-            datasetId,
-            access === "write" ? "read_write" : "read",
-            actor.id,
-            dataset.id,
-            target.id,
-          ),
+          .bind(datasetId, permission, actor.id, dataset.id, target.id),
       ]);
       if (!audit?.meta.changes) {
         console.warn(
@@ -789,7 +887,15 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
         );
         return c.json({ error: "User is not a collaborator on this dataset" }, 404);
       }
-      return c.json({ dataset_id: datasetId, user_id: target.id, access });
+      const github = await setCollaboratorGithubRole(
+        c.env,
+        dataset,
+        datasetId,
+        target,
+        actor.id,
+        permission,
+      );
+      return c.json({ dataset_id: datasetId, user_id: target.id, access, github });
     },
   );
 
