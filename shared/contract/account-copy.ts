@@ -604,6 +604,19 @@ export const ACCOUNT_COPY = {
   // ones, which is not the same as their being current.
   "collaborator.github.stale_note":
     "GitHub could not be reached; these states are from the last check.",
+  "collaborator.attestation.text":
+    "I am adding this person to my dataset. I take responsibility for their use of it: they will follow NEMAR's terms of use, the dataset's license and data-use conditions, and the export-control and local rules that apply to them and to the data.",
+  "collaborator.attestation.required":
+    "Adding or changing a collaborator needs the dataset owner's attestation, which this client did not send. Update your NEMAR client, then confirm the attestation.",
+  "collaborator.access.differs":
+    "This collaborator already holds a different tier. Use `nemar dataset collaborator-access` to change it.",
+  "collaborator.access.missing":
+    "This collaborator has no dataset tier recorded. Set one with `nemar dataset collaborator-access`.",
+  "collaborator.access.read_only":
+    "Your access to this dataset is read-only. Ask the dataset owner to grant write access (`nemar dataset collaborator-access`).",
+  "collaborator.access.owner_fixed": "The dataset owner's access cannot be changed.",
+  "collaborator.access.change_forbidden":
+    "Only the dataset owner or an administrator can change collaborator access.",
   // What an invite (or a repeated invite) did, one sentence per outcome. Each
   // says whether anything was sent, because GitHub mails the invitee and the
   // owner needs to know whether that happened. `github_unavailable` (GitHub
@@ -626,6 +639,8 @@ export const ACCOUNT_COPY = {
     "The GitHub handle on this person’s profile now belongs to a different GitHub account, so nothing was sent. Ask them to correct their GitHub handle in Settings.",
   // The refusal for an invitee with no handle at all. The same fact as the
   // `collaborator.github.no_handle` label, as a full sentence for a response.
+  "collaborator.invite.grant_removed":
+    "The collaborator grant was removed before the invitation could be recorded.",
   "collaborator.invite.no_handle":
     "This person has no GitHub handle on their profile, so there is nothing to invite on GitHub. Ask them to add one in Settings.",
 
@@ -733,6 +748,11 @@ export const ACCOUNT_COPY = {
   // Printed to the dataset OWNER after an invitation was sent: the accepting is the other person's.
   "cli.collaborator.invitee_hint":
     "The collaborator accepts from GitHub’s email, or with `nemar dataset invitations --accept`.",
+  "cli.collaborator.attest_required":
+    "Confirm the attestation in a terminal, or run the command again with --attest.",
+  "cli.collaborator.attest_declined": "Not attested; nothing was sent.",
+  "cli.collaborator.access_unconfirmed":
+    "The server did not confirm the collaborator's access tier.",
   // The invitee's own list (`nemar dataset invitations`). The expired sentence is not
   // `collaborator.github.expired`: that one tells an owner to invite again, and the invitee cannot.
   "cli.collaborator.invitations.none": "You have no pending dataset invitations on GitHub.",

@@ -19,6 +19,24 @@ import { z } from "zod";
 import type { AccountCopyKey } from "./account-copy.js";
 import { DATASET_ID_RE } from "./zarr-index.js";
 
+export const COLLABORATOR_ATTESTATION_VERSION = "2026-12-1";
+export const COLLABORATOR_ATTESTATION_REQUIRED = "attestation_required";
+export const COLLABORATOR_ACCESS = ["read", "write"] as const;
+export type CollaboratorAccess = (typeof COLLABORATOR_ACCESS)[number];
+
+export const collaboratorGrantSchema = z.object({
+  access: z.enum(COLLABORATOR_ACCESS).optional(),
+  attestation: z.object({ version: z.string() }).optional(),
+});
+export const collaboratorAccessSchema = collaboratorGrantSchema.extend({
+  access: z.enum(COLLABORATOR_ACCESS),
+});
+export type CollaboratorAttestation = { version: typeof COLLABORATOR_ATTESTATION_VERSION };
+export type CollaboratorGrantDecision = {
+  access: CollaboratorAccess;
+  attestation: CollaboratorAttestation;
+};
+
 /**
  * What GitHub shows for one grant: `accepted` (a direct collaborator of the repository),
  * `pending` (an open invitation), `expired` (an invitation GitHub marks expired; it does so after
@@ -46,6 +64,8 @@ export const COLLABORATOR_INVITE_CODES = [
   "github_handle_not_found",
   "github_handle_changed",
   "user_no_github",
+  "collaborator_access_differs",
+  "grant_removed",
 ] as const;
 export type CollaboratorInviteCode = (typeof COLLABORATOR_INVITE_CODES)[number];
 export const collaboratorInviteCodeSchema = z.enum(COLLABORATOR_INVITE_CODES);
@@ -61,6 +81,8 @@ export const COLLABORATOR_INVITE_COPY: Record<CollaboratorInviteCode, AccountCop
   github_handle_not_found: "collaborator.invite.handle_not_found",
   github_handle_changed: "collaborator.invite.handle_changed",
   user_no_github: "collaborator.invite.no_handle",
+  collaborator_access_differs: "collaborator.access.differs",
+  grant_removed: "collaborator.invite.grant_removed",
 };
 
 /**
@@ -77,6 +99,8 @@ export const COLLABORATOR_INVITE_REFUSAL_STATUS = {
   github_handle_not_found: 409,
   github_handle_changed: 409,
   user_no_github: 409,
+  collaborator_access_differs: 409,
+  grant_removed: 409,
 } as const satisfies Partial<Record<CollaboratorInviteCode, number>>;
 
 /**
@@ -105,6 +129,8 @@ export const COLLABORATOR_INVITE_REFUSAL_CODES: readonly string[] = [
   "github_handle_not_found",
   "github_handle_changed",
   "user_no_github",
+  "collaborator_access_differs",
+  "grant_removed",
 ] satisfies readonly CollaboratorInviteCode[];
 
 /** The body of an invite or approve answer about a grant. */
@@ -118,6 +144,7 @@ export const collaboratorInviteResponseSchema = z
     /** Set on a refusal: the sentence again (the word, for `user_no_github`), for a client that reads `error`. */
     error: z.string().optional(),
     detail: z.string().optional(),
+    access: z.enum(COLLABORATOR_ACCESS).optional(),
   })
   .passthrough();
 export type CollaboratorInviteResponse = z.infer<typeof collaboratorInviteResponseSchema>;
@@ -127,6 +154,8 @@ export const collaboratorListItemSchema = z.object({
   username: z.string(),
   github_username: z.string().nullable(),
   access_type: z.string(),
+  // An older API does not send the tier. A current API returns null if the permission is missing.
+  access: z.enum(COLLABORATOR_ACCESS).nullish(),
   granted_at: z.string(),
   granted_by_username: z.string().nullable(),
   /**
@@ -260,6 +289,8 @@ export const COLLABORATOR_RECONCILE_UNSETTLED_OUTCOMES = [
   "github_handle_not_found",
   "github_handle_changed",
   "user_no_github",
+  "collaborator_access_differs",
+  "grant_removed",
 ] as const satisfies readonly CollaboratorReconcileOutcome[];
 
 /**

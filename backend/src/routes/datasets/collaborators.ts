@@ -13,10 +13,16 @@ import type { Context } from "hono";
 import { z } from "zod";
 import { accountCopy } from "../../../../shared/contract/account-copy.js";
 import {
+  COLLABORATOR_ATTESTATION_REQUIRED,
+  COLLABORATOR_ATTESTATION_VERSION,
   COLLABORATOR_INVITE_COPY,
   COLLABORATOR_INVITE_REFUSAL_STATUS,
+  type CollaboratorAttestation,
+  collaboratorAccessSchema,
+  collaboratorGrantSchema,
 } from "../../../../shared/contract/collaborators.js";
 import { authMiddleware } from "../../middleware/auth";
+import { cliVersionGuard } from "../../middleware/cliVersion";
 import {
   AccessRequestNotPendingError,
   type CollaboratorGrantAnswer,
@@ -55,6 +61,7 @@ function grantBody(
     code: grant.code,
     message: grant.message,
     github_state: grant.githubState,
+    ...(grant.access ? { access: grant.access } : {}),
     ...(grant.detail ? { detail: grant.detail } : {}),
     ...extra,
   };
@@ -67,14 +74,31 @@ function grantBody(
  */
 // Invite by username (CLI) or email (dashboard, #578), mutually exclusive.
 // Exported for unit testing the mutual-exclusion contract.
-export const inviteSchema = z
-  .object({
+export const inviteSchema = collaboratorGrantSchema
+  .extend({
     username: z.string().min(1).optional(),
     email: z.string().email().optional(),
   })
   .refine((d) => (d.username ? 1 : 0) + (d.email ? 1 : 0) === 1, {
     message: "Provide exactly one of 'username' or 'email'",
   });
+
+function hasCurrentAttestation(
+  attestation: { version: string } | undefined,
+): attestation is CollaboratorAttestation {
+  return attestation !== undefined && attestation.version === COLLABORATOR_ATTESTATION_VERSION;
+}
+
+function attestationRequired() {
+  return {
+    code: COLLABORATOR_ATTESTATION_REQUIRED,
+    error: accountCopy("collaborator.attestation.required"),
+  };
+}
+
+function ownerAccessFixed() {
+  return { code: "owner_access_fixed", error: accountCopy("collaborator.access.owner_fixed") };
+}
 
 /**
  * Shared owner/admin guard + dataset/requester/pending-request resolution for
@@ -86,7 +110,13 @@ async function resolveAccessRequest(
 ): Promise<
   | { error: Response }
   | {
-      dataset: { id: number; dataset_id: string; name: string; github_repo: string | null };
+      dataset: {
+        id: number;
+        dataset_id: string;
+        name: string;
+        github_repo: string | null;
+        owner_user_id: number;
+      };
       requester: { id: number; username: string; github_username: string | null; status: string };
     }
 > {
@@ -282,9 +312,10 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
     });
   });
 
-  datasetRoutes.post("/:id/invite", authMiddleware, zValidator("json", inviteSchema), async (c) => {
+  const validateInvite = zValidator("json", inviteSchema);
+  datasetRoutes.post("/:id/invite", authMiddleware, cliVersionGuard, validateInvite, async (c) => {
     const datasetId = c.req.param("id");
-    const { username, email } = c.req.valid("json");
+    const { username, email, access = "read", attestation } = c.req.valid("json");
     const currentUser = c.get("user");
     const db = c.env.DB;
 
@@ -310,6 +341,7 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
     if (dataset.owner_user_id !== currentUser.id && !hasRole(currentUser.role, "admin")) {
       return c.json({ error: "Only dataset owner or admin can invite collaborators" }, 403);
     }
+    if (!hasCurrentAttestation(attestation)) return c.json(attestationRequired(), 400);
 
     if (!dataset.github_repo) {
       return c.json({ error: "Dataset has no GitHub repository" }, 400);
@@ -403,6 +435,8 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
         granteeGithubUsername: invitee.github_username,
         grantedBy: currentUser.id,
         accessType: "invited",
+        access,
+        attestation,
       });
     } catch (error) {
       if (!(error instanceof GrantRecordError)) throw error;
@@ -468,7 +502,8 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
    * POST /datasets/:id/access-requests/:username/approve - grant the request
    * (owner/admin only). Creates the collaborator + S3 permission.
    */
-  datasetRoutes.post("/:id/access-requests/:username/approve", authMiddleware, async (c) => {
+  const approvePath = "/:id/access-requests/:username/approve";
+  datasetRoutes.post(approvePath, authMiddleware, cliVersionGuard, async (c) => {
     const datasetId = c.req.param("id") as string;
     const username = c.req.param("username") as string;
     const currentUser = c.get("user");
@@ -477,6 +512,35 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
     const resolved = await resolveAccessRequest(c);
     if ("error" in resolved) return resolved.error;
     const { dataset, requester } = resolved;
+
+    // Old clients send no body at all, even when they set Content-Type.
+    const text = await c.req.text();
+    let body: unknown = {};
+    if (text.trim()) {
+      try {
+        body = JSON.parse(text);
+      } catch {
+        return c.json(
+          { code: "invalid_json", error: "Malformed JSON in collaborator grant body" },
+          400,
+        );
+      }
+    }
+    const decision = collaboratorGrantSchema.safeParse(body);
+    if (!decision.success) {
+      return c.json(
+        {
+          code: "invalid_collaborator_grant",
+          error: "Invalid collaborator grant body",
+          issues: decision.error.issues,
+        },
+        400,
+      );
+    }
+    const { access = "read", attestation } = decision.data;
+    if (!hasCurrentAttestation(attestation)) return c.json(attestationRequired(), 400);
+
+    if (requester.id === dataset.owner_user_id) return c.json(ownerAccessFixed(), 409);
 
     // The requester must be a usable grant target: approved + a linked GitHub
     // account. Web-only signups (migration 0026) can have a NULL github_username;
@@ -511,6 +575,8 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
         granteeGithubUsername: requester.github_username,
         grantedBy: currentUser.id,
         accessType: "requested",
+        access,
+        attestation,
       });
     } catch (error) {
       // Denied (or approved) by someone else while GitHub was being asked: the
@@ -607,12 +673,15 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
     }
 
     const listSql = `SELECT u.username, u.github_username, dc.access_type, dc.granted_at,
+                CASE p.permission WHEN 'read' THEN 'read'
+                  WHEN 'write' THEN 'write' WHEN 'read_write' THEN 'write' END AS access,
                 g.username as granted_by_username,
                 dc.github_state, dc.github_checked_at, dc.github_invitation_id,
                 dc.github_invited_at, dc.github_user_id, dc.github_login
          FROM dataset_collaborators dc
          JOIN users u ON dc.user_id = u.id AND u.deleted_at IS NULL
          LEFT JOIN users g ON dc.granted_by = g.id
+         LEFT JOIN user_s3_permissions p ON p.user_id = dc.user_id AND p.s3_prefix = ?
          WHERE dc.dataset_id = ?
          ORDER BY dc.granted_at DESC`;
 
@@ -636,7 +705,7 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
     const stale =
       (due?.n ?? 0) > 0 ? (await refreshGrantsForListing(c.env, dataset.id)).stale : false;
 
-    const collaborators = await db.prepare(listSql).bind(dataset.id).all();
+    const collaborators = await db.prepare(listSql).bind(datasetId, dataset.id).all();
 
     return c.json({
       dataset_id: datasetId,
@@ -646,6 +715,83 @@ export function registerCollaboratorRoutes(datasetRoutes: DatasetsRouter): void 
       ...(stale ? { github_state_note: accountCopy("collaborator.github.stale_note") } : {}),
     });
   });
+
+  /** Change the dataset tier and record the actor's attestation. GitHub's role stays as it was. */
+  datasetRoutes.put(
+    "/:id/collaborators/:username/access",
+    authMiddleware,
+    cliVersionGuard,
+    zValidator("json", collaboratorAccessSchema),
+    async (c) => {
+      const datasetId = c.req.param("id");
+      const username = c.req.param("username");
+      const { access, attestation } = c.req.valid("json");
+      const actor = c.get("user");
+      const db = c.env.DB;
+      const dataset = await db
+        .prepare("SELECT id, owner_user_id FROM datasets WHERE dataset_id = ?")
+        .bind(datasetId)
+        .first<{ id: number; owner_user_id: number }>();
+      if (!dataset) return c.json({ error: "Dataset not found" }, 404);
+      if (dataset.owner_user_id !== actor.id && !hasRole(actor.role, "admin")) {
+        return c.json({ error: accountCopy("collaborator.access.change_forbidden") }, 403);
+      }
+      if (!hasCurrentAttestation(attestation)) return c.json(attestationRequired(), 400);
+      const { version } = attestation;
+
+      const target = await db
+        .prepare("SELECT id FROM users WHERE username = ? AND deleted_at IS NULL")
+        .bind(username)
+        .first<{ id: number }>();
+      if (!target) return c.json({ error: "User is not a collaborator on this dataset" }, 404);
+      if (target.id === dataset.owner_user_id) return c.json(ownerAccessFixed(), 409);
+
+      // Read the previous tier inside the batch. If removal won the race, all three
+      // statements select no collaborator and the request cannot restore permission.
+      const [audit] = await db.batch([
+        db
+          .prepare(
+            `INSERT INTO audit_log (user_id, action, resource_type, resource_id, details)
+           SELECT ?, 'dataset_access_changed', 'dataset', ?,
+             json_object('grantee_user_id', dc.user_id, 'from',
+               CASE p.permission WHEN 'read' THEN 'read'
+                 WHEN 'write' THEN 'write' WHEN 'read_write' THEN 'write' END,
+               'to', ?, 'attestation_version', ?, 'previous_granted_by', dc.granted_by)
+           FROM dataset_collaborators dc
+           LEFT JOIN user_s3_permissions p ON p.user_id = dc.user_id AND p.s3_prefix = ?
+           WHERE dc.dataset_id = ? AND dc.user_id = ?`,
+          )
+          .bind(actor.id, datasetId, access, version, datasetId, dataset.id, target.id),
+        db
+          .prepare(
+            `UPDATE dataset_collaborators
+              SET granted_by = ?, attested_at = datetime('now'), attestation_version = ?
+            WHERE dataset_id = ? AND user_id = ?`,
+          )
+          .bind(actor.id, version, dataset.id, target.id),
+        db
+          .prepare(
+            `INSERT INTO user_s3_permissions (user_id, s3_prefix, permission, granted_by)
+           SELECT user_id, ?, ?, ? FROM dataset_collaborators WHERE dataset_id = ? AND user_id = ?
+           ON CONFLICT (user_id, s3_prefix) DO UPDATE SET permission = excluded.permission`,
+          )
+          .bind(
+            datasetId,
+            access === "write" ? "read_write" : "read",
+            actor.id,
+            dataset.id,
+            target.id,
+          ),
+      ]);
+      if (!audit?.meta.changes) {
+        console.warn(
+          `[collaborator-access] dataset=${datasetId} user=${target.id}: no tier-change audit row written`,
+        );
+        return c.json({ error: "User is not a collaborator on this dataset" }, 404);
+      }
+      return c.json({ dataset_id: datasetId, user_id: target.id, access });
+    },
+  );
 
   /**
    * DELETE /datasets/:id/collaborators/:username - Remove a collaborator (#577).

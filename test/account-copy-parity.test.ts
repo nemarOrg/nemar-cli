@@ -50,6 +50,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { ACCOUNT_COPY } from "../shared/contract/account-copy.js";
+import { COLLABORATOR_ATTESTATION_VERSION } from "../shared/contract/collaborators.js";
 import {
   COMPUTE_PURPOSE_MAX_CHARS,
   COMPUTE_PURPOSE_MIN_CHARS,
@@ -115,6 +116,16 @@ function extractCopy(source: string): Map<string, string> {
 const SHARED_KEYS = Object.keys(ACCOUNT_COPY).filter((key) => !key.startsWith("cli."));
 
 describe("the copy table's own rules", () => {
+  test("the collaborator attestation version identifies verbatim text", () => {
+    const versions: Record<string, string> = {
+      "2026-12-1": "e01f3dc50ee94e529aa4f0555c3dfe80dda3615c000573991672fd9c8eadc187",
+    };
+    const hash = new Bun.CryptoHasher("sha256")
+      .update(ACCOUNT_COPY["collaborator.attestation.text"])
+      .digest("hex");
+    expect(hash).toBe(versions[COLLABORATOR_ATTESTATION_VERSION]);
+  });
+
   test("every value is a plain string literal, so the drift check can see it", () => {
     // The failure this prevents: a template literal or a concatenation is
     // extracted as NOTHING, so a silently unread key becomes a silently
@@ -207,6 +218,8 @@ describe("the copy table's own rules", () => {
       "collaborator.github.unchecked": [],
       "collaborator.github.no_handle": [],
       "collaborator.github.stale_note": [],
+      "collaborator.attestation.text": [],
+      "collaborator.attestation.required": [],
       "collaborator.invite.sent": [],
       "collaborator.invite.resent": [],
       "collaborator.invite.still_pending": ["date"],

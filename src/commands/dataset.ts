@@ -12,6 +12,8 @@
  * - nemar dataset update          - Update dataset via PR
  * - nemar dataset request-access  - Request access to a dataset
  * - nemar dataset invite          - Invite user as collaborator
+ * - nemar dataset approve         - Approve an access request (also dataset access approve)
+ * - nemar dataset collaborator-access - Change a collaborator's tier
  * - nemar dataset collaborators   - List dataset collaborators
  * - nemar dataset uninvite        - Remove a collaborator
  * - nemar dataset invitations     - List and accept your GitHub invitations
@@ -26,12 +28,18 @@ import { basename, join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { spawn } from "bun";
 import chalk from "chalk";
-import { Command, Option } from "commander";
+import { Argument, Command, Option } from "commander";
 import inquirer from "inquirer";
 import ora from "ora";
 import { upstreamSourceDerivedLine } from "../../shared/attestation-upstream.js";
 import { formatBytesCli } from "../../shared/bytes.js";
 import { accountCopy, fillCopy } from "../../shared/contract/account-copy.js";
+import {
+  COLLABORATOR_ACCESS,
+  COLLABORATOR_ATTESTATION_VERSION,
+  type CollaboratorAccess,
+  type CollaboratorGrantDecision,
+} from "../../shared/contract/collaborators.js";
 import {
   describeSandboxGap,
   describeUncheckedSandboxGap,
@@ -102,6 +110,7 @@ import {
   type NemarMetadataPayload,
   ORCID_REGEX,
   approveAccessRequest,
+  changeCollaboratorAccess,
   createDataset,
   denyAccessRequest,
   getDataset,
@@ -4551,12 +4560,53 @@ Examples:
     }
   });
 
+const COLLABORATOR_ATTEST_OPTION = "Confirm the collaborator attestation without a prompt";
+const COLLABORATOR_ATTEST_HELP = `\n${accountCopy("collaborator.attestation.text")}\n`;
+
+function collaboratorAccessOption(): Option {
+  return new Option("--access <tier>", "Collaborator access tier")
+    .choices([...COLLABORATOR_ACCESS])
+    .default("read");
+}
+
+async function attestToCollaboratorGrant(
+  access: CollaboratorAccess,
+  attest?: boolean,
+): Promise<CollaboratorGrantDecision | undefined> {
+  console.log(accountCopy("collaborator.attestation.text"));
+  if (!attest && !process.stdin.isTTY) {
+    console.error(accountCopy("cli.collaborator.attest_required"));
+    process.exitCode = 1;
+    return;
+  }
+  if (!attest) {
+    const { attested } = await inquirer
+      .prompt<{ attested: boolean }>([
+        { type: "confirm", name: "attested", message: "Do you attest to this?", default: false },
+      ])
+      .catch(() => ({ attested: false }));
+    if (!attested) {
+      console.error(accountCopy("cli.collaborator.attest_declined"));
+      process.exitCode = 1;
+      return;
+    }
+  }
+  return { access, attestation: { version: COLLABORATOR_ATTESTATION_VERSION } };
+}
+
+function warnIfAccessUnconfirmed(access: CollaboratorAccess | undefined): void {
+  if (!access) console.warn(accountCopy("cli.collaborator.access_unconfirmed"));
+}
+
 // Invite collaborator command
 datasetCommand
   .command("invite")
   .description("Invite a user as collaborator to your dataset")
   .argument("<username>", "Username to invite")
   .argument("<dataset-id>", "Dataset ID (e.g., nm000104)")
+  .addOption(collaboratorAccessOption())
+  .option("--attest", COLLABORATOR_ATTEST_OPTION)
+  .addHelpText("before", COLLABORATOR_ATTEST_HELP)
   .addHelpText(
     "after",
     `
@@ -4574,18 +4624,20 @@ Requirements:
 Examples:
   $ nemar dataset invite johndoe nm000104`,
   )
-  .action(async (first, second) => {
-    requireAuth();
-
+  .action(async (first, second, options: { access: CollaboratorAccess; attest?: boolean }) => {
     const args = requireUserDatasetArgs(first, second);
     if (!args) return;
     const { username, datasetId } = args;
+    requireAuth();
+    const decision = await attestToCollaboratorGrant(options.access, options.attest);
+    if (!decision) return;
 
     const spinner = ora(`Inviting ${username} to ${datasetId}...`).start();
 
     try {
-      const result = await inviteCollaborator(datasetId, username);
+      const result = await inviteCollaborator(datasetId, username, decision);
       spinner.succeed(result.message);
+      warnIfAccessUnconfirmed(result.access);
       // Only when GitHub was actually asked to send one: the accepting is the other person's.
       if (result.code === "sent" || result.code === "resent") {
         console.log(chalk.dim(`  ${accountCopy("cli.collaborator.invitee_hint")}`));
@@ -4600,6 +4652,43 @@ Examples:
       process.exit(1);
     }
   });
+
+datasetCommand
+  .command("collaborator-access")
+  .description("Change a collaborator's dataset access")
+  .argument("<dataset-id>", "Dataset ID (e.g., nm000104)")
+  .argument("<username>", "NEMAR username")
+  .addArgument(
+    new Argument("<access>", "Collaborator access tier").choices([...COLLABORATOR_ACCESS]),
+  )
+  .option("--attest", COLLABORATOR_ATTEST_OPTION)
+  .addHelpText("before", COLLABORATOR_ATTEST_HELP)
+  .action(
+    async (rawDatasetId, username, access: CollaboratorAccess, options: { attest?: boolean }) => {
+      const datasetId = String(rawDatasetId).toLowerCase();
+      if (!isBoundedDatasetId(datasetId)) {
+        failMessage(`Invalid dataset ID: ${rawDatasetId}`, { answered: true });
+        return;
+      }
+      if (!refuseNonPathStep(username)) return;
+      requireAuth();
+      const decision = await attestToCollaboratorGrant(access, options.attest);
+      if (!decision) return;
+      try {
+        const result = await changeCollaboratorAccess(datasetId, username, decision);
+        if (result.access) {
+          console.log(
+            `Collaborator access for ${username} on ${datasetId} is now ${result.access}.`,
+          );
+        }
+        warnIfAccessUnconfirmed(result.access);
+      } catch (error) {
+        failMessage(error instanceof Error ? error.message : String(error), {
+          answered: isAnswered(error),
+        });
+      }
+    },
+  );
 
 /**
  * The GitHub handle cell of a collaborator row: the handle on the profile, and beside it the login
@@ -4718,7 +4807,8 @@ Examples:
       const header = [
         "Username".padEnd(userWidth),
         "GitHub".padEnd(handleWidth),
-        "Access".padEnd(10),
+        "Grant".padEnd(10),
+        "Access".padEnd(6),
         "Granted".padEnd(12),
         "On GitHub",
       ].join("  ");
@@ -4732,6 +4822,7 @@ Examples:
           fitColumn(collab.username, userWidth),
           fitColumn(collaboratorHandleCell(collab), handleWidth),
           accessType.padEnd(10),
+          (collab.access ?? "—").padEnd(6),
           grantedDate.padEnd(12),
           collaboratorGithubLabel(collab),
         ].join("  ");
@@ -5023,44 +5114,55 @@ Examples:
     }
   });
 
-accessCommand
-  .command("approve")
-  .description("Approve a pending access request")
-  .argument("<username>", "Username to approve")
-  .argument("<dataset-id>", "Dataset ID (e.g., nm000104)")
-  .addHelpText(
-    "after",
-    `
+function collaboratorApproveCommand(): Command {
+  return new Command("approve")
+    .description("Approve a pending access request")
+    .argument("<username>", "Username to approve")
+    .argument("<dataset-id>", "Dataset ID (e.g., nm000104)")
+    .addOption(collaboratorAccessOption())
+    .option("--attest", COLLABORATOR_ATTEST_OPTION)
+    .addHelpText("before", COLLABORATOR_ATTEST_HELP)
+    .addHelpText("before", "Run as nemar dataset approve or nemar dataset access approve.\n")
+    .addHelpText(
+      "after",
+      `
 Description:
-  Grant a user collaborator (write) access after they requested it.
+  Grant a user collaborator access after they requested it.
   Only the dataset owner or an admin can approve.
   The username and dataset id may be given in either order.
 
 Examples:
-  $ nemar dataset access approve johndoe nm000104`,
-  )
-  .action(async (first, second) => {
-    requireAuth();
+  $ nemar dataset approve johndoe nm000104 --attest
+  $ nemar dataset access approve johndoe nm000104 --attest`,
+    )
+    .action(async (first, second, options: { access: CollaboratorAccess; attest?: boolean }) => {
+      const args = requireUserDatasetArgs(first, second);
+      if (!args) return;
+      const { username, datasetId } = args;
+      if (!refuseNonPathStep(username)) return;
+      requireAuth();
+      const decision = await attestToCollaboratorGrant(options.access, options.attest);
+      if (!decision) return;
 
-    const args = requireUserDatasetArgs(first, second);
-    if (!args) return;
-    const { username, datasetId } = args;
-    if (!refuseNonPathStep(username)) return;
-
-    const spinner = ora(`Approving ${username} for ${datasetId}...`).start();
-    try {
-      const result = await approveAccessRequest(datasetId, username);
-      spinner.succeed(result.message);
-    } catch (error) {
-      if (error instanceof ApiError) {
-        spinner.fail(error.message);
-      } else {
-        spinner.fail("Failed to approve access request");
-        console.log(chalk.red(`  ${(error as Error).message}`));
+      const spinner = ora(`Approving ${username} for ${datasetId}...`).start();
+      try {
+        const result = await approveAccessRequest(datasetId, username, decision);
+        spinner.succeed(result.message);
+        warnIfAccessUnconfirmed(result.access);
+      } catch (error) {
+        if (error instanceof ApiError) {
+          spinner.fail(error.message);
+        } else {
+          spinner.fail("Failed to approve access request");
+          console.log(chalk.red(`  ${(error as Error).message}`));
+        }
+        process.exit(1);
       }
-      process.exit(1);
-    }
-  });
+    });
+}
+
+accessCommand.addCommand(collaboratorApproveCommand());
+datasetCommand.addCommand(collaboratorApproveCommand());
 
 accessCommand
   .command("deny")

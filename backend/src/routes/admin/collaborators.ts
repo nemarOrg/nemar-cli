@@ -356,6 +356,7 @@ export function registerCollaboratorAdminRoutes(
               granteeGithubUsername: row.handle,
               grantedBy: actor.id,
               accessType: "invited",
+              attestation: null,
             });
             if (answer.code === "sent" || answer.code === "resent") response.renewed++;
             response.grants.push(entry(row, answer.githubState ?? finding.state, answer.code));

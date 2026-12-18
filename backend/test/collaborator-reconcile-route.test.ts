@@ -20,6 +20,7 @@
 import type { Database } from "bun:sqlite";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
+import { COLLABORATOR_ATTESTATION_VERSION } from "../../shared/contract/collaborators.js";
 import { adminMiddleware, authMiddleware } from "../src/middleware/auth";
 import { adminRoutes } from "../src/routes/admin";
 import {
@@ -491,6 +492,92 @@ describe("with apply", () => {
 });
 
 describe("with apply and reinvite", () => {
+  test("renewing an attested read grant preserves the attestation and permission", async () => {
+    const dataset = addDataset();
+    grant(dataset, personId, { state: "absent" });
+    db.query(
+      "UPDATE dataset_collaborators SET attested_at = ?, attestation_version = ? WHERE user_id = ?",
+    ).run(OLD, COLLABORATOR_ATTESTATION_VERSION, personId);
+    db.query(
+      "UPDATE user_s3_permissions SET permission = 'read' WHERE user_id = ? AND s3_prefix = ?",
+    ).run(personId, dataset);
+
+    const { status, body } = await reconcile({ dataset_id: dataset, apply: true, reinvite: true });
+    expect(status).toBe(200);
+    expect(body.renewed).toBe(1);
+    expect(
+      db
+        .query(
+          "SELECT granted_by, attested_at, attestation_version FROM dataset_collaborators WHERE user_id = ?",
+        )
+        .get(personId),
+    ).toEqual({
+      granted_by: ownerId,
+      attested_at: OLD,
+      attestation_version: COLLABORATOR_ATTESTATION_VERSION,
+    });
+    expect(
+      db
+        .query("SELECT permission FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ?")
+        .get(personId, dataset),
+    ).toEqual({ permission: "read" });
+    const renewal = db
+      .query<{ details: string }, []>(
+        "SELECT details FROM audit_log WHERE action = 'dataset_access_granted'",
+      )
+      .get();
+    expect(JSON.parse(renewal?.details ?? "{}")).toMatchObject({
+      access: null,
+      attestation_version: null,
+    });
+  });
+
+  test("a GitHub renewal never creates a missing permission row", async () => {
+    const dataset = addDataset();
+    grant(dataset, personId, { state: "absent" });
+    db.query("DELETE FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ?").run(
+      personId,
+      dataset,
+    );
+
+    const { status, body } = await reconcile({ dataset_id: dataset, apply: true, reinvite: true });
+    expect(status).toBe(200);
+    expect(body.renewed).toBe(1);
+    expect(
+      db
+        .query("SELECT 1 FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ?")
+        .get(personId, dataset),
+    ).toBeNull();
+  });
+
+  test("a renewal withdraws the new invitation if the grant is removed while GitHub is being asked", async () => {
+    const dataset = addDataset();
+    grant(dataset, personId, { state: "absent" });
+    github.onRequest = (request) => {
+      if (request.method !== "PUT") return;
+      db.query("DELETE FROM dataset_collaborators WHERE user_id = ?").run(personId);
+      db.query("DELETE FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ?").run(
+        personId,
+        dataset,
+      );
+    };
+
+    const { status, body } = await reconcile({ dataset_id: dataset, apply: true, reinvite: true });
+    expect(status).toBe(200);
+    expect(body.renewed).toBe(0);
+    expect(body.grants).toMatchObject([{ outcome: "grant_removed" }]);
+    expect(github.writes().map((req) => req.method)).toEqual(["PUT", "DELETE"]);
+    expect(github.invitations(dataset)).toEqual([]);
+    expect(
+      db.query("SELECT id FROM dataset_collaborators WHERE user_id = ?").get(personId),
+    ).toBeNull();
+    expect(
+      db
+        .query("SELECT permission FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ?")
+        .get(personId, dataset),
+    ).toBeNull();
+  });
+
   test("only the expired and the absent grants are renewed", async () => {
     const sets = fourStates();
     const pendingBefore = github.invitations(sets.pending).map((i) => i.id);

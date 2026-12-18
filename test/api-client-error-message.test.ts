@@ -193,6 +193,8 @@ describe("a collaborator invite refusal", () => {
     { code: "github_refused", status: 502, key: "collaborator.invite.github_refused" },
     { code: "github_handle_not_found", status: 409, key: "collaborator.invite.handle_not_found" },
     { code: "github_handle_changed", status: 409, key: "collaborator.invite.handle_changed" },
+    { code: "collaborator_access_differs", status: 409, key: "collaborator.access.differs" },
+    { code: "grant_removed", status: 409, key: "collaborator.invite.grant_removed" },
   ] as const;
 
   for (const { code, status, key } of cases) {

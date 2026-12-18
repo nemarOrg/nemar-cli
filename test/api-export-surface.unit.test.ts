@@ -76,6 +76,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
   datasets: [
     "ORCID_REGEX",
     "approveAccessRequest",
+    "changeCollaboratorAccess",
     "createDataset",
     "denyAccessRequest",
     "finalizeDataset",
@@ -593,6 +594,7 @@ const MONOLITH_EXPORTS = [
   "availabilityReportSweep",
   "availabilityReportSweepReset",
   "bulkDeleteDatasets",
+  "changeCollaboratorAccess",
   "changeUserRole",
   "checkGitHubUsername",
   "checkHealth",

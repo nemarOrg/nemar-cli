@@ -26,7 +26,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:tes
 import { Hono } from "hono";
 import { accountCopy, fillCopy } from "../../shared/contract/account-copy";
 import {
+  COLLABORATOR_ATTESTATION_VERSION,
   COLLABORATOR_GITHUB_STATES,
+  type CollaboratorAccess,
   collaboratorListResponseSchema,
 } from "../../shared/contract/collaborators";
 import { datasetRoutes } from "../src/routes/datasets";
@@ -42,6 +44,7 @@ import {
 } from "./helpers/github-collaborators-standin";
 
 const CLI_VERSION = "0.10.70";
+const ATTESTATION = { version: COLLABORATOR_ATTESTATION_VERSION };
 const PAT = "collab-standin-token";
 const OWNER_KEY = "collabinvite-owner-key-0123456789abcdef0123456";
 const INVITEE_KEY = "collabinvite-invitee-key-0123456789abcdef01234";
@@ -119,6 +122,7 @@ async function call(
   path: string,
   body?: unknown,
   key: string = OWNER_KEY,
+  rawBody?: string,
 ): Promise<Response> {
   const res = await app.request(
     `/datasets/${dataset}${path}`,
@@ -129,7 +133,7 @@ async function call(
         "X-CLI-Version": CLI_VERSION,
         Authorization: `Bearer ${key}`,
       },
-      body: method === "POST" ? JSON.stringify(body ?? {}) : undefined,
+      body: rawBody ?? (method === "POST" && body !== undefined ? JSON.stringify(body) : undefined),
     },
     { DB: realD1(db), ENVIRONMENT: "test", GITHUB_ADMIN_PAT: PAT } as Bindings,
   );
@@ -143,7 +147,7 @@ async function call(
 }
 
 const invite = (username = "c1-invitee", key: string = OWNER_KEY) =>
-  call("POST", "/invite", { username }, key);
+  call("POST", "/invite", { username, attestation: ATTESTATION }, key);
 
 interface Answer {
   error?: string;
@@ -158,6 +162,8 @@ interface GrantRow {
   granted_by: number | null;
   github_state: string | null;
   github_checked_at: string | null;
+  attested_at: string | null;
+  attestation_version: string | null;
   github_invitation_id: number | null;
   github_invited_at: string | null;
   github_user_id: number | null;
@@ -169,7 +175,7 @@ function grant(): { rows: GrantRow[]; s3: number } {
   const rows = db
     .query<GrantRow, [number]>(
       `SELECT granted_at, granted_by, github_state, github_checked_at, github_invitation_id,
-              github_invited_at, github_user_id, github_login
+              github_invited_at, github_user_id, github_login, attested_at, attestation_version
          FROM dataset_collaborators WHERE user_id = ?`,
     )
     .all(inviteeId);
@@ -190,6 +196,7 @@ const SEEDED_AT = "2026-09-01 10:00:00";
  */
 function seedExistingGrant(
   stamp: { state?: string; userId?: number; login?: string; invitationId?: number } = {},
+  permission: "read" | "read_write" = "read",
 ): void {
   db.query(
     `INSERT INTO dataset_collaborators
@@ -207,8 +214,8 @@ function seedExistingGrant(
     dataset,
   );
   db.query(
-    "INSERT INTO user_s3_permissions (user_id, s3_prefix, permission, granted_by) VALUES (?, ?, 'read_write', ?)",
-  ).run(inviteeId, dataset, ownerId);
+    "INSERT INTO user_s3_permissions (user_id, s3_prefix, permission, granted_by) VALUES (?, ?, ?, ?)",
+  ).run(inviteeId, dataset, permission, ownerId);
 }
 
 function seedAccessRequest(): void {
@@ -226,7 +233,138 @@ function requestStatus(): string | undefined {
 const writes = () => github.writes().map((r) => r.method);
 const SQLITE_TIME = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
 
+function expectAttestedGrant(access: CollaboratorAccess): void {
+  const row = db
+    .query<{ granted_by: number; attested_at: string; attestation_version: string }, [number]>(
+      "SELECT granted_by, attested_at, attestation_version FROM dataset_collaborators WHERE user_id = ?",
+    )
+    .get(inviteeId);
+  expect(row).toMatchObject({
+    granted_by: ownerId,
+    attestation_version: COLLABORATOR_ATTESTATION_VERSION,
+  });
+  expect(row?.attested_at).toMatch(SQLITE_TIME);
+  expect(Math.abs(Date.now() - Date.parse(`${row?.attested_at.replace(" ", "T")}Z`))).toBeLessThan(
+    60_000,
+  );
+  expect(
+    db
+      .query("SELECT permission FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ?")
+      .get(inviteeId, dataset),
+  ).toEqual({ permission: access === "write" ? "read_write" : "read" });
+  const audit = db
+    .query<{ details: string }, [string]>(
+      "SELECT details FROM audit_log WHERE action = 'dataset_access_granted' AND resource_id = ?",
+    )
+    .get(dataset);
+  expect(audit).not.toBeNull();
+  expect(JSON.parse(audit?.details ?? "{}")).toMatchObject({
+    access,
+    attestation_version: COLLABORATOR_ATTESTATION_VERSION,
+  });
+}
+
+async function expectAttestationRefusal(res: Response): Promise<void> {
+  expect(res.status).toBe(400);
+  expect(await res.json()).toEqual({
+    code: "attestation_required",
+    error: accountCopy("collaborator.attestation.required"),
+  });
+  expect(github.requests).toEqual([]);
+  expect(grant()).toEqual(NOTHING);
+}
+
 describe("POST /datasets/:id/invite, a first invitation", () => {
+  test("an invite without attestation gives the update instruction before GitHub", async () => {
+    await expectAttestationRefusal(await call("POST", "/invite", { username: "c1-invitee" }));
+  });
+
+  test("an invite with an old attestation version is refused before GitHub", async () => {
+    await expectAttestationRefusal(
+      await call("POST", "/invite", {
+        username: "c1-invitee",
+        attestation: { version: "old-version" },
+      }),
+    );
+  });
+
+  test("an attested invite with no access tier records a read grant", async () => {
+    const res = await invite();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ access: "read" });
+    expectAttestedGrant("read");
+  });
+
+  test("an attested invite can explicitly grant write", async () => {
+    const res = await call("POST", "/invite", {
+      username: "c1-invitee",
+      access: "write",
+      attestation: ATTESTATION,
+    });
+    expect(res.status).toBe(200);
+    expectAttestedGrant("write");
+  });
+
+  test("a first grant replaces a stale permission and refreshes its timestamp", async () => {
+    db.query(
+      "INSERT INTO user_s3_permissions (user_id, s3_prefix, permission, granted_by, granted_at) VALUES (?, ?, 'read_write', ?, ?)",
+    ).run(inviteeId, dataset, ownerId, SEEDED_AT);
+
+    const res = await invite();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ access: "read" });
+    expectAttestedGrant("read");
+    const permission = db
+      .query<{ granted_at: string }, [number, string]>(
+        "SELECT granted_at FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ?",
+      )
+      .get(inviteeId, dataset);
+    const grantedAt = Date.parse(`${permission?.granted_at.replace(" ", "T")}Z`);
+    expect(Math.abs(Date.now() - grantedAt)).toBeLessThan(60_000);
+  });
+
+  test.each(["read", "write"] as const)(
+    "the grant service cannot set a collaborator tier of %s for the creator",
+    async (access) => {
+      const datasetPk = db
+        .query<{ id: number }, [string]>("SELECT id FROM datasets WHERE dataset_id = ?")
+        .get(dataset)?.id;
+      if (datasetPk === undefined) throw new Error("seed: no dataset");
+      const permission = db.query(
+        "SELECT * FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ?",
+      );
+      db.query(
+        "INSERT INTO user_s3_permissions (user_id, s3_prefix, permission, granted_by, granted_at) VALUES (?, ?, 'read_write', ?, ?)",
+      ).run(ownerId, dataset, ownerId, SEEDED_AT);
+      const before = permission.get(ownerId, dataset);
+      github.addUser(OWNER_LOGIN, INVITEE_GITHUB_ID + 1);
+      const invitation = github.addInvitation(dataset, OWNER_LOGIN);
+
+      const result = await ensureCollaboratorGrant(
+        { GITHUB_ADMIN_PAT: PAT, ENVIRONMENT: "test" } as Bindings,
+        realD1(db),
+        {
+          repoName: dataset,
+          datasetPk,
+          datasetId: dataset,
+          granteeUserId: ownerId,
+          granteeGithubUsername: OWNER_LOGIN,
+          grantedBy: ownerId,
+          accessType: "invited",
+          access,
+          attestation: ATTESTATION,
+        },
+      );
+
+      expect(permission.get(ownerId, dataset)).toEqual(before);
+      expect(result.granted).toBe(false);
+      expect(github.invitations(dataset).map(({ id }) => id)).toEqual([invitation]);
+      expect(
+        db.query("SELECT 1 FROM dataset_collaborators WHERE user_id = ?").get(ownerId),
+      ).toBeNull();
+    },
+  );
+
   test("GitHub creates the invitation: the grant is recorded as pending, with what GitHub showed", async () => {
     const res = await invite();
     const body = (await res.json()) as Answer;
@@ -269,6 +407,8 @@ describe("POST /datasets/:id/invite, a first invitation", () => {
       {
         grantee_user_id: inviteeId,
         access_type: "invited",
+        access: "read",
+        attestation_version: COLLABORATOR_ATTESTATION_VERSION,
         github_state: "pending",
         renewed: false,
       },
@@ -461,7 +601,7 @@ describe("POST /datasets/:id/invite, a grant that already has a row", () => {
 
     const { rows, s3 } = grant();
     expect(s3).toBe(1);
-    // The owner's decision keeps its date and its grantor: a renewal is not a new grant.
+    // The re-invite keeps the original grant date.
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       granted_at: SEEDED_AT,
@@ -497,19 +637,25 @@ describe("POST /datasets/:id/invite, a grant that already has a row", () => {
         access_type: "invited",
         github_state: "pending",
         renewed: true,
+        access: "read",
+        attestation_version: COLLABORATOR_ATTESTATION_VERSION,
       },
     ]);
   });
 
-  test("its invitation is still open: nothing is written to GitHub, and the answer says when it was sent", async () => {
+  test("an attested matching re-invite records the attester without re-sending a pending invitation", async () => {
     seedExistingGrant();
+    db.query(
+      "UPDATE dataset_collaborators SET granted_by = ?, attested_at = ?, attestation_version = 'old' WHERE user_id = ?",
+    ).run(inviteeId, SEEDED_AT, inviteeId);
     const id = github.addInvitation(dataset, INVITEE_LOGIN, { createdAt: "2026-12-01T09:30:00Z" });
 
     const res = await invite();
     const body = (await res.json()) as Answer;
 
     expect(res.status).toBe(200);
-    expect(body.code).toBe("still_pending");
+    expect(body).toMatchObject({ code: "still_pending", access: "read" });
+    expectAttestedGrant("read");
     expect(body.message).toBe(
       fillCopy(accountCopy("collaborator.invite.still_pending"), { date: "2026-12-01" }),
     );
@@ -521,6 +667,74 @@ describe("POST /datasets/:id/invite, a grant that already has a row", () => {
       github_invitation_id: id,
       github_invited_at: "2026-12-01 09:30:00",
     });
+  });
+
+  test.each([
+    ["read", "write", "read"],
+    ["read_write", "read", "write"],
+  ] as const)(
+    "an existing %s permission cannot be changed by a %s re-invite",
+    async (permission, access, heldTier) => {
+      seedExistingGrant({}, permission);
+      const before = grant();
+      const res = await call("POST", "/invite", {
+        username: "c1-invitee",
+        access,
+        attestation: ATTESTATION,
+      });
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({
+        code: "collaborator_access_differs",
+        error: accountCopy("collaborator.access.differs"),
+        access: heldTier,
+      });
+      expect(github.requests).toEqual([]);
+      expect(grant()).toEqual(before);
+      expect(
+        db
+          .query("SELECT permission FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ?")
+          .get(inviteeId, dataset),
+      ).toEqual({ permission });
+      expect(
+        db.query("SELECT 1 FROM audit_log WHERE action = 'dataset_access_granted'").get(),
+      ).toBeNull();
+    },
+  );
+
+  test("a grant with no permission refuses re-invite without claiming a held tier", async () => {
+    seedExistingGrant();
+    db.query("DELETE FROM user_s3_permissions WHERE user_id = ?").run(inviteeId);
+
+    const res = await invite();
+    expect(res.status).toBe(409);
+    const body = await res.json();
+    expect(body).toMatchObject({
+      code: "collaborator_access_differs",
+      error: accountCopy("collaborator.access.missing"),
+    });
+    expect(body).not.toHaveProperty("access");
+    expect(github.requests).toEqual([]);
+  });
+
+  test("a concurrent tier change wins over a re-invite that already read the old tier", async () => {
+    seedExistingGrant();
+    github.addInvitation(dataset, INVITEE_LOGIN);
+    github.onRequest = () => {
+      db.query("UPDATE user_s3_permissions SET permission = 'read_write' WHERE user_id = ?").run(
+        inviteeId,
+      );
+    };
+
+    const res = await invite();
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({
+      code: "collaborator_access_differs",
+      access: "write",
+    });
+    expect(grant().rows[0]).toMatchObject({ attested_at: null, github_state: null });
+    expect(
+      db.query("SELECT 1 FROM audit_log WHERE action = 'dataset_access_granted'").get(),
+    ).toBeNull();
   });
 
   test("GitHub shows the person has access: the one true 409", async () => {
@@ -778,6 +992,8 @@ describe("GitHub cannot be read: 503, nothing sent, nothing written", () => {
           {
             granted_at: SEEDED_AT,
             granted_by: ownerId,
+            attested_at: null,
+            attestation_version: null,
             github_state: null,
             github_checked_at: null,
             github_invitation_id: null,
@@ -924,7 +1140,7 @@ describe("who may grant, and to whom: refused before GitHub is asked", () => {
     expect(grant()).toEqual(NOTHING);
   };
   const approveAs = (key: string) =>
-    call("POST", "/access-requests/c1-invitee/approve", undefined, key);
+    call("POST", "/access-requests/c1-invitee/approve", { attestation: ATTESTATION }, key);
 
   beforeEach(() => {
     github.addCollaborator(dataset, INVITEE_LOGIN);
@@ -992,7 +1208,81 @@ describe("who may grant, and to whom: refused before GitHub is asked", () => {
 });
 
 describe("POST /datasets/:id/access-requests/:username/approve", () => {
-  const approve = () => call("POST", "/access-requests/c1-invitee/approve");
+  const path = "/access-requests/c1-invitee/approve";
+  const approve = () => call("POST", path, { attestation: ATTESTATION });
+
+  test("approval without a JSON body gets the attestation refusal", async () => {
+    seedAccessRequest();
+    await expectAttestationRefusal(await call("POST", path));
+    expect(requestStatus()).toBe("pending");
+  });
+
+  test("approval with an empty text body gets the attestation refusal", async () => {
+    seedAccessRequest();
+    await expectAttestationRefusal(await call("POST", path, undefined, OWNER_KEY, ""));
+  });
+
+  test("approval distinguishes malformed JSON from an invalid decision", async () => {
+    seedAccessRequest();
+    const malformed = await call("POST", path, undefined, OWNER_KEY, "{");
+    expect(malformed.status).toBe(400);
+    expect(await malformed.json()).toMatchObject({ code: "invalid_json" });
+    const invalid = await call("POST", path, { access: "admin", attestation: ATTESTATION });
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toMatchObject({
+      code: "invalid_collaborator_grant",
+      issues: [expect.objectContaining({ path: ["access"] })],
+    });
+    expect(requestStatus()).toBe("pending");
+    expect(github.requests).toEqual([]);
+  });
+
+  test("approval with an old version is refused before GitHub", async () => {
+    seedAccessRequest();
+    await expectAttestationRefusal(
+      await call("POST", path, { attestation: { version: "old-version" } }),
+    );
+    expect(requestStatus()).toBe("pending");
+  });
+
+  test("approval cannot replace the owner's permission even if an old request is pending", async () => {
+    db.query(
+      "INSERT INTO access_requests (dataset_id, user_id, status) SELECT id, ?, 'pending' FROM datasets WHERE dataset_id = ?",
+    ).run(ownerId, dataset);
+    db.query(
+      "INSERT INTO user_s3_permissions (user_id, s3_prefix, permission, granted_by) VALUES (?, ?, 'read_write', ?)",
+    ).run(ownerId, dataset, ownerId);
+
+    const res = await call("POST", "/access-requests/c1-owner/approve", {
+      attestation: ATTESTATION,
+    });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: "owner_access_fixed" });
+    expect(github.requests).toEqual([]);
+    expect(
+      db
+        .query("SELECT permission FROM user_s3_permissions WHERE user_id = ? AND s3_prefix = ?")
+        .get(ownerId, dataset),
+    ).toEqual({ permission: "read_write" });
+  });
+
+  test("attested approval defaults to read and resolves the access request", async () => {
+    seedAccessRequest();
+    const res = await approve();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ access: "read" });
+    expect(requestStatus()).toBe("approved");
+    expectAttestedGrant("read");
+  });
+
+  test("attested approval can explicitly grant write", async () => {
+    seedAccessRequest();
+    expect((await call("POST", path, { access: "write", attestation: ATTESTATION })).status).toBe(
+      200,
+    );
+    expect(requestStatus()).toBe("approved");
+    expectAttestedGrant("write");
+  });
 
   test("the request is denied while GitHub is being asked: not a grant, and the answer says it is no longer pending", async () => {
     seedAccessRequest();
@@ -1045,6 +1335,27 @@ describe("POST /datasets/:id/access-requests/:username/approve", () => {
     expect(body).toMatchObject({ code: "sent", github_state: "pending", username: "c1-invitee" });
     expect(grant()).toMatchObject({ rows: [{ github_state: "pending" }], s3: 1 });
     expect(requestStatus()).toBe("approved");
+  });
+
+  test("a recorded grant with an unresolved approval logs that the request is still pending", async () => {
+    seedAccessRequest();
+    // Force only the request update to affect zero rows, after the database records the grant.
+    db.exec(`CREATE TRIGGER leave_approval_pending BEFORE UPDATE OF status ON access_requests
+             WHEN NEW.status = 'approved' BEGIN SELECT RAISE(IGNORE); END`);
+    const errors: string[] = [];
+    const priorError = console.error;
+    console.error = (...args) => errors.push(args.join(" "));
+    try {
+      expect((await approve()).status).toBe(500);
+    } finally {
+      console.error = priorError;
+    }
+
+    expect(grant()).toMatchObject({ rows: [{ github_state: "pending" }], s3: 1 });
+    expect(requestStatus()).toBe("pending");
+    expect(errors).toContainEqual(
+      expect.stringMatching(/CRITICAL .*grant recorded, request still pending/),
+    );
   });
 
   test("a grant GitHub refuses leaves the request pending and records nothing", async () => {
@@ -1104,6 +1415,7 @@ describe("GET /datasets/:id/collaborators", () => {
 
     expect(Object.keys(byName.get("c1-invitee") ?? {}).sort()).toEqual(
       [
+        "access",
         "access_type",
         "github_checked_at",
         "github_invitation_id",
@@ -1118,12 +1430,14 @@ describe("GET /datasets/:id/collaborators", () => {
       ].sort(),
     );
     expect(byName.get("c1-invitee")).toMatchObject({
+      access: "read",
       github_state: "pending",
       github_user_id: INVITEE_GITHUB_ID,
       github_login: INVITEE_LOGIN,
       github_invitation_id: github.invitations(dataset)[0]?.id,
     });
     expect(byName.get("c1-legacy")).toMatchObject({
+      access: null,
       github_state: null,
       github_checked_at: null,
       github_invitation_id: null,
@@ -1157,6 +1471,8 @@ describe("the deadline over the whole GitHub conversation", () => {
         granteeGithubUsername: INVITEE_LOGIN,
         grantedBy: ownerId,
         accessType: "invited",
+        access: "read",
+        attestation: ATTESTATION,
       },
       { deadlineMs: 1_500 },
     );
@@ -1182,6 +1498,7 @@ describe("the deadline over the whole GitHub conversation", () => {
     github.delayMs = 150;
     const res = await call("POST", "/invite?deadlineMs=1&deadline_ms=1", {
       username: "c1-invitee",
+      attestation: ATTESTATION,
       deadlineMs: 1,
     });
     expect(res.status).toBe(200);
