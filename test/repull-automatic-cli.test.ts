@@ -1465,6 +1465,7 @@ describe.skipIf(!awsInstalled)("the release head settles before the run reports"
         opts: SettleOptions,
         onTick?: (t: number) => Promise<void> | Promise<number>,
         deadlineAfterMs?: number,
+        onNow?: (call: number, elapsed: number) => number,
       ) => Promise<{ result: Settled; took: number }>;
     }) => Promise<void>,
     scratchEnv: Record<string, string> = w.fx.env,
@@ -1487,16 +1488,21 @@ describe.skipIf(!awsInstalled)("the release head settles before the run reports"
       await fn({
         live,
         scratch,
-        async settle(r, opts, onTick, deadlineAfterMs) {
+        async settle(r, opts, onTick, deadlineAfterMs, onNow) {
           let t = 1_000_000;
           const start = t;
+          let calls = 0;
           const result = await settleReleaseHead({
             scratch,
             row: r,
             opts,
             out: () => {},
             ...(deadlineAfterMs === undefined ? {} : { deadlineMs: start + deadlineAfterMs }),
-            now: () => t,
+            now: () => {
+              calls++;
+              t += onNow?.(calls, t - start) ?? 0;
+              return t;
+            },
             sleep: async (ms) => {
               t += ms;
               t += (await onTick?.(t - start)) ?? 0;
@@ -1633,12 +1639,48 @@ describe.skipIf(!awsInstalled)("the release head settles before the run reports"
   test("a token whose hour is over reads nothing, and a later end leaves the settle as it was", async () => {
     await withSettle(async ({ live, settle }) => {
       const opts = { maxWaitMs: 30 * 60_000, quietMs: QUIET, pollMs: POLL };
-      const over = await settle(live, opts, undefined, 0);
+      const over = await settle(live, opts, undefined, -1);
       expect(over.result).toMatchObject({ outcome: "unreadable", cause: "token-hour", reads: 0 });
       expect(over.took).toBe(0);
+      // A read may start at the deadline itself: one read, then the cut settle is token-hour.
+      const at = await settle(live, opts, undefined, 0);
+      expect(at.result).toMatchObject({ outcome: "unreadable", cause: "token-hour", reads: 1 });
+      expect(at.took).toBe(0);
       const later = await settle(live, opts, undefined, 10 * 60_000);
       expect(later.result).toMatchObject({ outcome: "settled", cause: null });
       expect(later.took).toBe(QUIET);
+    });
+  });
+
+  test("a moved head read as the token's hour ends is not judged or recorded", async () => {
+    await withSettle(async ({ live, settle }) => {
+      await w.commitOnto(
+        RELEASE_REF,
+        ".nemar/metadata.json",
+        await enrichedMetadata(w.fx.originRepo, RELEASE_REF, "2026-10-25T01:00:00Z"),
+      );
+      const moved = await releaseHead();
+      expect(moved).not.toBe(live.head_sha);
+      // Clock reads: 1 the start, 2 the pass's guard, 3 the first after its read, which the
+      // clock puts 1 ms past the deadline: the move is read but must not be judged.
+      const { result } = await settle(
+        live,
+        { maxWaitMs: 30 * 60_000, quietMs: QUIET, pollMs: POLL },
+        undefined,
+        QUIET,
+        (call, elapsed) => (call === 3 ? QUIET + 1 - elapsed : 0),
+      );
+      expect(result).toMatchObject({
+        outcome: "unreadable",
+        cause: "token-hour",
+        reads: 1,
+        moves: 0,
+      });
+      expect(result.row.head_sha).toBe(live.head_sha);
+      const [row] = repullRows();
+      expect(row?.head_sha).toBe(live.head_sha);
+      expect(row?.last_error).toStartWith("[auto:head-unreadable]");
+      expect(row?.last_error).toContain("(token-hour)");
     });
   });
 
