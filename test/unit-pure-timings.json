@@ -1355,6 +1355,8 @@
     "test/release-only-recipe.unit.test.ts": 133,
     "backend/test/compute-release-recompute.test.ts": 2801,
     "test/admit-pipeline-release-workflow.unit.test.ts": 213,
+    "backend/test/sql-time.test.ts": 542,
+    "backend/test/auth-expiry-format.test.ts": 445,
     "test/deployed-workflow-parity-rule.unit.test.ts": 306
   },
   "version": 1
