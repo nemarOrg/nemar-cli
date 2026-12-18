@@ -6,6 +6,7 @@ import {
   PipelineCanarySettingsSchema,
   PipelineRecomputeSchema,
 } from "../../../../shared/contract/compute.js";
+import { isoDateTime } from "../../../../shared/contract/iso-datetime.js";
 import {
   MANIFEST_V1,
   PIPELINE_RELEASE_PREFIX,
@@ -80,7 +81,7 @@ const promoteBody = changeBody.extend({
 const listMetadata = z.object({
   release: z.string().regex(PIPELINE_RELEASE_LABEL_RE),
   flavor: z.enum(["cuda", "cpu"]),
-  admitted_at: z.string().datetime(),
+  admitted_at: isoDateTime(),
 });
 // The installed R2ListOptions omits the binding's metadata selector.
 const listOptions = {

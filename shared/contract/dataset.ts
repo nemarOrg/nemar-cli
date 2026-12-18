@@ -19,6 +19,7 @@
  */
 
 import { z } from "zod";
+import { isoDateTime } from "./iso-datetime.js";
 import { versionTagSchema } from "./version.js";
 
 /**
@@ -45,7 +46,7 @@ const datasetAvailabilitySchema = z
       ),
     keys_missing: z.number().int().nonnegative(),
     keys_total: z.number().int().nonnegative(),
-    measured_at: z.string().datetime(),
+    measured_at: isoDateTime(),
     source: z.enum(["import_check", "content_recovery"]),
   })
   .describe(
@@ -292,11 +293,11 @@ export const ZARR_LAST_ERROR_UNCLASSIFIED = "unclassified";
  * Passthrough covers the many other raw `d.*` columns.
  *
  * Extends `catalogItemObjectSchema` -- the PRE-refine object -- rather than
- * `catalogItemSchema` (the exported, refined one): under zod 3 `.extend()`
- * was a `ZodObject` method that `.superRefine()`'s wrapper did not have, and
- * the base object stays what every consumer of the shared shape extends
- * from, so no refinement is carried over unseen; the zarr_index_url/zarr_status invariant is re-applied at
- * the end of this chain instead of inherited.
+ * `catalogItemSchema` (the exported, refined one), so every consumer of the
+ * shared shape extends the same unrefined base and no refinement is carried
+ * over unseen (under zod 3, `.extend()` was not even available on the refined
+ * schema); the zarr_index_url/zarr_status invariant is re-applied at the end
+ * of this chain instead of inherited.
  */
 export const datasetDetailSchema = catalogItemObjectSchema
   .extend({

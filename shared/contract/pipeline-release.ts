@@ -18,6 +18,7 @@ import {
   PIPELINE_RELEASE_HASH_RE,
   PIPELINE_RELEASE_LABEL_RE,
 } from "./compute.js";
+import { isoDateTime } from "./iso-datetime.js";
 
 export const PIPELINE_RELEASE_FORMAT = "nemar.pipeline-release.v1";
 export const MANIFEST_V0 = "nemar.recipe-version.v0";
@@ -436,7 +437,7 @@ export function releaseDiffView(current: ReleaseManifest, candidate: ReleaseMani
 
 const personAdmission = z
   .object({
-    at: z.string().datetime(),
+    at: isoDateTime(),
     by: z.literal("person"),
     user_id: z.number().int().positive(),
   })

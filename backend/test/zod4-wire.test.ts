@@ -10,8 +10,15 @@
  *   `@hono/zod-validator` derives from a failed parse would lose them. The shared validator
  *   (`backend/src/middleware/validator.ts`) writes the 400 body out, and the command-line client
  *   still names the field at fault from it.
+ * - zod 4's `.datetime()` requires the seconds. `isoDateTime()` (shared/contract/iso-datetime.ts)
+ *   keeps zod 3's forms, so `nemar admin notices create --expires 2026-12-20T10:00Z` still works; an
+ *   offset without a colon, an hour-only offset and an impossible one stay refused.
+ * - Two narrowings zod 4 forces, accepted and pinned so they are deliberate: a record's own
+ *   `__proto__` member is dropped without being checked (never written as a prototype), and `.int()`
+ *   takes safe integers only (pinned in compute-observer.test.ts).
  */
 
+import type { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,11 +27,18 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { collaboratorReconcileResponseSchema } from "../../shared/contract/collaborators";
 import { JOB_ENV_ALLOWLIST, computeJobEnvSchema } from "../../shared/contract/compute";
+import { isoDateTime } from "../../shared/contract/iso-datetime";
+import { neuroschemaRecordSchema } from "../../shared/contract/zarr-engine-protocol";
 import { API_URL_OVERRIDE_ENV, request } from "../../src/lib/api/client";
 import { ApiError } from "../../src/lib/api/errors";
+import { createNotice } from "../../src/lib/api/notices";
+import { __resetStoreCacheForTesting, setConfig } from "../../src/lib/config";
+import worker from "../src/index";
 import { zValidator } from "../src/middleware/validator";
 import { authDeviceRoutes } from "../src/routes/auth-device";
+import { hashApiKey } from "../src/services/token";
 import type { Bindings, Variables } from "../src/types/bindings";
+import { freshDb, realD1 } from "./helpers/d1";
 
 describe("enum-keyed records accept a subset of their keys", () => {
   test("a job environment holding one allowlisted name parses", () => {
@@ -41,6 +55,69 @@ describe("enum-keyed records accept a subset of their keys", () => {
     const states = collaboratorReconcileResponseSchema.shape.states;
     expect(states.parse({ pending: 2 })).toEqual({ pending: 2 });
     expect(states.safeParse({ unheard_of: 1 }).success).toBe(false);
+  });
+});
+
+describe("a date-time keeps zod 3's forms", () => {
+  const utc = isoDateTime();
+  const offset = isoDateTime({ offset: true });
+  const takes = (schema: z.ZodType, value: string) => schema.safeParse(value).success;
+
+  test("the seconds and their fraction are optional", () => {
+    for (const value of ["2026-01-01T10:00Z", "2026-01-01T10:00:30Z", "2026-01-01T10:00:30.123Z"]) {
+      expect([value, takes(utc, value), takes(offset, value)]).toEqual([value, true, true]);
+    }
+  });
+
+  test("with offset, a colon offset is taken, with or without the seconds", () => {
+    for (const value of ["2026-01-01T10:00+01:00", "2026-01-01T10:00:30-05:30"]) {
+      expect([value, takes(offset, value), takes(utc, value)]).toEqual([value, true, false]);
+    }
+  });
+
+  test("a no-colon offset, an hour-only offset and an impossible offset are refused", () => {
+    for (const value of [
+      "2026-01-01T10:00+0100",
+      "2026-01-01T10:00+01",
+      "2026-01-01T10:00+99:99",
+      "2026-01-01T10:00:00+24:00",
+    ]) {
+      expect([value, takes(offset, value)]).toEqual([value, false]);
+    }
+  });
+
+  test("an hour-only time, a day that does not exist and a missing T are refused", () => {
+    for (const value of [
+      "2026-01-01T10Z",
+      "2026-02-30T10:00Z",
+      "2026-01-01 10:00Z",
+      "2026-01-01",
+    ]) {
+      expect([value, takes(offset, value)]).toEqual([value, false]);
+    }
+  });
+
+  test("a refusal is zod's own datetime format issue", () => {
+    const issue = offset.safeParse("2026-01-01T10:00+0100").error?.issues[0];
+    expect([issue?.code, (issue as { format?: string } | undefined)?.format]).toEqual([
+      "invalid_format",
+      "datetime",
+    ]);
+  });
+});
+
+describe("a record's own __proto__ member", () => {
+  // Accepted as forced by zod 4 (issue #1316): zod 3 checked the member and then dropped it; zod 4
+  // drops it unchecked. Either way nothing reaches a prototype (MUTATION: refuse the member).
+  test("is dropped, and no prototype is written", () => {
+    const parsed = neuroschemaRecordSchema.parse(
+      JSON.parse('{"__proto__": {"polluted": true}, "kept": 1}'),
+    ) as Record<string, unknown>;
+    expect(parsed).toEqual({ kept: 1 });
+    expect(Object.hasOwn(parsed, "__proto__")).toBe(false);
+    expect(Object.getPrototypeOf(parsed)).toBe(Object.prototype);
+    expect((parsed as { polluted?: unknown }).polluted).toBeUndefined();
+    expect(({} as { polluted?: unknown }).polluted).toBeUndefined();
   });
 });
 
@@ -110,6 +187,9 @@ describe("a validated route answers a bad body with the issues", () => {
 
 describe("the command-line client reads the route's 400 body", () => {
   let served: unknown;
+  /** What the stand-in answers; the 400 below unless a test forwards to the Worker. */
+  let answer: (req: Request) => Response | Promise<Response> = () =>
+    Response.json(served, { status: 400 });
   let server: ReturnType<typeof Bun.serve> | undefined;
   let previousApiUrl: string | undefined;
   let previousConfigDir: string | undefined;
@@ -120,10 +200,11 @@ describe("the command-line client reads the route's 400 body", () => {
     previousApiUrl = process.env[API_URL_OVERRIDE_ENV];
     previousConfigDir = process.env.NEMAR_CONFIG_DIR;
     process.env.NEMAR_CONFIG_DIR = configDir;
+    __resetStoreCacheForTesting();
     server = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
-      fetch: () => Response.json(served, { status: 400 }),
+      fetch: (req) => answer(req),
     });
     process.env[API_URL_OVERRIDE_ENV] = `http://127.0.0.1:${server.port}`;
   });
@@ -134,6 +215,7 @@ describe("the command-line client reads the route's 400 body", () => {
     else process.env[API_URL_OVERRIDE_ENV] = previousApiUrl;
     if (previousConfigDir === undefined) Reflect.deleteProperty(process.env, "NEMAR_CONFIG_DIR");
     else process.env.NEMAR_CONFIG_DIR = previousConfigDir;
+    __resetStoreCacheForTesting();
     rmSync(configDir, { recursive: true, force: true });
   });
 
@@ -152,5 +234,49 @@ describe("the command-line client reads the route's 400 body", () => {
     expect(err.statusCode).toBe(400);
     expect(err.message).toContain(`device_code: ${issue.message}`);
     expect(err.message).not.toContain("[object Object]");
+  });
+
+  // `nemar admin notices create --expires 2026-12-20T10:00Z`: the client's own call, sent to the
+  // Worker with the real admin router, auth and a migrated D1 (MUTATION: the route's expires_at back
+  // to zod's .datetime({ offset: true })).
+  test("a notice created with a minute-precision expiry is stored", async () => {
+    const ADMIN_KEY = "zod4-wire-admin-key-0123456789abcdef0123456789";
+    const db: Database = freshDb();
+    db.query(
+      `INSERT INTO users (username, email, password_hash, status, role, email_verified, service_access)
+       VALUES ('wireadmin', 'wireadmin@example.org', 'x', 'approved', 'admin', 1, 1)`,
+    ).run();
+    const { id } = db.query("SELECT id FROM users WHERE username = 'wireadmin'").get() as {
+      id: number;
+    };
+    db.query("INSERT INTO tokens (user_id, api_key_hash, api_key_prefix) VALUES (?, ?, ?)").run(
+      id,
+      await hashApiKey(ADMIN_KEY),
+      ADMIN_KEY.slice(0, 8),
+    );
+    setConfig("apiKey", ADMIN_KEY);
+    const ctx = {
+      waitUntil: (p: Promise<unknown>) => {
+        p.catch(() => {});
+      },
+      passThroughOnException: () => {},
+    } as unknown as ExecutionContext;
+    answer = (req) => {
+      const url = new URL(req.url);
+      return worker.fetch(
+        new Request(`https://api.nemar.org${url.pathname}${url.search}`, req),
+        // `development` takes the documented rate-limit bypass: `caches.default` does not exist here.
+        { DB: realD1(db), ENVIRONMENT: "development" } as unknown as Bindings,
+        ctx,
+      );
+    };
+    const notice = await createNotice({
+      message: "Maintenance window.",
+      expires_at: "2026-12-20T10:00Z",
+    });
+    expect(notice.message).toBe("Maintenance window.");
+    expect(
+      (db.query("SELECT expires_at FROM notices").get() as { expires_at: string }).expires_at,
+    ).toBe("2026-12-20 10:00:00");
   });
 });
