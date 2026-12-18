@@ -1358,6 +1358,7 @@
     "backend/test/sql-time.test.ts": 542,
     "backend/test/auth-expiry-format.test.ts": 445,
     "backend/test/session-ip-hash.test.ts": 1670,
+    "test/deployed-workflow-parity-rule.unit.test.ts": 282,
     "backend/test/collaborator-access-route.test.ts": 2020,
     "backend/test/collaborator-attestation-migration.test.ts": 1600,
     "backend/test/upload-gate-permission.test.ts": 1900
