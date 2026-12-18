@@ -1,3 +1,4 @@
+/** CI TIER: process. Launches the scanner in an isolated checkout. */
 import { expect, test } from "bun:test";
 import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

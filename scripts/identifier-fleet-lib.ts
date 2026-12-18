@@ -17,7 +17,6 @@
 
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { keySetDigestWeb } from "../shared/key-set-digest";
 import {
   DEFAULT_DATASET_TIME_MS,
   type FormatReader,
@@ -58,6 +57,7 @@ import type {
   ManifestSource,
   SamplingStat,
 } from "../shared/identifier-screen-report";
+import { keySetDigestWeb } from "../shared/key-set-digest";
 
 export type { ClassifyInput, DatasetRecord, DatasetStatus, ManifestSource, SamplingStat };
 // The verdict and the failure class are the shared report builder's; the fleet scan's callers and
