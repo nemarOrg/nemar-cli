@@ -161,6 +161,12 @@ const SWEEP_WIRING: Record<
   // while AUTO_REPULL_ENABLED is exactly "1".
   runRepullSchedulerCron: "prod-only",
   sweepStuckPullRequestChecks: "prod-only",
+  // The merged-but-untagged backstop: it reads the shared nemarDatasets org and, only under the
+  // owner's PR_MERGE_TAG_SWEEP_DISPATCH_ENABLED switch, dispatches run-pr-merge there, so it is
+  // production-only, absent from DEV_CRON_ALLOWLIST and self-fenced to exact production.
+  sweepUntaggedMerges: "prod-only",
+  // Its publication check: a D1 read the sweep calls, never a cron entry point.
+  isPublishedForSweep: "helper",
   // ADR 0111, the Phase 7f and 7g slices: the automatic re-pull's advance tick. It reads and acts
   // on the automatic re-pulls' pull requests in the shared nemarDatasets org every 30 minutes, and
   // merges a machine-clean one there, so it rides that tick's production guard and is absent from

@@ -148,6 +148,7 @@ import {
 import { getActiveNotices } from "./services/notices";
 import { logoutTickLogLine, runOidcLogoutRetryTick } from "./services/oidc-logout";
 import { sweepStuckPullRequestChecks } from "./services/pr-check-sweep";
+import { sweepUntaggedMerges } from "./services/pr-merge-tag-sweep";
 import { sweepStalePrReviews } from "./services/pr-review";
 import type { GateDefer } from "./services/public-gate";
 import { resumeCappedDenials, sendAutoDenyDigest } from "./services/publication-auto-deny";
@@ -1764,6 +1765,8 @@ const workerHandlers = recordHandlerFailures({
       // Production-only: reads and dispatches against the shared nemarDatasets org.
       // Does nothing until the owner sets CENTRAL_CHECK_DISPATCH to "1".
       ctx.waitUntil(beat("pr-check-sweep", () => sweepStuckPullRequestChecks(env)));
+      // Production-only and absent from DEV_CRON_ALLOWLIST. Dispatch requires the owner switch.
+      ctx.waitUntil(beat("pr-merge-tag-sweep", () => sweepUntaggedMerges(env)));
       // #2011 (epic #2005 phase A6, ADR 0118): NEMAR's own pipelines. Dispatches the automatic recipes
       // over the datasets they have not been run over, within the owner's daily and live caps, and
       // syncs the stamps first. PRODUCTION-ONLY, and deliberately NOT in DEV_CRON_ALLOWLIST: it makes

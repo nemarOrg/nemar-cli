@@ -19,6 +19,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "yaml";
+import { DEV_CRON_ALLOWLIST } from "../backend/src/services/cron-safety";
 import {
   HEARTBEAT_REGISTRY,
   type HeartbeatEntry,
@@ -118,7 +119,7 @@ describe("the registry's entries", () => {
 
   test("Worker jobs are registered for each trigger, including the runner feed", () => {
     expect(workerJobIds("30m")).toHaveLength(19);
-    expect(workerJobIds("daily")).toHaveLength(30);
+    expect(workerJobIds("daily")).toHaveLength(30 + 1);
     expect(workerJobIds("mesh")).toEqual(["mesh-sync"]);
     expect(workerJobIds("import-release")).toEqual([
       "import-release-sweep",
@@ -126,8 +127,8 @@ describe("the registry's entries", () => {
     ]);
     expect(workerJobIds("runner-feed")).toEqual(["compute-runner-feed"]);
     const workers = HEARTBEAT_REGISTRY.filter((e) => e.source === "worker");
-    // The existing jobs and triggers, plus compute-runner-feed and tick-runner-feed.
-    expect(workers).toHaveLength(56 + 2);
+    // The existing jobs and triggers, plus compute-runner-feed, tick-runner-feed and pr-merge-tag-sweep.
+    expect(workers).toHaveLength(56 + 2 + 1);
     expect(workers.filter((e) => e.crons).map((e) => e.id)).toEqual([
       "tick-30m",
       "tick-daily",
@@ -135,6 +136,12 @@ describe("the registry's entries", () => {
       "tick-import-release",
       "tick-runner-feed",
     ]);
+  });
+
+  test("the merge tag sweep is a production-only daily job", () => {
+    expect(workerJobIds("daily")).toContain("pr-merge-tag-sweep");
+    expect(DEV_CRON_ALLOWLIST).not.toContain("pr-merge-tag-sweep");
+    expect(DEV_CRON_ALLOWLIST).not.toContain("sweepUntaggedMerges");
   });
 
   test("each source carries its own fields and no other source's", () => {
