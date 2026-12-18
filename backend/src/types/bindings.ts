@@ -472,6 +472,8 @@ export interface Bindings {
   // reads as `auto_require`.
   PR_REVIEW_AUTO_REQUIRE?: string; // "1" lets the automatic paths put the review ruleset on
   CENTRAL_CHECK_DISPATCH?: string;
+  // Owner switch. Only "1" allows the production sweep to redispatch a merge.
+  PR_MERGE_TAG_SWEEP_DISPATCH_ENABLED?: string;
 
   // Publication review (ADR 0102). When PUBLICATION_REVIEW_ENABLED is exactly "1", a stored
   // identifier-screen result whose gate is clear or acknowledge starts a model review of the
