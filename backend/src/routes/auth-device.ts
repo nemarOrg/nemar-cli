@@ -362,7 +362,9 @@ authDeviceRoutes.post("/device/token", zValidator("json", deviceTokenBodySchema)
 
     if (!keyRow || !userRow) {
       const message = "device token mint committed but the same batch returned no key or user";
-      console.error(`[auth-device] canary: ${message} (user_id=${row.user_id})`);
+      console.error(
+        `[auth-device] canary: ${message} (user_code=${row.user_code}, hash prefix ${hash.slice(0, 8)}, key=${Boolean(keyRow)}, user=${Boolean(userRow)})`,
+      );
       throw new Error(message);
     }
     const nameLiveCount = readMintedKeyNameCount(
