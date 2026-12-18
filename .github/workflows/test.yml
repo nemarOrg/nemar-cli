@@ -1006,6 +1006,10 @@ jobs:
           locale -a | grep -ix 'de_DE.utf8'
 
 
+      # The offline account-copy check needs the integration tip to classify pending mirrors.
+      - name: Fetch dev for account-copy parity
+        run: git fetch --no-tags --depth=1 origin refs/heads/dev:refs/remotes/origin/dev
+
       # The website's transcriptions of shared/contract/account-copy.ts and
       # shared/contract/publication-review-copy.ts, so test/account-copy-parity.test.ts
       # and test/publication-review-copy-parity.test.ts can actually compare them here
