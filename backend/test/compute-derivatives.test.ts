@@ -917,8 +917,9 @@ describe("a finished Zarr job becomes a stored derivative", () => {
     expect(await one(env)).toMatchObject({ state: "copying", stored_at: null });
     expect(await derivatives.get(description)).toBeNull();
     expect(await syncAll(env)).toMatchObject({ stored: 1, errored: 0 });
-    const doc = (await (await derivatives.get(description))?.json()) as DerivativeProvenance;
-    expect(doc.GeneratedBy.release).toEqual({
+    const doc = await (await derivatives.get(description))?.json<DerivativeProvenance>();
+    expect(doc).toBeDefined();
+    expect(doc?.GeneratedBy.release).toEqual({
       provider: object.provider,
       release: object.release,
       manifest_sha256: object.manifest_sha256,
@@ -960,9 +961,9 @@ describe("a finished Zarr job becomes a stored derivative", () => {
         `[pipeline-release] release_unreadable digest=${row.image_digest} class=InvalidReleaseObject`,
       );
     }
-    const full = (await (
+    const full = await (
       await derivatives.get(`d/${row.key}/derivative.json`)
-    )?.json()) as DerivativeProvenance;
+    )?.json<DerivativeProvenance>();
     if (case_ === "unbound then bound") await bindFixtureRelease(env, object);
     if (case_ === "bound then tampered") await records.put(key, tampered);
     const expected =
@@ -976,16 +977,17 @@ describe("a finished Zarr job becomes a stored derivative", () => {
       input: row.input,
       job_id: row.job_id,
     };
-    const publicDoc = (await (
+    const publicDoc = await (
       await publicBucket.get(`${derivativePublicPrefix(fields)}derivative.json`)
-    )?.json()) as DerivativeProvenance;
-    const relocatedFull = (await (
+    )?.json<DerivativeProvenance>();
+    const relocatedFull = await (
       await fx.harness.records.get(`${derivativeRecordsPrefix(fields)}derivative.json`)
-    )?.json()) as DerivativeProvenance;
+    )?.json<DerivativeProvenance>();
     for (const doc of [full, publicDoc, relocatedFull]) {
-      expect(doc.GeneratedBy.image_digest).toBe(row.image_digest);
-      if (expected === undefined) expect(doc.GeneratedBy).not.toHaveProperty("release");
-      else expect(doc.GeneratedBy.release).toEqual(expected);
+      expect(doc).toBeDefined();
+      expect(doc?.GeneratedBy.image_digest).toBe(row.image_digest);
+      if (expected === undefined) expect(doc?.GeneratedBy).not.toHaveProperty("release");
+      else expect(doc?.GeneratedBy.release).toEqual(expected);
     }
   });
 

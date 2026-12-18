@@ -497,7 +497,8 @@ export function s3ErrorFields(text: string): { code: string; requestId: string }
   };
 }
 
-// The Worker and Node readers disagree on the final read's value type.
+// The Worker declaration adds `readMany`, which Node's reader lacks, and their `read()` results differ.
+// This type keeps only the operations both declare.
 type ByteStreamReader = Pick<ReadableStreamDefaultReader<Uint8Array>, "cancel" | "releaseLock"> & {
   read(): Promise<{ done: boolean; value?: Uint8Array }>;
 };
