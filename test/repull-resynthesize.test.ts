@@ -1,9 +1,8 @@
 /**
  * The re-pull's commit made again on a `main` that moved by enrichment
  * (`src/lib/repull/execute/resynthesize.ts`, “An upstream re-pull is a reviewed delta on a release
- * branch”), on real
- * git repositories built here: a bare origin with a base, the re-pull's commit on its release
- * branch, and a `main` that enrichment moved in all three of its shapes. No stand-in: the scratch
+ * branch”), on real git repositories built here: a bare origin with a base, the re-pull's commit on
+ * its release branch, and a `main` that enrichment moved in all three of its shapes. No stand-in: the scratch
  * repository, the leased push and every read are the real `git`.
  *
  * The properties were each mutated at the line that carries them and failed by a test below

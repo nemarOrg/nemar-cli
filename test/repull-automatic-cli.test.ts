@@ -1464,7 +1464,7 @@ describe.skipIf(!awsInstalled)("the release head settles before the run reports"
       settle: (
         row: RepullRow,
         opts: SettleOptions,
-        onTick?: (t: number) => Promise<void> | Promise<number>,
+        onTick?: (t: number) => Promise<void | number>,
         deadlineAfterMs?: number,
         onNow?: (call: number, elapsed: number) => number,
       ) => Promise<{ result: Settled; took: number }>;
