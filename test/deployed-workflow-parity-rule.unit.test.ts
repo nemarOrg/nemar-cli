@@ -1,65 +1,91 @@
 // CI TIER: unit-pure
 
-import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { AT_BASE_ENV_VAR, deployedMatch } from "./helpers/deployed-dataset-workflows";
+import { join } from "node:path";
+import {
+  PARITY_CHANGES_ENV_VAR,
+  deployedMatch,
+  skipUnchangedParity,
+} from "./helpers/deployed-dataset-workflows";
 
-const relativePath = ".github/workflows/example.yml";
-const current = "name: current\n";
-const older = "name: older\n";
+const relativePath = ".github/dataset-workflows/example.yml";
+const authoringPath = join(import.meta.dir, "..", relativePath);
+const current = "name: example\n# live\n";
+const older = "name: example\n# older\n";
 let scratch: string;
+let localPath: string;
 let livePath: string;
-let baseDir: string;
-let basePath: string;
-let originalBaseDir: string | undefined;
+let originalChanges: string | undefined;
 
 beforeEach(() => {
-  originalBaseDir = process.env[AT_BASE_ENV_VAR];
-  delete process.env[AT_BASE_ENV_VAR];
+  originalChanges = process.env[PARITY_CHANGES_ENV_VAR];
+  delete process.env[PARITY_CHANGES_ENV_VAR];
   scratch = mkdtempSync(join(tmpdir(), "deployed-workflow-parity-"));
-  livePath = join(scratch, "live", relativePath);
-  baseDir = join(scratch, "base");
-  basePath = join(baseDir, relativePath);
-  mkdirSync(dirname(livePath), { recursive: true });
-  mkdirSync(dirname(basePath), { recursive: true });
+  localPath = join(scratch, "authoring.yml");
+  livePath = join(scratch, "live.yml");
+  writeFileSync(localPath, older);
   writeFileSync(livePath, current);
-  writeFileSync(basePath, older);
 });
 
 afterEach(() => {
-  if (originalBaseDir === undefined) delete process.env[AT_BASE_ENV_VAR];
-  else process.env[AT_BASE_ENV_VAR] = originalBaseDir;
+  if (originalChanges === undefined) delete process.env[PARITY_CHANGES_ENV_VAR];
+  else process.env[PARITY_CHANGES_ENV_VAR] = originalChanges;
   rmSync(scratch, { recursive: true, force: true });
 });
 
-test("matches the live copy with no base snapshot declared", () => {
-  expect(deployedMatch(current, livePath, relativePath)).toEqual({ ok: true, matched: "now" });
+test.each([undefined, "", "  "])("push parity is strict with %j", (changes) => {
+  if (changes !== undefined) process.env[PARITY_CHANGES_ENV_VAR] = changes;
+  expect(skipUnchangedParity(authoringPath)).toBe(false);
+  expect(deployedMatch(localPath, livePath).ok).toBe(false);
 });
 
-test("rejects the older copy with no base snapshot declared", () => {
-  expect(deployedMatch(older, livePath, relativePath).ok).toBe(false);
+test("logs a visible skip for an unchanged authoring path on a PR", () => {
+  process.env[PARITY_CHANGES_ENV_VAR] = "[]";
+  const warning = spyOn(console, "warn");
+  try {
+    expect(skipUnchangedParity(authoringPath)).toBe(true);
+    expect(warning).toHaveBeenCalledWith(
+      `Skipping deployed parity for ${relativePath}: unchanged from the pull request base.`,
+    );
+  } finally {
+    warning.mockRestore();
+  }
 });
 
-test("matches the base snapshot when only it agrees", () => {
-  process.env[AT_BASE_ENV_VAR] = baseDir;
-  expect(deployedMatch(older, livePath, relativePath)).toEqual({ ok: true, matched: "base" });
+test("a PR with a changed authoring path still compares strictly against live", () => {
+  process.env[PARITY_CHANGES_ENV_VAR] = JSON.stringify([relativePath]);
+  expect(skipUnchangedParity(authoringPath)).toBe(false);
+  expect(deployedMatch(localPath, livePath).ok).toBe(false);
+  writeFileSync(localPath, current);
+  expect(deployedMatch(localPath, livePath)).toEqual({ ok: true, text: current });
 });
 
-test("matches the live copy when a base snapshot is declared but differs", () => {
-  process.env[AT_BASE_ENV_VAR] = baseDir;
-  expect(deployedMatch(current, livePath, relativePath)).toEqual({ ok: true, matched: "now" });
+test("a malformed change list fails instead of skipping", () => {
+  process.env[PARITY_CHANGES_ENV_VAR] = "{}";
+  expect(() => skipUnchangedParity(authoringPath)).toThrow(PARITY_CHANGES_ENV_VAR);
 });
 
-test("names both copies when neither matches", () => {
-  process.env[AT_BASE_ENV_VAR] = baseDir;
-  const result = deployedMatch("name: different\n", livePath, relativePath);
-  expect(result).toEqual({ ok: false, message: expect.stringContaining(livePath) });
-  expect(result).toEqual({ ok: false, message: expect.stringContaining(basePath) });
+test("a mismatch names both files and the first differing line, and gives the supplied remedy", () => {
+  const result = deployedMatch(
+    localPath,
+    livePath,
+    "Copy the deployed annex fixture into this repo.",
+  );
+  expect(result).toEqual({
+    ok: false,
+    message: [
+      `${localPath} differs from ${livePath}.\nFirst difference at line 2:\n`,
+      '  authoring: "# older"\n  deployed:  "# live"\n\n',
+      "The deploy is a whole-file copy, so any difference is a difference in what runs. ",
+      "Copy the deployed annex fixture into this repo.",
+    ].join(""),
+  });
 });
 
-test("rejects a missing declared base snapshot even when the live copy matches", () => {
-  process.env[AT_BASE_ENV_VAR] = join(scratch, "missing");
-  expect(() => deployedMatch(current, livePath, relativePath)).toThrow(AT_BASE_ENV_VAR);
+test("a matching decoded string does not hide differing bytes", () => {
+  writeFileSync(localPath, Uint8Array.of(0xfe));
+  writeFileSync(livePath, Uint8Array.of(0xff));
+  expect(deployedMatch(localPath, livePath).ok).toBe(false);
 });

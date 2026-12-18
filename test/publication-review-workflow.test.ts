@@ -8,8 +8,10 @@
  * for byte, and SKIPS VISIBLY when there is no deployed copy. The unit-pure CI job checks the
  * deployed copy out of `nemarDatasets/.github` `main` and names it in
  * `NEMAR_PUBLICATION_REVIEW_WORKFLOW_LIVE`, which turns a missing copy into a failure.
- * On a pull request it also accepts the deployed copy as of the pull request's base commit (#3154);
- * on pushes it is strict.
+ * See ADR "A publication request gets a derived verdict, and approving over a non-pass is the
+ * administrator's recorded act", "Before it is switched on", item 4.
+ * On a pull request, unchanged authoring files skip parity visibly (#3154). Changed files
+ * and pushes are checked strictly against the deployed copy.
  *
  * Two checks read the Worker's own files: the event type it dispatches and the callback routes it
  * registers (under "what triggers it"), the pair `test/pr-review-workflow.test.ts` makes for the
@@ -63,7 +65,7 @@ import {
 } from "../shared/publication-review";
 import { README_CANDIDATES } from "../shared/readme-candidates";
 import { replyFor, standInMessage } from "./helpers/anthropic-sse";
-import { deployedMatch } from "./helpers/deployed-dataset-workflows";
+import { deployedMatch, skipUnchangedParity } from "./helpers/deployed-dataset-workflows";
 import { emptyInputs } from "./helpers/review-inputs";
 
 const REPO_ROOT = join(import.meta.dir, "..");
@@ -2002,14 +2004,13 @@ describe("the deployed copy", () => {
     ).toBe(true);
   });
 
-  describe.skipIf(found === null)("matches the authoring copy byte for byte", () => {
-    test("the authoring copy matches a deployed copy", () => {
-      const result = deployedMatch(
-        SRC,
-        found ?? "",
-        ".github/workflows/run-publication-review.yml",
-      );
-      expect(result.ok, result.ok ? undefined : result.message).toBe(true);
-    });
-  });
+  describe.skipIf(found === null || skipUnchangedParity(LOCAL))(
+    "matches the authoring copy byte for byte",
+    () => {
+      test("the authoring copy matches a deployed copy", () => {
+        const result = deployedMatch(LOCAL, found ?? "");
+        expect(result.ok, result.ok ? undefined : result.message).toBe(true);
+      });
+    },
+  );
 });

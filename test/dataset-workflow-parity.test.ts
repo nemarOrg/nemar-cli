@@ -17,8 +17,8 @@
  * **Byte-for-byte, not a normalised comparison.** The deploy is `cp`, so any difference
  * at all is a difference in what runs. Normalising whitespace or comments would make
  * the test agree with a file that is not the file.
- * On a pull request it also accepts the deployed copy as of the pull request's base commit (#3154);
- * on pushes it is strict.
+ * On a pull request, unchanged authoring files skip parity visibly (#3154). Changed files
+ * and pushes are checked strictly against the deployed copy.
  *
  * Two modes, deliberately different, copied from `test/account-copy-parity.test.ts`:
  *
@@ -44,6 +44,7 @@ import {
   LIVE_ENV_VAR,
   declaredRaw,
   deployedMatch,
+  skipUnchangedParity,
 } from "./helpers/deployed-dataset-workflows";
 
 const REPO_ROOT = join(import.meta.dir, "..");
@@ -78,15 +79,17 @@ describe("the declared live path must exist when it is declared", () => {
   });
 });
 
-describe.skipIf(found === null)("onboarding workflow parity", () => {
-  test("the authoring copy matches a non-trivial deployed copy", () => {
-    const local = readFileSync(LOCAL_COPY, "utf8");
-    const result = deployedMatch(local, found ?? "", ".github/workflows/onboard-openneuro.yml");
-    expect(result.ok, result.ok ? undefined : result.message).toBe(true);
-    // Exact parity applies this floor to both the authoring file and the matched file.
-    expect(local.length).toBeGreaterThan(2000);
-  });
-});
+describe.skipIf(found === null || skipUnchangedParity(LOCAL_COPY))(
+  "onboarding workflow parity",
+  () => {
+    test("the authoring copy matches a non-trivial deployed copy", () => {
+      const result = deployedMatch(LOCAL_COPY, found ?? "");
+      expect(result.ok, result.ok ? undefined : result.message).toBe(true);
+      // Exact parity applies this floor to both the authoring file and the matched file.
+      expect(result.ok && result.text.length).toBeGreaterThan(2000);
+    });
+  },
+);
 
 /**
  * The annex key vectors (issue #2125, after #2118).
@@ -154,13 +157,19 @@ describe("the declared central annex key vectors must exist when they are declar
   });
 });
 
-describe.skipIf(vectorsCentral === null)("annex key vector parity", () => {
-  test("the authoring copy matches a deployed copy with more than 20 vectors", () => {
-    const local = readFileSync(VECTORS_LOCAL, "utf8");
-    const result = deployedMatch(local, vectorsCentral ?? "", VECTORS_CENTRAL_RELATIVE);
-    expect(result.ok, result.ok ? undefined : result.message).toBe(true);
-    // Exact parity guarantees the matched file has the same vector count.
-    const { vectors } = JSON.parse(local) as { vectors: unknown[] };
-    expect(vectors.length).toBeGreaterThan(20);
-  });
-});
+describe.skipIf(vectorsCentral === null || skipUnchangedParity(VECTORS_LOCAL))(
+  "annex key vector parity",
+  () => {
+    test("the authoring copy matches a deployed copy with more than 20 vectors", () => {
+      const result = deployedMatch(
+        VECTORS_LOCAL,
+        vectorsCentral ?? "",
+        "nemarDatasets/.github main is the reference: copy its scripts/fixtures/annex_key_vectors.json over backend/test/fixtures/annex-key-vectors.json in a PR to dev (or revert the central change). Edit nemar-cli first, then the central repo.",
+      );
+      expect(result.ok, result.ok ? undefined : result.message).toBe(true);
+      // Exact parity guarantees the matched file has the same vector count.
+      const { vectors } = JSON.parse(result.ok ? result.text : "") as { vectors: unknown[] };
+      expect(vectors.length).toBeGreaterThan(20);
+    });
+  },
+);

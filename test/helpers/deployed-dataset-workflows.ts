@@ -5,14 +5,21 @@
  * sparse checkout the `unit-pure` job makes (relative values resolve against the repo root).
  * Unset, a sibling checkout of nemarDatasets/.github is looked for instead. Other deployed
  * workflows that are not authored here (`approve-publication.yml`) are read from the same
- * directory, so every test that uses this skips exactly when the onboarding parity test does.
+ * directory and follow the same checkout discovery rules.
+ *
+ * On pull requests, CI supplies JSON in NEMAR_DATASET_WORKFLOW_PARITY_CHANGES listing
+ * authoring files changed from the base to the tested merge commit, relative to the repo
+ * root. An unset or blank value means strict parity. The ADR "Cross-repo parity compares
+ * pre-release branches, never `main`" addresses the analogous problem for a counterpart
+ * that has a pre-release branch.
  */
 
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 
 const REPO_ROOT = join(import.meta.dir, "..", "..");
-export const AT_BASE_ENV_VAR = "NEMAR_DATASET_WORKFLOWS_AT_BASE";
+/** CI sets this on PRs only. An empty JSON list means the PR changed none of the files. */
+export const PARITY_CHANGES_ENV_VAR = "NEMAR_DATASET_WORKFLOW_PARITY_CHANGES";
 
 /** Set by the `unit-pure` job to the sparse checkout it made. */
 export const LIVE_ENV_VAR = "NEMAR_DATASET_WORKFLOW_LIVE";
@@ -47,28 +54,47 @@ export const DEPLOYED_ONBOARD: string | null =
 export const deployedWorkflow = (name: string): string | null =>
   DEPLOYED_ONBOARD === null ? null : join(dirname(DEPLOYED_ONBOARD), name);
 
-/** Read both declared copies before comparing, so a missing snapshot always fails. */
-export function deployedMatch(
-  localText: string,
-  livePath: string,
-  relPath: string,
-): { ok: true; matched: "now" | "base" } | { ok: false; message: string } {
-  const live = readFileSync(livePath, "utf8");
-  const baseDir = process.env[AT_BASE_ENV_VAR]?.trim();
-  const basePath =
-    baseDir && join(isAbsolute(baseDir) ? baseDir : join(REPO_ROOT, baseDir), relPath);
-  if (basePath && !existsSync(basePath)) {
-    throw new Error(`${AT_BASE_ENV_VAR}=${baseDir} but the snapshot file is missing: ${basePath}`);
+/**
+ * Report a visible skip for an authoring file unchanged by the PR.
+ * Changed files and push runs compare against live. Callers check that any
+ * declared live file exists independently, even when parity skips.
+ */
+export function skipUnchangedParity(localPath: string): boolean {
+  const declaredChanges = process.env[PARITY_CHANGES_ENV_VAR]?.trim();
+  if (!declaredChanges) return false;
+  const changedPaths: unknown = JSON.parse(declaredChanges);
+  if (!Array.isArray(changedPaths) || changedPaths.some((path) => typeof path !== "string")) {
+    throw new Error(`${PARITY_CHANGES_ENV_VAR} must be a JSON array of authoring paths`);
   }
-  const base = basePath ? readFileSync(basePath, "utf8") : undefined;
-  if (localText === live) return { ok: true, matched: "now" };
-  if (localText === base) {
-    console.warn(
-      `${relPath}: the deployed copy has moved since the base; the authoring copy is behind.`,
-    );
-    return { ok: true, matched: "base" };
-  }
+  const authoringPath = relative(REPO_ROOT, localPath);
+  if (changedPaths.includes(authoringPath)) return false;
+  console.warn(
+    `Skipping deployed parity for ${authoringPath}: unchanged from the pull request base.`,
+  );
+  return true;
+}
 
-  const candidates = basePath ? `${livePath} or ${basePath}` : livePath;
-  return { ok: false, message: `Authoring copy differs from ${candidates}. Sync to ${livePath}.` };
+/** Compare both copies byte for byte and explain the first difference against live. */
+export function deployedMatch(
+  localPath: string,
+  livePath: string,
+  remedy = `Copy the authoring file ${relative(REPO_ROOT, localPath)} into nemarDatasets/.github.`,
+): { ok: true; text: string } | { ok: false; message: string } {
+  const local = readFileSync(localPath);
+  const live = readFileSync(livePath);
+  const text = local.toString("utf8");
+  if (local.equals(live)) return { ok: true, text };
+
+  const authoringLines = text.split("\n");
+  const deployedLines = live.toString("utf8").split("\n");
+  const longer = authoringLines.length >= deployedLines.length ? authoringLines : deployedLines;
+  const line = longer.findIndex((_, i) => authoringLines[i] !== deployedLines[i]);
+  const detail =
+    line === -1
+      ? "The bytes differ even though the decoded UTF-8 text is the same."
+      : `First difference at line ${line + 1}:\n  authoring: ${JSON.stringify(authoringLines[line])}\n  deployed:  ${JSON.stringify(deployedLines[line])}`;
+  return {
+    ok: false,
+    message: `${localPath} differs from ${livePath}.\n${detail}\n\nThe deploy is a whole-file copy, so any difference is a difference in what runs. ${remedy}`,
+  };
 }

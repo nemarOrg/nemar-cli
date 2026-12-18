@@ -8,8 +8,8 @@
  * epic's release. The parity check at the bottom compares the two byte for byte. The
  * `unit-pure-shard` CI job checks the deployed copy out of `nemarDatasets/.github` `main` and names
  * it in `NEMAR_REPULL_WORKFLOW_LIVE`, which turns a missing copy into a failure.
- * On a pull request it also accepts the deployed copy as of the pull request's base commit (#3154);
- * on pushes it is strict.
+ * On a pull request, unchanged authoring files skip parity visibly (#3154). Changed files
+ * and pushes are checked strictly against the deployed copy.
  * Without the variable it looks for a sibling checkout of
  * `nemarDatasets/.github` and SKIPS VISIBLY when there is none. The workflow runs only on a
  * dispatch the automatic path sends. That path is off until the owner turns its switch on, except
@@ -63,7 +63,7 @@ import {
   DISPATCH_PAYLOAD_KEYS,
   RESULT_LINE_RE,
 } from "../src/lib/repull/execute/automatic";
-import { deployedMatch } from "./helpers/deployed-dataset-workflows";
+import { deployedMatch, skipUnchangedParity } from "./helpers/deployed-dataset-workflows";
 
 const REPO_ROOT = join(import.meta.dir, "..");
 const LOCAL = join(REPO_ROOT, ".github", "dataset-workflows", "run-upstream-repull.yml");
@@ -908,12 +908,15 @@ describe("the deployed copy", () => {
     ).toBe(true);
   });
 
-  describe.skipIf(found === null)("matches the authoring copy byte for byte", () => {
-    test("the authoring copy matches a deployed copy", () => {
-      const result = deployedMatch(SRC, found ?? "", ".github/workflows/run-upstream-repull.yml");
-      expect(result.ok, result.ok ? undefined : result.message).toBe(true);
-      // Exact parity applies this floor to both the authoring file and the matched file.
-      expect(SRC.length).toBeGreaterThan(2000);
-    });
-  });
+  describe.skipIf(found === null || skipUnchangedParity(LOCAL))(
+    "matches the authoring copy byte for byte",
+    () => {
+      test("the authoring copy matches a deployed copy", () => {
+        const result = deployedMatch(LOCAL, found ?? "");
+        expect(result.ok, result.ok ? undefined : result.message).toBe(true);
+        // Exact parity applies this floor to both the authoring file and the matched file.
+        expect(SRC.length).toBeGreaterThan(2000);
+      });
+    },
+  );
 });

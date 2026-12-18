@@ -1092,11 +1092,11 @@ jobs:
       # scripts/fixtures/annex_key_vectors.json, the central manifest generator's copy of the
       # annex key vectors, which test/dataset-workflow-parity.test.ts compares byte for byte with
       # backend/test/fixtures/annex-key-vectors.json (#2125, NEMAR_ANNEX_KEY_VECTORS_LIVE below).
-      # A workflow added to this list needs its own NEMAR_*_LIVE variable in the test step below, except
+      # An authored workflow added here needs its authoring path in the parity changes step
+      # and its own NEMAR_*_LIVE variable in the test step below. The exception is
       # approve-publication.yml: it is not authored here, and
       # test/approve-publication-path.unit.test.ts reads it from the directory of
-      # NEMAR_DATASET_WORKFLOW_LIVE (#2348), so it skips exactly when the onboarding
-      # parity test does.
+      # NEMAR_DATASET_WORKFLOW_LIVE (#2348), so it shares onboarding's checkout discovery.
       - name: Check out the deployed dataset workflows
         uses: actions/checkout@v4
         with:
@@ -1112,43 +1112,31 @@ jobs:
           sparse-checkout-cone-mode: false
           ref: main
 
-      - name: Resolve deployed dataset workflows as of the base
+      # Like the ADR "Cross-repo parity compares pre-release branches, never `main`",
+      # cross-repo drift unrelated to a pull request should not block it. This counterpart
+      # has no pre-release branch. On PRs (#3154), skip parity only for authoring files
+      # unchanged from the base to the tested merge commit. Pushes always compare with
+      # live. A failed base fetch or diff fails the job. The live checkout is still required.
+      - name: Identify dataset workflow parity changes
         if: github.event_name == 'pull_request'
-        id: dataset-workflows-base
+        id: dataset-workflow-parity
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if ! git cat-file -e "$BASE_SHA^{commit}"; then
+          if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
             git fetch --no-tags --depth=1 origin "$BASE_SHA"
           fi
-          BASE_TIME=$(git show -s --format=%cI "$BASE_SHA")
-          deployed_sha=$(gh api --method GET repos/nemarDatasets/.github/commits \
-            -f sha=main -f until="$BASE_TIME" -f per_page=1 --jq '.[0].sha')
-          if [[ ! "$deployed_sha" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::No deployed dataset workflows commit found as of $BASE_TIME"
-            exit 1
-          fi
-          echo "Resolved deployed dataset workflows as of $BASE_TIME to $deployed_sha"
-          echo "sha=$deployed_sha" >> "$GITHUB_OUTPUT"
-
-      - name: Check out the deployed dataset workflows as of the base
-        if: github.event_name == 'pull_request'
-        uses: actions/checkout@v4
-        with:
-          repository: nemarDatasets/.github
-          path: dataset-workflows-at-base
-          sparse-checkout: |
-            .github/workflows/onboard-openneuro.yml
-            .github/workflows/run-pr-review.yml
-            .github/workflows/run-publication-review.yml
-            .github/workflows/run-upstream-repull.yml
-            .github/workflows/approve-publication.yml
-            scripts/fixtures/annex_key_vectors.json
-          sparse-checkout-cone-mode: false
-          ref: ${{ steps.dataset-workflows-base.outputs.sha }}
+          changed_paths=$(git diff --name-only --no-renames "$BASE_SHA" HEAD -- \
+            .github/dataset-workflows/onboard-openneuro.yml \
+            .github/dataset-workflows/run-pr-review.yml \
+            .github/dataset-workflows/run-publication-review.yml \
+            .github/dataset-workflows/run-upstream-repull.yml \
+            backend/test/fixtures/annex-key-vectors.json |
+            jq -Rsc 'split("\n") | map(select(length > 0))')
+          echo "Dataset workflow authoring paths changed since $BASE_SHA: $changed_paths"
+          echo "changed-paths=$changed_paths" >> "$GITHUB_OUTPUT"
 
       # The docs content tree, so test/docs-links.unit.test.ts can check that
       # every docs.nemar.org pointer in AGENTS.md and .rules/ resolves to a page
@@ -1240,7 +1228,9 @@ jobs:
           NEMAR_PR_REVIEW_WORKFLOW_LIVE: dataset-workflows-live/.github/workflows/run-pr-review.yml
           NEMAR_PUBLICATION_REVIEW_WORKFLOW_LIVE: dataset-workflows-live/.github/workflows/run-publication-review.yml
           NEMAR_REPULL_WORKFLOW_LIVE: dataset-workflows-live/.github/workflows/run-upstream-repull.yml
-          NEMAR_DATASET_WORKFLOWS_AT_BASE: ${{ github.event_name == 'pull_request' && 'dataset-workflows-at-base' || '' }}
+          # PRs get the changed authoring paths as JSON, even when the list is empty.
+          # Pushes get an empty string, so all comparisons are strict.
+          NEMAR_DATASET_WORKFLOW_PARITY_CHANGES: ${{ steps.dataset-workflow-parity.outputs.changed-paths }}
           # The central generator's annex key vectors, from the same checkout (#2125). Set, a missing
           # file FAILS: a broken checkout step must not quietly disable the comparison.
           NEMAR_ANNEX_KEY_VECTORS_LIVE: dataset-workflows-live/scripts/fixtures/annex_key_vectors.json
