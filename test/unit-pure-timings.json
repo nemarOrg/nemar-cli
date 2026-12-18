@@ -1361,7 +1361,8 @@
     "test/deployed-workflow-parity-rule.unit.test.ts": 282,
     "backend/test/collaborator-access-route.test.ts": 2020,
     "backend/test/collaborator-attestation-migration.test.ts": 1600,
-    "backend/test/upload-gate-permission.test.ts": 1900
+    "backend/test/upload-gate-permission.test.ts": 1900,
+    "backend/test/data-records-etag.test.ts": 2590
   },
   "version": 1
 }

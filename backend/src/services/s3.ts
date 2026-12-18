@@ -959,13 +959,13 @@ export function isS3ReadRefusal(err: unknown): err is S3ReadError {
  * fallback throws a permission error. The standalone routes answer that
  * refusal with an uncached 503 and Retry-After.
  */
-async function loadVersionJson(
+async function fetchVersionJson(
   options: PresignedUrlOptions,
   datasetId: string,
   version: string,
   suffix: "-summary" | "-records",
   label: string,
-): Promise<string | null> {
+): Promise<Response | null> {
   const { bucket, region, endpointUrl } = options;
   const key = versionArtifactKey(datasetId, version, suffix);
   const encodedKey = key.split("/").map(encodeURIComponent).join("/");
@@ -1024,7 +1024,18 @@ async function loadVersionJson(
     throw new S3ReadError(`Failed to get ${label}: HTTP ${status}`, kind, status);
   }
 
-  return response.text();
+  return response;
+}
+
+async function loadVersionJson(
+  options: PresignedUrlOptions,
+  datasetId: string,
+  version: string,
+  suffix: "-summary" | "-records",
+  label: string,
+): Promise<string | null> {
+  const response = await fetchVersionJson(options, datasetId, version, suffix, label);
+  return response ? response.text() : null;
 }
 
 /**
@@ -1055,6 +1066,22 @@ export async function loadRecords(
   version: string,
 ): Promise<string | null> {
   return loadVersionJson(options, datasetId, version, "-records", "loadRecords");
+}
+
+/** Read the exact records bytes and their content validator for the data route. */
+export async function loadRecordsWithEtag(
+  options: PresignedUrlOptions,
+  datasetId: string,
+  version: string,
+): Promise<{ bytes: ArrayBuffer; etag: string } | null> {
+  const response = await fetchVersionJson(options, datasetId, version, "-records", "loadRecords");
+  if (!response) return null;
+  const bytes = await response.arrayBuffer();
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const hex = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(
+    "",
+  );
+  return { bytes, etag: `"sha256:${hex}"` };
 }
 
 /**
