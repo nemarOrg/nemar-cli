@@ -40,6 +40,7 @@ import {
   buildApiKeySummary,
   deviceRefusal,
   normalizeMachineName,
+  readMintedKeyNameCount,
 } from "../../services/device-auth";
 import { revokeDocsCredentials } from "../../services/docs-auth";
 import { generateApiKey, hashApiKey } from "../../services/token";
@@ -107,10 +108,8 @@ export function registerUserKeyRoutes(admin: AdminRouter): void {
       const { apiKey, apiKeyPrefix } = generateApiKey();
       const hash = await hashApiKey(apiKey);
 
-      // Read-back INSIDE the same batch as the mint, for the same reason
-      // every other mint in this codebase does it (routes/auth-device.ts,
-      // routes/auth-keys.ts): D1 runs a batch as one transaction, so if
-      // anything after it throws, the mint was never committed.
+      // Both reads run inside the mint transaction, so they see the newly
+      // minted key. Once the batch commits, only the key row is required.
       const results = await db.batch<Record<string, unknown>>([
         db.prepare(ADMIN_KEY_MINT_SQL).bind(target.id, hash, apiKeyPrefix, name, target.id),
         db.prepare(KEY_BY_HASH_SQL).bind(hash),
@@ -133,15 +132,15 @@ export function registerUserKeyRoutes(admin: AdminRouter): void {
             last_used_at: string | null;
           }
         | undefined;
-      const nameLiveCount = results[2]?.results?.[0]?.n;
-      if (!keyRow || typeof nameLiveCount !== "number" || nameLiveCount < 1) {
-        // Impossible inside one committed transaction: the INSERT just wrote
-        // the row this SELECT reads back by the very hash it inserted.
-        console.error(
-          `[admin-user-keys] canary: ADMIN_KEY_MINT_SQL committed for user_id=${target.id} but the same batch returned no key or an invalid name count (${nameLiveCount})`,
-        );
-        throw new Error("admin key mint committed but its read-back was empty");
+      if (!keyRow) {
+        const message = "ADMIN_KEY_MINT_SQL committed but the same batch returned no key";
+        console.error(`[admin-user-keys] canary: ${message} (user_id=${target.id})`);
+        throw new Error(message);
       }
+      const nameLiveCount = readMintedKeyNameCount(
+        results[2]?.results?.[0]?.n,
+        `[admin-user-keys] canary: ADMIN_KEY_MINT_SQL committed for user_id=${target.id}`,
+      );
 
       await auditLogStatement(db, {
         userId: adminUser.id,

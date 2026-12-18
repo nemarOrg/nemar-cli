@@ -993,7 +993,10 @@ describe("nemar auth login: success writes the account", () => {
           name: "m1",
           count: String(count),
         });
-        expect(result.stdout.split(sentence)).toHaveLength(count === 2 ? 2 : 1);
+        const notices = result.stdout
+          .split("\n")
+          .filter((line) => /live keys share the name/.test(line));
+        expect(notices).toEqual(count === 2 ? [`  ${sentence}`] : []);
       } finally {
         server.stop();
       }
@@ -1156,6 +1159,68 @@ describe("nemar auth login: stale-probe re-login", () => {
 // ---------------------------------------------------------------------------
 
 describe("nemar auth login: an already-active account", () => {
+  const replacementCases = [
+    { label: "same name, count 2", name: "m1", count: 2, valid: true, revoked: true, remaining: 1 },
+    { label: "same name, count 3", name: "m1", count: 3, valid: true, revoked: true, remaining: 2 },
+    { label: "different name", name: "m2", count: 2, valid: true, revoked: true, remaining: 2 },
+    { label: "already dead", name: "m1", count: 2, valid: false, revoked: true, remaining: 2 },
+    { label: "revoke fails", name: "m1", count: 2, valid: true, revoked: false, remaining: 2 },
+  ];
+
+  for (const { label, name, count, valid, revoked, remaining } of replacementCases) {
+    test(`reports remaining shared-name keys after the revoke attempt (${label})`, async () => {
+      seedConfig({
+        activeAccount: "ada",
+        accounts: {
+          ada: {
+            apiKey: "nm_previous_device_key_01234567",
+            username: "ada",
+            email: "ada@example.org",
+            keySource: "device",
+            keyId: 99,
+            keyName: name,
+          },
+        },
+      });
+
+      const revokedIds: string[] = [];
+      const server = startDeviceServer({
+        interval: 1,
+        token: [{ kind: "success" }],
+        key: { name: "m1", name_live_count: count },
+        login: () =>
+          valid
+            ? { status: 200, body: { valid: true, user: defaultUser() } }
+            : { status: 401, body: { error: "Invalid or expired API key" } },
+        keysRevoke: (id) => {
+          revokedIds.push(id);
+          return revoked
+            ? { status: 200, body: { ok: true } }
+            : { status: 500, body: { error: "Revoke failed" } };
+        },
+      });
+
+      try {
+        const result = await run(["auth", "login", "--no-open"], server.url);
+        expect(result.exitCode).toBe(0);
+        expect(revokedIds).toEqual(["99"]);
+        const lines = result.stdout.split("\n");
+        const replaced = lines.indexOf("  (replaced this machine's previous key)");
+        const notice = `  ${fillCopy(accountCopy("cli.keys.same_name_live"), {
+          name: "m1",
+          count: String(remaining),
+        })}`;
+        expect(replaced >= 0).toBe(valid && revoked);
+        expect(lines.filter((line) => /live keys share the name/.test(line))).toEqual(
+          remaining > 1 ? [notice] : [],
+        );
+        if (replaced >= 0 && remaining > 1) expect(lines.indexOf(notice)).toBeGreaterThan(replaced);
+      } finally {
+        server.stop();
+      }
+    });
+  }
+
   test("prints one notice, asks nothing, and a different email lands as a second entry", async () => {
     seedConfig({
       activeAccount: "ada",

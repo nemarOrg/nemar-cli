@@ -74,6 +74,7 @@ import {
   isLivePending,
   normalizeMachineName,
   readDeviceAuthAccount,
+  readMintedKeyNameCount,
   refusalForRow,
   sqliteUtcToIso,
   stampExpiredOnce,
@@ -313,12 +314,9 @@ authDeviceRoutes.post("/device/token", zValidator("json", deviceTokenBodySchema)
   // `changes` is the only trustworthy signal, gated on `EXISTS` against the
   // hash this route just generated.
   //
-  // The read-backs run INSIDE this same batch. D1 (and the `realD1`
-  // test double) run a batch as one transaction, so the SELECTs see the
-  // new key, and if anything after the batch throws, nothing in it
-  // was ever committed -- the CLI simply polls again for a code that is
-  // still perfectly usable, rather than this route minting a key it then
-  // fails to hand back.
+  // The key, user, and count reads run inside the mint transaction. The
+  // reads see the new key, and a statement error rolls back the batch.
+  // Once the batch commits, only the key and user rows are required.
   const { apiKey, apiKeyPrefix } = generateApiKey();
   const apiKeyHash = await hashApiKey(apiKey);
   const results = await db.batch<Record<string, unknown>>([
@@ -362,19 +360,15 @@ authDeviceRoutes.post("/device/token", zValidator("json", deviceTokenBodySchema)
         }
       | undefined;
 
-    const nameLiveCount = results[4]?.results?.[0]?.n;
-    if (!keyRow || !userRow || typeof nameLiveCount !== "number" || nameLiveCount < 1) {
-      // Impossible inside one committed transaction: the INSERT just wrote
-      // the tokens row this SELECT reads back by the very hash it inserted,
-      // and `row.user_id` is the same account the mint's WHERE clause just
-      // matched. Ship nothing rather than a response built from fillers.
-      console.error(
-        `[auth-device] canary: mint committed (user_code=${row.user_code}, ` +
-          `hash prefix ${hash.slice(0, 8)}, user_id=${row.user_id}) but a read-back inside ` +
-          `the same batch came back empty (key=${Boolean(keyRow)}, user=${Boolean(userRow)}, name count=${nameLiveCount})`,
-      );
-      throw new Error("device token mint committed but its read-back was empty");
+    if (!keyRow || !userRow) {
+      const message = "device token mint committed but the same batch returned no key or user";
+      console.error(`[auth-device] canary: ${message} (user_id=${row.user_id})`);
+      throw new Error(message);
     }
+    const nameLiveCount = readMintedKeyNameCount(
+      results[4]?.results?.[0]?.n,
+      `[auth-device] canary: device token mint committed for user_id=${row.user_id}`,
+    );
 
     await auditLogStatement(db, {
       userId: row.user_id,

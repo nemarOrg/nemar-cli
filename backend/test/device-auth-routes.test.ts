@@ -844,6 +844,66 @@ describe("live keys sharing a name", () => {
   });
 });
 
+describe("mint replies with an invalid name count", () => {
+  test.each(["device", "self-service", "admin"])(
+    "%s mint returns the key without the count",
+    async (via) => {
+      const userId = seedUser("count-canary@nemar.test", {
+        accountKind: via === "admin" ? "service" : "person",
+      });
+      const cookie = await sessionCookie(userId);
+      const ownerId = seedUser("count-owner@nemar.test");
+      const ownerKey = "nm_count_owner_0123456789abcdefgh";
+      db.run("UPDATE users SET role = 'owner' WHERE id = ?", [ownerId]);
+      db.run("INSERT INTO tokens (user_id, api_key_hash, api_key_prefix) VALUES (?, ?, ?)", [
+        ownerId,
+        await hashApiKey(ownerKey),
+        ownerKey.slice(0, 11),
+      ]);
+
+      // Successful mints normally count at least their own row. Simulate an
+      // inconsistent count in SQLite while keeping the new credential live.
+      db.exec(`CREATE TEMP TRIGGER omit_minted_key_name AFTER INSERT ON tokens
+      WHEN NEW.name = 'count-canary'
+      BEGIN UPDATE tokens SET name = NULL WHERE id = NEW.id; END`);
+
+      let response: Response;
+      if (via === "device") {
+        const { deviceCode, userCode } = await startCode("count-canary");
+        expect((await confirm(userCode, cookie)).status).toBe(200);
+        response = await pollToken(deviceCode);
+      } else {
+        const headers = new Headers({ "content-type": "application/json" });
+        if (via === "admin") {
+          headers.set("Authorization", `Bearer ${ownerKey}`);
+        } else {
+          headers.set("Cookie", cookie);
+          headers.set("Origin", ORIGIN);
+        }
+        response = await app.request(
+          via === "admin" ? "/admin/users/count-canary/keys" : "/auth/keys",
+          { method: "POST", headers, body: JSON.stringify({ name: "count-canary" }) },
+          env(),
+        );
+      }
+
+      expect(response.status).toBe(200);
+      const payload = await response.json();
+      const { api_key, key } =
+        via === "device"
+          ? deviceTokenSuccessSchema.parse(payload)
+          : apiKeyCreateResponseSchema.parse(payload);
+      expect(key).not.toHaveProperty("name_live_count");
+      const liveKey = db
+        .query(
+          "SELECT id FROM tokens WHERE user_id = ? AND api_key_hash = ? AND revoked_at IS NULL",
+        )
+        .get(userId, await hashApiKey(api_key));
+      expect(liveKey).toEqual({ id: key.id });
+    },
+  );
+});
+
 describe("POST /auth/device/token after confirm", () => {
   async function seedExistingKey(userId: number): Promise<string> {
     const apiKey = "nm_preexisting0123456789abcdefghijklmno";

@@ -48,6 +48,7 @@ import {
   deviceRefusal,
   normalizeMachineName,
   readDeviceAuthAccount,
+  readMintedKeyNameCount,
 } from "../services/device-auth";
 import { revokeDocsCredentials } from "../services/docs-auth";
 import { generateApiKey, hashApiKey } from "../services/token";
@@ -171,11 +172,8 @@ authKeysRoutes.post(
     const { apiKey, apiKeyPrefix } = generateApiKey();
     const hash = await hashApiKey(apiKey);
 
-    // The read-back runs INSIDE the same batch as the mint, for the same
-    // reason `/auth/device/token` does (routes/auth-device.ts): D1 (and the
-    // `realD1` test double) run a batch as one transaction, so if anything
-    // after it throws, the mint was never committed -- there is no key the
-    // caller was never told about.
+    // Both reads run inside the mint transaction, so they see the newly
+    // minted key. Once the batch commits, only the key row is required.
     const results = await db.batch<Record<string, unknown>>([
       db.prepare(KEY_MINT_SQL).bind(actor.id, hash, apiKeyPrefix, name, actor.id),
       db.prepare(KEY_BY_HASH_SQL).bind(hash),
@@ -195,15 +193,15 @@ authKeysRoutes.post(
           last_used_at: string | null;
         }
       | undefined;
-    const nameLiveCount = results[2]?.results?.[0]?.n;
-    if (!keyRow || typeof nameLiveCount !== "number" || nameLiveCount < 1) {
-      // Impossible inside one committed transaction: the INSERT just wrote
-      // the row this SELECT reads back by the very hash it inserted.
-      console.error(
-        `[auth-keys] canary: KEY_MINT_SQL committed for user_id=${actor.id} but the same batch returned no key or an invalid name count (${nameLiveCount})`,
-      );
-      throw new Error("key mint committed but its read-back was empty");
+    if (!keyRow) {
+      const message = "KEY_MINT_SQL committed but the same batch returned no key";
+      console.error(`[auth-keys] canary: ${message} (user_id=${actor.id})`);
+      throw new Error(message);
     }
+    const nameLiveCount = readMintedKeyNameCount(
+      results[2]?.results?.[0]?.n,
+      `[auth-keys] canary: KEY_MINT_SQL committed for user_id=${actor.id}`,
+    );
 
     await auditLogStatement(db, {
       userId: actor.id,

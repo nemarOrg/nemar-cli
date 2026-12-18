@@ -345,12 +345,6 @@ async function writeSignedInAccount(
   // the plain "Welcome" this phase introduced.
   const greeting = keyInfo.source === "paste" ? "Welcome back" : "Welcome";
   console.log(`  ${greeting}${user.username ? `, ${chalk.cyan(user.username)}` : ""}!`);
-  if (keyInfo.source === "device") {
-    const { name, name_live_count: count } = keyInfo.key;
-    if (name !== null && count !== undefined && count > 1) {
-      printSameNameKeys(name, count);
-    }
-  }
   if (user.role === "owner") {
     console.log(`  ${chalk.red("Owner access enabled")}`);
   } else if (user.role === "admin") {
@@ -373,6 +367,7 @@ async function writeSignedInAccount(
   // caught below like any other failure) -- what that foreknowledge skips
   // is only the confirmation line, since there is nothing meaningfully
   // "replaced" about a key that was already dead.
+  let replacedSameName = false;
   if (
     keyInfo.source === "device" &&
     previous?.keySource === "device" &&
@@ -382,6 +377,7 @@ async function writeSignedInAccount(
     try {
       await revokeApiKey(previous.keyId);
       if (!oldKeyKnownDead) {
+        replacedSameName = previous.keyName === keyInfo.key.name;
         console.log(chalk.dim("  (replaced this machine's previous key)"));
       }
     } catch (error) {
@@ -393,6 +389,14 @@ async function writeSignedInAccount(
           `  Could not revoke this machine's previous key (${errorDetail(error)}); it stays active until you run \`nemar auth keys revoke ${previous.keyId}\`.`,
         ),
       );
+    }
+  }
+
+  if (keyInfo.source === "device") {
+    const { name, name_live_count: count } = keyInfo.key;
+    const remainingCount = (count ?? 1) - Number(replacedSameName);
+    if (name !== null && remainingCount > 1) {
+      printSameNameKeys(name, remainingCount, true);
     }
   }
 
@@ -1881,8 +1885,14 @@ Examples:
 // key); this group is for looking at or managing the whole set, including
 // another machine's.
 
-function printSameNameKeys(name: string, count: number): void {
-  console.log(fillCopy(accountCopy("cli.keys.same_name_live"), { name, count: String(count) }));
+function printSameNameKeys(name: string, count: number, indented = false): void {
+  const sentence = fillCopy(accountCopy("cli.keys.same_name_live"), { name, count: String(count) });
+  console.log(indented ? chalk.yellow(`  ${sentence}`) : sentence);
+}
+
+/** Shared row marker for self-service and admin key lists. */
+export function formatSharedKeyNameMarker(count: number | undefined): string {
+  return count !== undefined && count > 1 ? chalk.dim(` (${count} live keys share this name)`) : "";
 }
 
 /** One row of `nemar auth keys`. Exported so the rendering is testable
@@ -1890,9 +1900,7 @@ function printSameNameKeys(name: string, count: number): void {
 export function formatKeyRow(key: ApiKeySummary): string {
   const name = key.name || chalk.dim("(unnamed)");
   const marker = key.current ? chalk.dim(" (this machine)") : "";
-  const count = key.name_live_count;
-  const sharedName =
-    count !== undefined && count > 1 ? chalk.dim(` (${count} live keys share this name)`) : "";
+  const sharedName = formatSharedKeyNameMarker(key.name_live_count);
   const lastUsed = key.last_used_at ? key.last_used_at.slice(0, 10) : "never";
   return `  ${chalk.cyan(String(key.id))}  ${name}${marker}${sharedName}\n      ${key.prefix}...  created ${key.created_at.slice(0, 10)}, last used ${lastUsed}`;
 }
