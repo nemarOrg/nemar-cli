@@ -44,7 +44,7 @@ describe("request validation has one entry point", () => {
 
   test("only middleware/validator.ts imports @hono/zod-validator", () => {
     const importers = files.filter((f) =>
-      codeLines(f).some((line) => line.includes('"@hono/zod-validator"')),
+      codeLines(f).some((line) => /["'`]@hono\/zod-validator["'`]/.test(line)),
     );
     expect(importers).toEqual([VALIDATOR]);
   });
@@ -60,7 +60,7 @@ describe("a date-time the API reads is isoDateTime()", () => {
 
   test("no code calls zod's .datetime( directly", () => {
     const callers = files.filter(
-      (f) => f !== HELPER && codeLines(f).some((line) => /\.datetime\(/.test(line)),
+      (f) => f !== HELPER && codeLines(f).some((line) => /\.datetime\s*\(/.test(line)),
     );
     expect(callers).toEqual([]);
   });
