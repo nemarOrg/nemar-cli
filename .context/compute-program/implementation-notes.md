@@ -38,7 +38,7 @@ Those live in the gated docs page `admin/design/compute-gateway` and in secrets.
 
 ## 2. Backend
 
-- **Framework.** Hono 4, `@hono/zod-validator`, zod 3, raw D1 (`env.DB.prepare(...).bind(...)`, `db.batch([...])`).
+- **Framework.** Hono 4, `@hono/zod-validator` through `backend/src/middleware/validator.ts`, zod 4, raw D1 (`env.DB.prepare(...).bind(...)`, `db.batch([...])`).
   Export SQL as `*_SQL` constants so tests import the real statement.
 - **Routers.** `backend/src/index.ts` mounts sub-apps on `api`, which is mounted at both `/` and `/nemar`; add `api.route("/compute", computeRoutes)` beside `/sandbox`.
   User routes follow `backend/src/routes/sandbox.ts` (`routes.use("*", authMiddleware)`).

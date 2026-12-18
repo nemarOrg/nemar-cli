@@ -74,7 +74,8 @@ const ERROR_OBJECT_TEXT_LIMIT = 500;
 
 /**
  * The text of a response's `error` field (#1840). A string is itself. An object is what a failed
- * `@hono/zod-validator` parse sends, the ZodError, whose first issue is shown as `path: message`
+ * request validation sends (`validationFailureBody` in `backend/src/middleware/validator.ts`:
+ * `{ name: "ZodError", issues }`), whose first issue is shown as `path: message`
  * (just the message when the path is empty); any other object is JSON text. Both are bounded to
  * `ERROR_OBJECT_TEXT_LIMIT` characters. Never `[object Object]`.
  */

@@ -5,8 +5,8 @@ import { API_URL_OVERRIDE_ENV, request } from "../src/lib/api/client";
 import { ApiError } from "../src/lib/api/errors";
 
 // A Bun.serve stand-in answers with the body the test sets; the real API is never contacted.
-// The zod-style body is what @hono/zod-validator sends on a failed parse: `error` is the
-// ZodError object itself, not a string (#1840).
+// The zod-style body is what a failed request validation sends (`validationFailureBody` in
+// backend/src/middleware/validator.ts): `error` is `{ name: "ZodError", issues }`, not a string (#1840).
 
 let nextBody: unknown = {};
 let nextStatus = 400;

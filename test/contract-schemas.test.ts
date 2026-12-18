@@ -378,8 +378,8 @@ describe("detail schema: zarr_data_failures (#1191, fixes #1188)", () => {
 
   // PR #1201 review, item 3: datasetDetailSchema carries the same
   // zarr_index_url/zarr_status invariant as catalogItemSchema -- re-applied
-  // via superRefine after `.extend()`, since `.extend()` is not available on
-  // a ZodEffects. Proven here so a future refactor that drops the reapply
+  // via superRefine after `.extend()` of the pre-refine object (under zod 3
+  // `.extend()` was not available on a refined schema). Proven here so a future refactor that drops the reapply
   // (e.g. reordering the chain) fails this test, not just the list schema's.
   test("also REJECTS zarr_index_url set when zarr_status is not 'ready'", () => {
     expect(() =>

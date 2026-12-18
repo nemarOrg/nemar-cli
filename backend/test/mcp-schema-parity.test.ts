@@ -58,19 +58,23 @@ import {
   searchDatasetsOutputSchema4,
 } from "../src/mcp/schemas.js";
 
-/** A minimal Standard-Schema-shaped `.safeParse` caller: both zod 3's
- *  `ZodType` and zod 4's `ZodType` expose this method with an identical
- *  `{ success, data | error }` result shape, so one helper drives both. */
+/** A minimal `.safeParse` caller: the contract schema and its registration
+ *  mirror both answer `{ success, data | error }`, so one helper drives both. */
 interface SafeParseable {
   safeParse: (input: unknown) => { success: boolean; data?: unknown };
 }
 
-function assertParity(zod3: SafeParseable, zod4: SafeParseable, input: unknown, label: string) {
-  const r3 = zod3.safeParse(input);
-  const r4 = zod4.safeParse(input);
-  expect(r3.success, `${label}: zod3.success`).toBe(r4.success);
-  if (r3.success && r4.success) {
-    expect(r4.data, `${label}: parsed value`).toEqual(r3.data);
+function assertParity(
+  contract: SafeParseable,
+  mirror: SafeParseable,
+  input: unknown,
+  label: string,
+) {
+  const rc = contract.safeParse(input);
+  const rm = mirror.safeParse(input);
+  expect(rc.success, `${label}: contract.success`).toBe(rm.success);
+  if (rc.success && rm.success) {
+    expect(rm.data, `${label}: parsed value`).toEqual(rc.data);
   }
   // Parity alone is not enough, and the gap was real. A case BOTH copies reject
   // satisfies the check above trivially, so a fixture that is simply invalid --
@@ -87,7 +91,7 @@ function assertParity(zod3: SafeParseable, zod4: SafeParseable, input: unknown, 
   // a parenthetical reason after it ("-- rejected (must be positive)").
   const expectRejected = /--\s*rejected/.test(label);
   expect(
-    r3.success,
+    rc.success,
     `${label}: expected the schema to ${expectRejected ? "REJECT" : "ACCEPT"}`,
   ).toBe(!expectRejected);
 }
