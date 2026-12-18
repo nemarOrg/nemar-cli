@@ -470,7 +470,7 @@ export const STALLABLE_JOB_STATES: readonly ComputeState[] = ["submitted", "queu
  */
 export function pipelineRunStatus(input: {
   stampState: PipelineStampState;
-  stampCode?: string | null;
+  stampCode: string | null;
   jobState: ComputeState | null;
   /** Seconds since the epoch of the last report, or null. */
   reportedAt: number | null;
@@ -505,7 +505,7 @@ export function pipelineRunStatus(input: {
 // --- The admin grid ----------------------------------------------------------------------------------
 
 /** What a dataset's row in the admin grid shows: its run's status, or `not_started` when it has none. */
-export type PipelineGridStatus = "not_started" | PipelineRunStatus;
+export type PipelineGridStatus = "not_started" | PipelineRunStatus | "held";
 
 /**
  * The mark of one cell of the admin grid (a dataset's run at one checkpoint), declared once so the CLI and
@@ -522,13 +522,14 @@ export const PIPELINE_CELL_MARKS = [
   "failed",
   "skipped",
   "interrupted",
+  "held",
 ] as const;
 export type PipelineCellMark = (typeof PIPELINE_CELL_MARKS)[number];
 
 /**
  * The mark of a cell, in this order:
  *
- * 1. a dataset with no run: `not_started`; a platform interruption: `interrupted`;
+ * 1. a dataset with no run: `not_started`; a platform interruption: `interrupted`; a retry hold: `held`;
  * 2. a COMPLETE cell (its counts sum to its total, and the total is above zero or the run has ended):
  *    `failed` when any recording failed there, `passed` when all passed, otherwise `skipped`;
  * 3. an incomplete or missing cell of a live run (`waiting`, `running`, `stalled`): the run's status;
@@ -551,7 +552,7 @@ export function pipelineCellMark(input: {
   hasJob?: boolean;
 }): PipelineCellMark {
   const { status, counts } = input;
-  if (status === "not_started" || status === "interrupted") return status;
+  if (status === "not_started" || status === "interrupted" || status === "held") return status;
   const ended = status === "finished" || status === "failed";
   if (
     counts !== null &&

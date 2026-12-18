@@ -25,6 +25,7 @@ import {
 } from "../../../shared/compute-checkpoints.js";
 import {
   type ComputeRecipe,
+  NOTHING_TO_PROCESS_WORD,
   RECIPE_TRAITS,
   type RecipeTraits,
   STANDARD_CHECKPOINTS,
@@ -57,6 +58,7 @@ import {
   PIPELINE_INTERRUPTED_SQL,
   PIPELINE_RUN_STATUS_SQL,
 } from "./compute-pipeline-progress.js";
+import { pipelineInterruptionHeldSql } from "./compute-pipeline.js";
 import { isNonProductionEnv } from "./environment.js";
 import {
   type CurrentRelease,
@@ -123,9 +125,19 @@ const NEWEST_STAMP_SQL = `SELECT COALESCE((
      LIMIT 1), n.id)
   FROM compute_pipeline_stamps n WHERE n.id = (${NEWEST_ANY_STAMP_SQL})`;
 
+/** Show the automatic retry hold for an ended run of the dataset's current version. */
+const GRID_STATUS_SQL = `CASE
+       WHEN s.state = 'failed'
+        AND s.refusal_code IS NOT '${NOTHING_TO_PROCESS_WORD}'
+        AND s.version = ${VERSION_TAG_SQL(`(${NEWEST_VERSION_SQL("d")})`)}
+        AND ${pipelineInterruptionHeldSql(`i.dataset_id = s.dataset_id AND i.version = s.version
+                   AND i.recipe = s.recipe AND i.recipe_version = s.recipe_version
+                   AND i.engine = s.engine AND i.input = s.input`)}
+       THEN 'held' ELSE ${PIPELINE_RUN_STATUS_SQL} END`;
+
 /**
  * Every eligible dataset with its run, over a predicate: `?1` recipe, `?2` dataset (null for all), `?3` to
- * `?5` the run filters. The status is `PIPELINE_RUN_STATUS_SQL`'s.
+ * `?5` the run filters. The grid adds the tuple's automatic retry hold to the run status.
  */
 const gridSql = (eligible: string): string => `SELECT d.dataset_id AS dataset_id,
        (${NEWEST_VERSION_SQL("d")}) AS newest_version,
@@ -138,7 +150,7 @@ const gridSql = (eligible: string): string => `SELECT d.dataset_id AS dataset_id
        j.state AS job_state, j.executor AS executor, j.runner_id AS runner_id, rn.name AS runner_name,
        s.checkpoint AS checkpoint, s.reported_at AS reported_at, s.reports AS reports,
        s.reconciled_at AS reconciled_at, s.outcome AS outcome, s.disagreement AS disagreement,
-       ${PIPELINE_RUN_STATUS_SQL} AS status
+       ${GRID_STATUS_SQL} AS status
   FROM datasets d
   LEFT JOIN compute_pipeline_stamps s ON s.id = (${NEWEST_STAMP_SQL})
   LEFT JOIN compute_jobs j ON j.id = s.job_id

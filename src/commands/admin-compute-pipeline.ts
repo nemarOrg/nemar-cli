@@ -531,6 +531,7 @@ const MARK_SUFFIX: Record<string, string> = {
   pending: "P",
   no_counts: "?",
   interrupted: "I",
+  held: "H",
   not_started: "-",
 };
 
@@ -567,7 +568,7 @@ function printGrid(res: ComputePipelineGridResponse): void {
     say(`  matching: ${res.matched.total} (${counts(res.matched.by_status)})`);
   }
   say(
-    "  cells: passed/total; F<n> n failed, I interrupted, x the rest skipped, R running, S stalled, W waiting, P pending, ? no counts, - not started",
+    "  cells: passed/total; F<n> n failed, I interrupted, H retry held, x the rest skipped, R running, S stalled, W waiting, P pending, ? no counts, - not started",
   );
   if (res.rows.length === 0) {
     say("no datasets");
@@ -606,8 +607,8 @@ A row shows the dataset's newest run of the recipe (any of its versions; never a
 what it shows: not_started (no run), waiting (dispatched, not started, no report yet), running, stalled
 (its last report is more than ${PIPELINE_STALLED_SECONDS / 60} minutes old while the job is submitted, queued or running,
 or the job's state is unreported; a submitted, queued or running job that never sent a progress report
-is never stalled), finished, failed or interrupted (platform failure). A cell is
-passed/total with a mark: F<n> n recordings failed there, I interrupted by the platform, x the rest were skipped (they failed
+is never stalled), finished, failed, interrupted (platform failure) or held (automatic retry paused). A cell is
+passed/total with a mark: F<n> n recordings failed there, I interrupted by the platform, H retry held, x the rest were skipped (they failed
 earlier), R running, S stalled, W waiting, P pending (the run ended and its counts, or the stored
 checkpoint, are not reconciled yet), ? no counts (the run ended without a readable recordings table,
 its job never reported, or it ended with no job), - not started.

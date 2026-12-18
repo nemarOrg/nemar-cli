@@ -1371,17 +1371,27 @@ The daily dispatcher remains Tapis-only. See [A job names its executor and its a
 `test/fixtures/nemar-process-pin.json` now names the nemar-process commit CI checks out for the observer contract, execution-system template and recipe sources.
 `NEMAR_REQUIRE_PROCESS_PIN=1` requires the checkout at that commit and verifies the vendored contracts against its Git blobs.
 
-## Amendment 2026-12-18: platform failures do not consume dataset attempts
+## Amendment 2026-12-18: bound retries after platform interruptions
 
-The cooldown and failed-attempt cap count dataset failures.
-When a failed job ends a pipeline stamp, `isPlatformFailure(code, detail)` determines whether the failure is the platform's.
-This supersedes the 2026-11-06 review fixes that counted platform failures after a charge and counted a lost Tapis record against the dataset.
-The job keeps its failure code, detail and accounting.
-The stamp uses `runner_interrupted` for a runner service stop and `platform_failure` for other platform-attributed failures.
-It retains the explicit words `runner_lost`, `image_missing` and `image_unverified`.
-These words do not count toward the cooldown or cap, even when the job was charged.
-The runner feed and eligible dispatch consider the tuple again through their existing selection rules.
-Existing stamps keep their stored outcomes.
-The grid and coverage tallies report `runner_interrupted` and `platform_failure` as interrupted.
+When an authenticated runner reports a service stop as `runtime_error` with detail `runner_stopping`,
+the pipeline stamp ends as `runner_interrupted`.
+A launcher code with any other detail declared for that code and attributed to the platform stamps
+`platform_failure`; `image_missing` and `image_unverified` retain their explicit stamp words.
+Other failures keep their existing stamp classification, and the job keeps its own code and detail.
+
+The consumed-failure rule of the 2026-11-06 review fixes still applies.
+A charged job with a `platform_failure` stamp counts toward the dataset cooldown and cap, as do the
+existing consumed-failure words such as `tapis_record_lost`.
+An uncharged `platform_failure` and a `runner_interrupted` do not consume dataset attempts.
+Runner jobs settle at zero.
+
+The runner feed and `--eligible` wait one hour after a `runner_interrupted`, `platform_failure` or
+`runner_lost` stamp before considering the same dataset version, recipe version, engine and input.
+Five such stamps hold that tuple from automatic dispatch.
+An administrator can dispatch the dataset by name, and a different dataset version starts with its
+own history.
+The grid marks a current-version tuple on retry hold as `held`; otherwise an ended
+`runner_interrupted` or `platform_failure` run shows as `interrupted`.
+Coverage trends count those two words separately from failures.
 
 The runner's shutdown signal is described in [A job names its executor and its accounting class, and a workstation runner pulls its work](0121-a-job-names-its-executor-and-its-accounting-class-and-a-workstation-runner-pulls-its-work.md#amendment-2026-12-18-a-runner-service-stop-is-a-platform-interruption).

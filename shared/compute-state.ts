@@ -547,13 +547,18 @@ export const COMPUTE_FAILURE_CODES: readonly ComputeFailureCode[] = [
  * code is not a platform failure.
  */
 export function isPlatformFailure(code: string, detail?: string | null): boolean {
-  if (detail != null && Object.hasOwn(LAUNCHER_DETAILS, code)) {
-    const declared: readonly string[] = LAUNCHER_DETAILS[code as LauncherFailureCode];
-    if (declared.includes(detail)) {
-      return (PLATFORM_LAUNCHER_DETAILS as readonly string[]).includes(detail);
-    }
-  }
-  return (PLATFORM_FAILURE_CODES as readonly string[]).includes(code);
+  return (
+    launcherDetailAttribution(code, detail) ??
+    (PLATFORM_FAILURE_CODES as readonly string[]).includes(code)
+  );
+}
+
+/** Whether a declared launcher detail is the platform's, or null when only the code can decide. */
+export function launcherDetailAttribution(code: string, detail?: string | null): boolean | null {
+  if (detail == null || !Object.hasOwn(LAUNCHER_DETAILS, code)) return null;
+  const declared: readonly string[] = LAUNCHER_DETAILS[code as LauncherFailureCode];
+  if (!declared.includes(detail)) return null;
+  return (PLATFORM_LAUNCHER_DETAILS as readonly string[]).includes(detail);
 }
 
 /**

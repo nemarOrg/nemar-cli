@@ -300,9 +300,9 @@ describe("a dataset that keeps failing", () => {
       .run();
   }
 
-  test("a charged run with a submitter-attributed upload failure waits for the cooldown", async () => {
+  test("a run that failed AFTER consuming units is not dispatched again the next day", async () => {
     const env = await world(["nm000104"]);
-    await failedRun(env, "result_upload_failed", 4000, 0, "outputs_unreadable");
+    await failedRun(env, "result_upload_failed", 4000);
     expect(await pipelineCandidates(env, floor, 10)).toHaveLength(0);
     // Past the cooldown it is a candidate again (the cap is 3, one failure so far).
     await env.DB.prepare(
@@ -311,13 +311,13 @@ describe("a dataset that keeps failing", () => {
     expect(await pipelineCandidates(env, floor, 10)).toHaveLength(1);
   });
 
-  test("platform-attributed verification and launch failures retry even when charged", async () => {
+  test("a verification failure and any charged failed job also count; an uncharged platform failure does not", async () => {
     const env = await world(["nm000104"]);
-    await failedRun(env, "result_verification_failed", 2500);
-    expect(await pipelineCandidates(env, floor, 10)).toHaveLength(1);
+    await failedRun(env, "result_verification_failed", 0);
+    expect(await pipelineCandidates(env, floor, 10)).toHaveLength(0);
     await env.DB.prepare("DELETE FROM compute_pipeline_stamps").run();
     await failedRun(env, "launch_failed", 2500);
-    expect(await pipelineCandidates(env, floor, 10)).toHaveLength(1);
+    expect(await pipelineCandidates(env, floor, 10)).toHaveLength(0);
     await env.DB.prepare("DELETE FROM compute_pipeline_stamps").run();
     // Nothing charged and an early word: an immediate candidate, as before.
     await failedRun(env, "tapis_submit_failed", 0);
@@ -327,7 +327,30 @@ describe("a dataset that keeps failing", () => {
     expect(await pipelineCandidates(env, floor, 10)).toHaveLength(1);
   });
 
-  test("a lost Tapis record remains on the job and its platform failure stamp allows a retry", async () => {
+  test("a declared platform detail keeps the charged job's cooldown", async () => {
+    const env = await world(["nm000104"]);
+    await failedRun(env, "runtime_error", 2500, 1, "scratch_unavailable");
+    expect(
+      await env.DB.prepare("SELECT refusal_code FROM compute_pipeline_stamps").first(),
+    ).toEqual({ refusal_code: "platform_failure" });
+    // Past the interruption backoff, the charge still keeps the dataset out of the queue.
+    expect(await pipelineCandidates(env, floor, 10)).toHaveLength(0);
+    await env.DB.prepare(
+      "UPDATE compute_pipeline_stamps SET updated_at = datetime('now', '-8 days')",
+    ).run();
+    expect(await pipelineCandidates(env, floor, 10)).toHaveLength(1);
+  });
+
+  test("a platform code with a detail declared for a different code keeps its own stamp word", async () => {
+    const env = await world(["nm000104"]);
+    await failedRun(env, "code_fetch_failed", 0, 0, "scratch_unavailable");
+    expect(
+      await env.DB.prepare("SELECT refusal_code FROM compute_pipeline_stamps").first(),
+    ).toEqual({ refusal_code: "code_fetch_failed" });
+    expect(await pipelineCandidates(env, floor, 10)).toHaveLength(1);
+  });
+
+  test("a pipeline job whose Tapis record is lost fails its stamp `tapis_record_lost`: the tuple is not blocked, and the dataset waits the cooldown (it may have run)", async () => {
     const env = await world(["nm000104"]);
     const dispatched = await dispatchPipelineJob(env, {
       recipe: "nemar-floor",
@@ -351,20 +374,19 @@ describe("a dataset that keeps failing", () => {
     await syncPipelineStamps(env);
     expect(
       await env.DB.prepare("SELECT state, refusal_code FROM compute_pipeline_stamps").first(),
-    ).toEqual({ state: "failed", refusal_code: "platform_failure" });
+    ).toEqual({ state: "failed", refusal_code: "tapis_record_lost" });
+    // It may have run for real, so it waits out the cooldown rather than being sent again at once.
+    expect(await pipelineCandidates(env, floor, 10)).toHaveLength(0);
+    await env.DB.prepare(
+      "UPDATE compute_pipeline_stamps SET updated_at = datetime('now', '-8 days')",
+    ).run();
     expect(await pipelineCandidates(env, floor, 10)).toHaveLength(1);
   });
 
-  test("the third charged submitter failure reaches the cap", async () => {
+  test("the third consumed failure stops the dataset for good", async () => {
     const env = await world(["nm000104"]);
     for (let i = 0; i < MAX_FAILED_ATTEMPTS; i++) {
-      await failedRun(
-        env,
-        "result_upload_failed",
-        4000,
-        RETRY_COOLDOWN_DAYS + 5 + i,
-        "outputs_unreadable",
-      );
+      await failedRun(env, "result_upload_failed", 4000, RETRY_COOLDOWN_DAYS + 5 + i);
     }
     // Every stamp is outside the cooldown; only the cap holds.
     expect(await pipelineCandidates(env, floor, 10)).toHaveLength(0);
@@ -577,21 +599,18 @@ describe("a dataset with nothing to process (#2065)", () => {
     expect(await counted(env)).toBe(1);
   });
 
-  test("an untrusted result.json leaves the platform fallback and no entry exit code", async () => {
+  test("an untrusted result.json stores no exit code: the stamp is a counted failure, retried after the cooldown", async () => {
     const env = await world(["nm000104"]);
     const run = await entryFailed(env, 3, { untrusted: true });
     const job = await reread(env, run.jobId);
-    expect(job).toMatchObject({
-      entry_exit_code: null,
-      flag_mismatch: 1,
-      failure_code: "tapis_error",
-      platform_failure: 1,
-    });
-    expect(await stamp(env, run.stampId)).toEqual({
-      state: "failed",
-      refusal_code: "platform_failure",
-    });
-    expect(await counted(env)).toBe(0);
+    expect(job.entry_exit_code).toBeNull();
+    expect(job.flag_mismatch).toBe(1);
+    const s = (await stamp(env, run.stampId)) as { state: string; refusal_code: string };
+    expect(s.state).toBe("failed");
+    expect(s.refusal_code).not.toBe("nothing_to_process");
+    expect(await counted(env)).toBe(1);
+    expect(await pipelineCandidates(env, floor, 10)).toHaveLength(0);
+    await backdate(env, RETRY_COOLDOWN_DAYS + 1);
     expect(await pipelineCandidates(env, floor, 10)).toHaveLength(1);
   });
 

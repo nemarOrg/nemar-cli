@@ -281,7 +281,7 @@ describe("a run", () => {
       [1, "failed"],
       [2, "dispatched"],
     ]);
-    expect(stamps[0]?.refusal_code).toBe("platform_failure");
+    expect(stamps[0]?.refusal_code).toBe("launch_failed");
     expect(await pipelineKey(stamps[0] as StampRow)).not.toBe(
       await pipelineKey(stamps[1] as StampRow),
     );
@@ -772,15 +772,14 @@ describe("the stamp follows its job to the end", () => {
     expect((await getStamp(env.DB, stampId))?.state).toBe("dispatched");
   });
 
-  test("a platform job failure and a cancellation receive their stamp words", async () => {
+  test("a failed job fails the stamp with the job's own word; a canceled one is job_cancelled", async () => {
     const a = await dispatched();
     const jobA = await reread(a.env, a.jobId);
     await drive(fx, a.env, a.jobId, jobA.tapis_uuid as string, "FAILED", "JOB_LAUNCH_FAILURE");
-    expect((await reread(a.env, a.jobId)).failure_code).toBe("launch_failed");
     await syncPipelineStamps(a.env);
     expect(await getStamp(a.env.DB, a.stampId)).toMatchObject({
       state: "failed",
-      refusal_code: "platform_failure",
+      refusal_code: "launch_failed",
     });
 
     // A second dataset, canceled.

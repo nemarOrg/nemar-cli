@@ -83,7 +83,7 @@ import {
 import {
   PLATFORM_FAILURE_CODES,
   RUNNER_STOPPING_DETAIL,
-  isPlatformFailure,
+  launcherDetailAttribution,
 } from "../../../shared/compute-state.js";
 import {
   COMPUTE_PIPELINE_RUN_PER_INVOCATION,
@@ -211,16 +211,26 @@ export const RETRY_COOLDOWN_DAYS = 7;
 export const MAX_FAILED_ATTEMPTS = 3;
 
 /**
- * Raw stamp words that retain the cooldown for older stamps and for submitter-attributed failures
- * that still use one of these words. New platform-attributed failures receive a non-dataset word.
+ * Trade a short retry delay for a chance to ride out a host stop, then hold a repeatedly interrupted
+ * tuple so a persistent platform fault cannot keep taking queue slots.
  */
-const CONSUMED_FAILURE_WORDS: readonly string[] = [
+export const PIPELINE_INTERRUPTION_BACKOFF_MINUTES = 60;
+export const PIPELINE_INTERRUPTION_HOLD = 5;
+
+/**
+ * A job may have consumed units before its results or Tapis record were lost. The gateway ledger
+ * decision of 2026-11-06 keeps these words subject to the dataset cooldown and cap.
+ */
+export const CONSUMED_FAILURE_WORDS: readonly string[] = [
   "result_upload_failed",
   "result_verification_failed",
   "tapis_record_lost",
 ];
 
-/** Words that do not trigger the cooldown or cap by themselves. */
+/**
+ * Words exempt by themselves. Submitter launcher codes, `job_failed` and recipe output faults
+ * still count. The linked job's charge can also make a failure count (see COUNTS_AS_FAILURE_SQL).
+ */
 export const NON_DATASET_FAILURE_WORDS: readonly string[] = [
   ...PLATFORM_FAILURE_CODES.filter((w) => !CONSUMED_FAILURE_WORDS.includes(w)),
   ...PIPELINE_INTERRUPTION_WORDS,
@@ -241,24 +251,15 @@ export const NON_DATASET_FAILURE_WORDS: readonly string[] = [
 
 /** The list as SQL: fixed words of this tree, never a caller's. */
 const NON_DATASET_FAILURE_SQL = NON_DATASET_FAILURE_WORDS.map((w) => `'${w}'`).join(", ");
-const EXEMPT_EVEN_WHEN_CHARGED_SQL = [
-  ...PIPELINE_INTERRUPTION_WORDS,
-  "image_missing",
-  "image_unverified",
-  "runner_lost",
-]
-  .map((w) => `'${w}'`)
-  .join(", ");
-
 /**
- * A failed stamp counts (cooldown and cap) when its word is the dataset's, or when its linked job failed
- * after being charged and the stamp has no explicit platform attribution. A `nothing_to_process` stamp
- * never counts ({@link candidatesSql} treats it like a success). `x` is the stamp alias.
+ * A failed stamp counts when its word is the dataset's or its linked job failed after a charge.
+ * A runner stop is exempt (runner jobs settle at zero), and `nothing_to_process` is an outcome.
+ * `x` is the stamp alias.
  */
 export const COUNTS_AS_FAILURE_SQL = (x: string): string =>
   `(${x}.refusal_code IS NOT '${NOTHING_TO_PROCESS_WORD}'
     AND (${x}.refusal_code NOT IN (${NON_DATASET_FAILURE_SQL})
-      OR (COALESCE(${x}.refusal_code NOT IN (${EXEMPT_EVEN_WHEN_CHARGED_SQL}), 1)
+      OR (${x}.refusal_code IS NOT '${RUNNER_INTERRUPTED_WORD}'
         AND EXISTS (SELECT 1 FROM compute_jobs cj
                     WHERE cj.id = ${x}.job_id AND cj.state = 'failed' AND cj.charged_milli > 0))))`;
 
@@ -1563,11 +1564,14 @@ async function failureWord(
   if (job.failure_detail === "image_missing" || job.failure_detail === "image_unverified") {
     return job.failure_detail;
   }
-  if (job.failure_code === "runner_lost") return job.failure_code;
-  if (job.failure_code !== null && isPlatformFailure(job.failure_code, job.failure_detail)) {
-    return job.failure_detail === RUNNER_STOPPING_DETAIL
-      ? RUNNER_INTERRUPTED_WORD
-      : PLATFORM_FAILURE_WORD;
+  if (job.failure_code === "runtime_error" && job.failure_detail === RUNNER_STOPPING_DETAIL) {
+    return RUNNER_INTERRUPTED_WORD;
+  }
+  if (
+    job.failure_code !== null &&
+    launcherDetailAttribution(job.failure_code, job.failure_detail) === true
+  ) {
+    return PLATFORM_FAILURE_WORD;
   }
   const terminal = await runTerminalExits(env, { ...run, imageDigest: job.image_digest });
   if (terminal.kind === "refused" && terminal.retryable) return null;
@@ -1940,10 +1944,26 @@ const NO_TERMINAL_RUN_SQL = `NOT EXISTS (
                    AND (j.image_digest IS NULL OR j.image_digest NOT IN (SELECT value FROM json_each(?9)))
                    AND r.version = ${VERSION_TAG_SQL(`(${NEWEST_VERSION_SQL("d")})`)})`;
 
+const RETRY_INTERRUPTION_SQL = [...PIPELINE_INTERRUPTION_WORDS, "runner_lost"]
+  .map((word) => `'${word}'`)
+  .join(", ");
+
+const interruptionStampsSql = (tuple: string): string => `SELECT 1 FROM compute_pipeline_stamps i
+                 WHERE ${tuple}
+                   AND i.state = 'failed' AND i.refusal_code IN (${RETRY_INTERRUPTION_SQL})`;
+
+/** Whether the stamp history of a tuple (matched against alias i) reaches the automatic retry hold. */
+export const pipelineInterruptionHeldSql = (tuple: string): string =>
+  `EXISTS (${interruptionStampsSql(tuple)} LIMIT 1 OFFSET ${PIPELINE_INTERRUPTION_HOLD - 1})`;
+
+const CANDIDATE_INTERRUPTION_TUPLE = `i.dataset_id = d.dataset_id AND i.recipe = ?2 AND i.recipe_version = ?3
+                   AND i.engine = ?4 AND i.input = ?8
+                   AND i.version = ${VERSION_TAG_SQL(`(${NEWEST_VERSION_SQL("d")})`)}`;
+
 /**
  * The candidate statement, over a predicate (`eligible`): the eligible datasets whose newest version has no live
  * or succeeded stamp for the tuple, no `nothing_to_process` stamp for it (#2065), and whose failures are inside
- * the cooldown and the cap. `?1` the cursor,
+ * the cooldown, cap and interruption bounds. `?1` the cursor,
  * `?2` recipe, `?3` recipe version, `?4` engine, `?5` page size, `?6` the cooldown, `?7` the cap, `?8` the
  * input (a dataset a Zarr run has stamped is still a candidate of the BIDS run, and the other way round),
  * and ?9 for new only, the revoked digests as a JSON array.
@@ -1974,7 +1994,10 @@ const candidateTermsSql = (eligible: string): string => `${eligible}
                  WHERE c.dataset_id = d.dataset_id AND c.recipe = ?2 AND c.recipe_version = ?3
                    AND c.engine = ?4 AND c.input = ?8 AND c.state = 'failed'
                    AND ${COUNTS_AS_FAILURE_SQL("c")}
-                   AND c.version = ${VERSION_TAG_SQL(`(${NEWEST_VERSION_SQL("c")})`)}) < ?7`;
+                   AND c.version = ${VERSION_TAG_SQL(`(${NEWEST_VERSION_SQL("c")})`)}) < ?7
+              AND NOT EXISTS (${interruptionStampsSql(CANDIDATE_INTERRUPTION_TUPLE)}
+                   AND i.updated_at >= datetime('now', '-${PIPELINE_INTERRUPTION_BACKOFF_MINUTES} minutes'))
+              AND NOT ${pipelineInterruptionHeldSql(CANDIDATE_INTERRUPTION_TUPLE)}`;
 
 const candidatesSql = (
   eligible: string,
@@ -1988,7 +2011,7 @@ const candidatesSql = (
               AND ${candidateTermsSql(eligible)}${scope === "new" ? `\n              AND ${NO_TERMINAL_RUN_SQL}` : ""}
             ORDER BY d.dataset_id LIMIT ?5`;
 
-/** The candidate statement of production: the production predicate, byte for byte what it was before portable compute's S1. */
+/** The candidate statement with the production eligibility predicate. */
 export const PIPELINE_CANDIDATES_SQL = candidatesSql(PIPELINE_ELIGIBLE_SQL, "all");
 
 /** The candidate statement of a recognized non-production environment: the widened predicate (the compute fixture). */

@@ -136,5 +136,5 @@ A plain `terminated` detail continues to mean an entry was killed and has submit
 Older runners log the stop reason only locally and keep reporting `terminated` until upgraded.
 Deploy the accepting Worker before admitting a runner release that sends the new detail.
 
-The stamp records `runner_interrupted` and is eligible again under [The compute gateway records every tenant job and keeps the ledger in Expanse service units](0118-the-compute-gateway-records-every-tenant-job-and-keeps-the-ledger-in-expanse-service-units.md#amendment-2026-12-18-platform-failures-do-not-consume-dataset-attempts).
-An expired lease keeps its `runner_lost` outcome.
+The stamp records `runner_interrupted` and follows the interruption backoff and hold in [The compute gateway records every tenant job and keeps the ledger in Expanse service units](0118-the-compute-gateway-records-every-tenant-job-and-keeps-the-ledger-in-expanse-service-units.md#amendment-2026-12-18-bound-retries-after-platform-interruptions).
+An expired lease keeps its `runner_lost` outcome and follows the same retry bound.
