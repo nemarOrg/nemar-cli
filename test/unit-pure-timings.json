@@ -1372,7 +1372,8 @@
     "backend/test/contents-base64.test.ts": 130,
     "test/version-brand.unit.test.ts": 20,
     "backend/test/page-bundle.unit.test.ts": 90,
-    "backend/test/s3-version-keys.test.ts": 60
+    "backend/test/s3-version-keys.test.ts": 60,
+    "backend/test/zod4-wire.test.ts": 120
   },
   "version": 1
 }
