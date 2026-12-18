@@ -17,13 +17,13 @@ earlier releases are described only by their generated notes.
 
 Release 0.10.79 (#3269).
 The epic's changes landed through `feature/epic-0.10.79`; it carries `dev` at 0.10.79-dev2 (#3292) through the merge #3294, and the seam review's fixes.
-It adds read and write tiers and an owner attestation to dataset collaborators, a production runner feed and an untagged-merge sweep behind two new owner switches that this release sets nowhere, and moves the availability report sweep out of the daily tick that it was killing.
+It adds read and write tiers and an owner attestation to dataset collaborators, a production runner feed and the untagged-merge sweep's re-dispatch, behind two new owner switches that this release sets nowhere, and moves the availability report sweep out of the daily tick that it was killing.
 
 **Collaborators.**
 
 - Adding a collaborator records the dataset owner's attestation (who, when and which text version), and a collaborator is granted read (the default) or write access; uploading needs write access and the person's own service access (#3274, migration `0211_collaborator_attestation.sql`).
   `nemar dataset invite` and `approve` take `--access` and `--attest`, and the new `nemar dataset collaborator-access` changes a collaborator's tier; a same-tier re-invite refreshes the attestation.
-  An invite, approval or tier change without the current attestation is answered 400 `attestation_required`, so a CLI older than 0.10.79 can no longer invite or approve collaborators: upgrade first.
+  An invite, approval or tier change without the current attestation is answered 400 `attestation_required`, so a CLI older than 0.10.79 can no longer invite, re-invite or approve collaborators (deny, remove and list still work): upgrade first.
 - A collaborator's role on the dataset's GitHub repository follows their tier: read gets `pull` and write gets `push`, on invite, approval, a tier change and the admin reconcile (#3279).
   `nemar admin users collaborations <username> --apply` repairs direct roles and reports demotions and the elevated roles it keeps; a GitHub refusal is audited as owed.
   Existing grants were all written with write access; converting them is an owner step after the deploy (below).
@@ -46,16 +46,16 @@ It adds read and write tiers and an owner attestation to dataset collaborators, 
 - A production runner feed on its own trigger, `10,40 * * * *`, fills the runners from that eligible queue every 30 minutes, at most 10 jobs and 16 candidates a tick (#3281, ADR 0121 amended).
   It reads and writes nothing unless `COMPUTE_RUNNER_FEED_ENABLED`, `COMPUTE_ENABLED` and `COMPUTE_RUNNERS_ENABLED` are all exactly `"1"`; `COMPUTE_RUNNER_FEED_ENABLED` is the owner's new switch, set nowhere in this release, and a cron runner dispatch with the feed off is refused as `runner_feed_off`.
   Its computed bound, 937 D1 queries of the 1,000 one invocation allows, is for the one automatic runner recipe there is; a second needs its own budget decision.
-- A runner interruption is the platform's failure, not the dataset's (#3291, #3293): a runner service stop ends its stamp as `runner_interrupted`, other declared platform details as `platform_failure`, and after an interruption or `runner_lost` automatic dispatch waits an hour before the same tuple; five interruptions hold it from the feed and `--eligible`, and an administrator can still dispatch it with `--dataset`.
+- A runner interruption is the platform's failure, not the dataset's (#3291, #3293): a runner service stop ends its stamp as `runner_interrupted`, other declared platform details as `platform_failure`, and after an interruption or `runner_lost` automatic dispatch waits an hour before the same tuple; five such stamps (interruptions or lost leases) hold it from the feed and `--eligible`, and an administrator can still dispatch it with `--dataset`.
   The pipeline grid (`nemar admin compute pipeline status`) shows interrupted runs as `I` and held tuples as `H`.
   Deploy this Worker before admitting the next runner release.
 - A Zarr source check whose `.gitattributes` tree listing GitHub truncated is unverifiable (tried again, no stamp) instead of a mismatch counted against the dataset (#3288).
 
 **Daily jobs and dataset repositories.**
 
-- A daily production sweep reports a published dataset whose merged pull request left its version untagged, one `pr_merge_untagged` audit row per merge (#3228, #3296, ADR 0189 amended).
-  With the owner's new switch `PR_MERGE_TAG_SWEEP_DISPATCH_ENABLED` exactly `"1"`, set nowhere in this release, it re-dispatches the release step at most twice per merge and five times a run, and only while `main` still holds the merge commit; every such dispatch can mint a version DOI that cannot be withdrawn.
-- The daily `0 3 * * *` invocation had not finished since 2026-12-14: it died of `exceededMemory` (128 MB) with its last jobs in flight (#3300, #3301).
+- A daily production sweep reports a published dataset whose merged pull request left its version untagged, one `pr_merge_untagged` audit row per untagged merge each run finds (#3228, #3296, ADR 0189 amended).
+  With the owner's new switch `PR_MERGE_TAG_SWEEP_DISPATCH_ENABLED` exactly `"1"`, set nowhere in this release, it re-dispatches the release step at most twice per merge and five times a run, and only while the merge is still `main`'s head; every such dispatch can mint a version DOI that cannot be withdrawn.
+- No daily `0 3 * * *` invocation had finished since 2026-12-13; those of 2026-12-17 and 2026-12-18 died of `exceededMemory` (128 MB) with their last jobs in flight (#3300, #3301).
   The availability report sweep now runs on its own trigger, `50 3 * * *`, reads each version manifest once and holds only the listed objects it compares; a manifest over 12 MiB is refused unread as `manifest_too_large`, and a report over 4 MiB is refused unwritten as `report_too_large`, both stamped only as attempted and retried after the untried datasets.
   Every manifest read of the daily jobs is capped at 12 MiB with a 30-second timeout, the manifest integrity sweep checks presence with a `HEAD`, and the Zarr fidelity sweep stamps its attempt before its first read and bounds every fetch to 10 seconds.
 - `nemar admin dataset doctor fix --apply --json` prints only its JSON document (#3284).
@@ -81,7 +81,7 @@ The website's collaborator attestation and access choice deploy before this API 
 The owner's steps after the deploy:
 
 - Clear the last unkeyed address hashes: a few minutes after the deploy ends, run the two statements in the header of `0210_clear_unkeyed_ip_hashes.sql` with the time they are run (UTC) as the cutoff, since the old Worker's isolates can write unkeyed hashes after the migration.
-- Convert the existing collaborator grants: every existing grant holds write access, so the owner reviews the counts and runs (or edits) the prepared statement that moves them to read, keeping recent uploaders on write.
+- Convert the existing collaborator grants: every existing grant holds write access, so the owner reviews the counts and moves them to read, keeping recent uploaders on write.
 
 ## 0.10.78 - 2026-12-18
 
