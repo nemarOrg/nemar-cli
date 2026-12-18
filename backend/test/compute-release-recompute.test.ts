@@ -318,12 +318,12 @@ test("promotion counts match the queue to the end, including the retry cooldown"
 
 test("fallback preserves both base SQL texts and uses the frozen queue after clear", async () => {
   const sha256 = (sql: string) => new Bun.CryptoHasher("sha256").update(sql).digest("hex");
-  // SHA-256 of each statement at the start of this change, including whitespace.
+  // Pin each statement including its platform interruption backoff and hold.
   expect(sha256(PIPELINE_CANDIDATES_SQL)).toBe(
-    "b3443509aa936d527a6fa8e70eb68ede32fc00e95af69f26c687add20e3a9762",
+    "018c7ae526652b00b423a44d21ac5b1cc6d764e5e697d9fb6cfbd9f89276896a",
   );
   expect(sha256(PIPELINE_CANDIDATES_SQL_NONPROD)).toBe(
-    "432130188dc2cd5c89fda3e6e484d9d753253ddf5721af2c615483985283ed13",
+    "6c41463a8fb5b792694e267497729b66f968ca0db3badb56d8b42500064f3b94",
   );
   expect(pipelineCandidatesSql(env)).toBe(PIPELINE_CANDIDATES_SQL);
   // The frozen tuple has never run B, but another tuple did. "new" would exclude B.

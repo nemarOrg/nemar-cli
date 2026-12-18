@@ -412,12 +412,18 @@ describe("pipelineRunStatus", () => {
   type In = Parameters<typeof pipelineRunStatus>[0];
   const c = (stampState: In["stampState"], jobState: In["jobState"], age: number | null) => ({
     stampState,
+    stampCode: null,
     jobState,
     reportedAt: age === null ? null : now - age,
   });
   test.each([
     ["succeeded stamp", c("succeeded", "finished", 9999), "finished"],
     ["failed stamp", c("failed", "failed", null), "failed"],
+    [
+      "platform stamp",
+      { ...c("failed", "failed", null), stampCode: "platform_failure" },
+      "interrupted",
+    ],
     ["refused stamp", c("refused", null, null), "failed"],
     ["dispatched stamp, finished job", c("dispatched", "finished", 9999), "finished"],
     ["dispatched stamp, failed job", c("dispatched", "failed", 9999), "failed"],
@@ -983,6 +989,11 @@ describe("pipelineCellMark: what a grid cell shows", () => {
     ).toBe("waiting");
   });
 
+  test("an interruption or hold marks a cell even if all recording counts arrived", () => {
+    expect(mark("interrupted", c(1, 1, 0, 2), true, true)).toBe("interrupted");
+    expect(mark("held", c(1, 1, 0, 2), true, true)).toBe("held");
+  });
+
   test("failed wins over passed and skipped in a complete cell", () => {
     expect(mark("finished", c(5, 1, 0, 6), true, true)).toBe("failed");
     expect(mark("finished", c(0, 1, 5, 6), true, true)).toBe("failed");
@@ -997,6 +1008,8 @@ describe("pipelineCellMark: what a grid cell shows", () => {
       "stalled",
       "finished",
       "failed",
+      "interrupted",
+      "held",
     ];
     for (const status of statuses) {
       for (const counts of [

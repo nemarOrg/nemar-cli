@@ -38,8 +38,10 @@ interface Job {
     id?: string;
     run?: string;
     uses?: string;
-    with?: { repository?: string; ref?: string };
+    with?: { filters?: string; repository?: string; ref?: string };
   }[];
+  outputs?: Record<string, string>;
+  if?: string;
   strategy?: unknown;
 }
 
@@ -248,6 +250,20 @@ describe("the process tier is its own job and no unit-pure shard runs a process 
     expect(UNIT_PURE_LISTER).toContain("scripts/ci/process-files.sh");
     expect(UNIT_PURE_LISTER).toMatch(/grep -Fxq -- "\$f" <<<"\$process_files"; then continue/);
   });
+
+  test.each(["scripts/identifier-screen-ci*.ts", "scripts/identifier-fleet-*.ts"])(
+    "%s changes trigger the process tier",
+    (glob) => {
+      const changes = workflow.jobs.changes;
+      const filter = changes.steps?.find((step) => step.id === "filter");
+      const filters = parse(filter?.with?.filters ?? "") as Record<string, string[]>;
+      expect(filters.cli).toContain(glob);
+      expect(changes.outputs?.unit_pure_due).toContain("steps.filter.outputs.cli == 'true'");
+      expect(workflow.jobs["process-tier"].if).toBe(
+        "needs.changes.outputs.unit_pure_due == 'true'",
+      );
+    },
+  );
 
   test("the process-tier job runs the lister and refuses an empty list", () => {
     const scripts = scriptsOf("process-tier").join("\n");

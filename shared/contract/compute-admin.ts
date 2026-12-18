@@ -1064,6 +1064,8 @@ export const COMPUTE_PIPELINE_GRID_STATUSES = [
   "stalled",
   "finished",
   "failed",
+  "interrupted",
+  "held",
 ] as const;
 
 /** The mark of a cell (`pipelineCellMark` in shared/compute-checkpoints.ts). */
@@ -1077,6 +1079,8 @@ export const COMPUTE_PIPELINE_CELL_MARKS = [
   "passed",
   "failed",
   "skipped",
+  "interrupted",
+  "held",
 ] as const;
 
 /** What reconciliation decided for a run that ended (migration 0156's words). */
@@ -1234,9 +1238,17 @@ export const ComputePipelineGridResponseSchema = z
 
 export type ComputePipelineGridResponse = z.infer<typeof ComputePipelineGridResponseSchema>;
 
-/** One day of the failure trend (UTC): failed runs that ended that day, out of all runs that ended. */
+/**
+ * One day of the failure trend (UTC). `value` counts failed runs excluding interruptions;
+ * `total` counts all ended runs. New Workers also return `interrupted` separately.
+ */
 export const ComputePipelineTrendPointSchema = z
-  .object({ at: z.string(), value: z.number().int(), total: z.number().int() })
+  .object({
+    at: z.string(),
+    value: z.number().int(),
+    total: z.number().int(),
+    interrupted: z.number().int().optional(),
+  })
   .passthrough();
 
 /** `GET /admin/compute/pipeline/coverage`: one card per recipe, each with its daily failure trend. */

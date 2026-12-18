@@ -140,6 +140,9 @@ jobs:
               # so unit-pure -- the job that actually runs
               # test/probe-github-token.test.ts -- silently skipped it.
               - 'scripts/ci/**'
+              # The scanner bootstrap and import-graph tests cover these entry points and helpers.
+              - 'scripts/identifier-screen-ci*.ts'
+              - 'scripts/identifier-fleet-*.ts'
               # The migration prefix check, read by test/migration-prefixes.unit.test.ts
               # (unit-pure); without this entry a change to it alone matched no filter.
               - 'scripts/migration-prefixes.ts'
@@ -1553,8 +1556,7 @@ jobs:
   # and holds only tests that run inside the test process. The list comes from
   # scripts/ci/process-files.sh and `unit-pure-files.sh` skips exactly those files, so each file
   # runs in one tier. Same trigger as the shards (`unit_pure_due`). No secrets and no live
-  # backend; a file that needs either belongs in the integration tier. Not a required check yet:
-  # a name is added to branch protection by the owner.
+  # backend; a file that needs either belongs in the integration tier. Required on dev.
   process-tier:
     runs-on: ubuntu-latest
     timeout-minutes: 15
