@@ -49,7 +49,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 
 | Item | Limit | Used | Resets | Notes |
 |---|---|---|---|---|
-| Agents today | 120 | 2 | daily | implementers and advisors spawned; PR reviews and review-fix rounds do not count (owner standing rule 2026-12-12) |
+| Agents today | 120 | 3 | daily | implementers and advisors spawned; PR reviews and review-fix rounds do not count (owner standing rule 2026-12-12) |
 | Agents this wave | 15 | 0 | wave | items x (1 + review panel + 1 delta + fix rounds) + 1 advisor |
 | Advisor consults | 10 | 0 | never | lead tier; limit carried from 0.10.75 (owner, 2026-12-13); plan approved 2026-12-14 |
 
@@ -85,7 +85,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | D5 | #1533 Every 0.10.8 review item is already done, declined or split (union merged in #3173): the lead verifies, comments and closes |  | lead |  |  | done |  |  |  |  | 1h | #1533 closed with evidence (4/4 checks) |
 | D7 | #1515 The fix shipped in #1517 and #2865: the lead reads nm000284's stored finding (read-only) and closes |  | lead |  |  | done |  |  |  |  | 1h | #1515 closed: verified 2026-12-18 03:00 UTC, no findings |
 | E2a | #3155 records.json served with an ETag and edge cache |  | implement |  |  | done |  | 3287 | r1 panel: 1 Imp, 3 Minor, 3 Low, 1 Nit fixed; r2 delta clean + 2 Nit, 1 ruling fixed (4dce5cc8), verified by manager (29 pass) | 2026-12-17T21:12-08:00 | 1d | merged cccfd1333; #3155 stays open for E2b and E2c |
-| E2b | #3155 The records emitter fills the three neuroschema 0.8.1 fields and pins 0.8.1; backfill `--missing` (owner merges and runs) |  | implement |  |  | owner | N1 | 191 | r1: 1 Crit, 1 Imp, 2 Mod fixed; r2 delta: 2 Minor + uv fixed (d1207c1b), verified by manager; CI green (32 + 15 tests, no skips) | 2026-12-17T21:18-08:00 | 1d | owner merges nemarDatasets/.github#191, then runs the backfill |
+| E2b | #3155 The records emitter fills the three neuroschema 0.8.1 fields and pins 0.8.1; backfill `--missing` (owner merges and runs) |  | implement |  |  | done | N1 | 191 | r1: 1 Crit, 1 Imp, 2 Mod fixed; r2 delta: 2 Minor + uv fixed (d1207c1b), verified by manager; CI green (32 + 15 tests, no skips) | 2026-12-17T21:18-08:00 | 1d | owner merged nemarDatasets/.github#191 2026-12-18; backfill run is POST (owner) |
 | E2c | #3155 The docs.nemar.org page for records.json |  | simple |  |  | todo | E2a,E2b |  |  |  | 4h |  |
 | E3 | #1977 Delivered by #1978 (ADR 0114); the lead records a staging clone and annex get, or moves #1977 to 0.11.0 if staging holds no such dataset |  | lead |  |  | todo |  |  |  |  | 4h |  |
 | E5 | #1545 nm000110 requeued and the catalog swept for collapsed stores |  | lead |  |  | todo |  |  |  |  | 4h |  |
@@ -106,7 +106,7 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | E6 | #3104 The largest unchecked-mirror-file reasons are measured and their readers fixed |  | implement |  |  | dropped | C1 |  |  |  | 12h | moved to 0.10.80 by the owner (Q5) |
 | D6 | #3157 Versions get a branded type (bare against tag) at measured call sites |  | implement |  |  | done | D4,E2a | 3304 | r1 1 Imp 3 Mod fixed; r2 delta clean + 1 residual fixed (97b77a4c), verified by manager | 2026-12-18 | 1d | merged 029f83abf; #3157 closed |
 | D8 | #1316 zod 4 across the repository with the OpenAPI generator working; runs alone, last |  | hard |  |  | done | A1,A2,A3,A4,A5,F1a,F1b,F2,F4,T1,T2,T3,T4,T5,D1,D2,D3,D4,D6,E2a,A6,S2 | 3306 | r1 panel 1 Imp 6 Mod fixed; r2 delta 1 Minor 3 Nit fixed (de3121c7), verified by manager | 2026-12-18 | 2d | merged 6a7c476c1; #1316 closed |
-| GATE | Merge `dev` in (M1), seam review, epic PR into `dev`, full CI, owner merge |  | owner |  |  | owner | A1,A2,A3,A4,A5,F1a,F1b,F2,F4,T1,T2,T3,T4,T5,D1,D2,D3,D4,D6,D8,E1,E2a,E4,E6,M1,A6 |  |  |  | 1d |  |
+| GATE | Merge `dev` in (M1), seam review, epic PR into `dev`, full CI, owner merge |  | owner |  |  | owner | A1,A2,A3,A4,A5,F1a,F1b,F2,F4,T1,T2,T3,T4,T5,D1,D2,D3,D4,D6,D8,E1,E2a,E4,E6,M1,A6 | 3307 |  |  | 1d | seam fixes merged (9067be367); #3307 CI rerunning on the new head; then owner merges epic->dev |
 | W2 | #1016 The website's invite form shows the attestation, offers read or write, and sends both |  | implement |  |  | todo | GATE |  |  |  | 4h |  |
 | L6 | #1016 Count existing read-write collaborators; owner-approved conversion after REL |  | lead |  |  | todo | GATE |  |  |  | 1h |  |
 | REL | Release PR `dev` to `main`, release review, owner merge; precondition: the website release with W2 in production (owner; check: the invite form on nem |  | owner |  |  | owner | GATE,W2 |  |  |  | 1d |  |
@@ -117,6 +117,9 @@ In Steps and Questions, the first column holds each row's identifier (ID); in St
 | R1 | Runner or host interruption is the platform's failure and retries (#3291) |  | implement | none |  | done | none | 3293 | r1 panel fixed (bd80e998); r2 delta 1 Mod + 1 Minor fixed (e48b7f1d), verified by manager (mutation caught) | 2026-12-17T22:30-08:00 | 1d | merged bb34b6b5; #3291 open until the R1p runner release |
 | R1p | nemar-process: runner reports its own stop as runner_stopping |  | implement | none |  | review | none | 217 | r1: 3 Imp, 2 Mod + ruling fixed (5199dca3, ab07888a: drift parser resolves constants), verified by manager | 2026-12-17T22:30-08:00 | 6h | draft; POST: repin nemar-cli pin from epic commit bb34b6b5 to the 0.10.79 release, then owner merges and releases the runner |
 | S2 | #3300 The zarr fidelity sweep completes its daily run again |  | hard |  |  | done |  | 3301 | r1 panel fixed (5aac76b1); r2 delta 3 Mod 2 Low fixed (cf723128), verified by manager | 2026-12-18 |  | merged 0c2f63d4a; #3300 closed |
+| SH | #3305 Dataset pull_request_target shims fail to start (owner reads the startup error; lead fixes the template) |  | lead | owner |  | owner |  |  |  |  |  | owner opens nemarDatasets/nm000105 run 50272105969 in the browser for the error text |
+| DOC | docs.nemar.org: collaboration guide and account-access page for read/write tiers and attestation; regenerate the CLI command reference |  | implement |  |  | todo | GATE |  |  |  |  | before REL, beside W2 (seam review finding 5) |
+| SEAM | Seam-review fixes on the epic: 0.10.79 CHANGELOG, invocation-budget sections, AGENTS.md runner-feed switch, ADR 0121 index clause |  | implement |  |  | done |  | 3309 | r1: 1 Medium 9 Low/nit fixed (c0483ebe), verified by manager | 2026-12-18T06:39-08:00 |  | merged 9067be367 (CI flakes: DataCite timeout, annex adjusted-branch; one rerun green) |
 
 ## Questions
 

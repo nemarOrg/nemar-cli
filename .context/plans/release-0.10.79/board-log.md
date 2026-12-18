@@ -66,6 +66,7 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-18T04:16-08:00 | D8: zod 4 dropping an unvalidated __proto__ record key accepted (output identical); .int() safe-integers accepted; hand-written invalid_string wire codes stay | lead |  |
 | 2026-12-18T04:27-08:00 | D8: restore zod 3's minute-precision datetime forms with one helper (offset narrowings kept and pinned); the zod 4 accept/reject edges (__proto__ drop, safe .int, absent unknown keys) are pinned by tests and listed | lead |  |
 | 2026-12-18T05:48-08:00 | D8: the datetime helper keeps openapi.json unchanged (one checked string schema with format date-time); +01 stays refused. S1 access was lost 04:28-owner fix; round 1 re-sent | lead |  |
+| 2026-12-18T06:39-08:00 | Seam review (ready-with-fixes, no code seam breaks): records fixed by lead (#3155 reopened for E2c; #3308 for #3157's remainder; #3182, #2332, #3280 to 0.10.80); #3305 gets an owner row; DOC step added before REL; in-repo fixes in step SEAM | lead |  |
 
 ## Log
 
