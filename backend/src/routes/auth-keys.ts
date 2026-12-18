@@ -38,6 +38,7 @@ import {
   KEY_BY_HASH_SQL,
   KEY_LIST_SQL,
   KEY_MINT_SQL,
+  KEY_NAME_LIVE_COUNT_SQL,
   KEY_REVOKE_BY_HASH_SQL,
   KEY_REVOKE_BY_ID_SQL,
   KEY_ROW_BY_HASH_FOR_USER_SQL,
@@ -47,6 +48,7 @@ import {
   deviceRefusal,
   normalizeMachineName,
   readDeviceAuthAccount,
+  readMintedKeyNameCount,
 } from "../services/device-auth";
 import { revokeDocsCredentials } from "../services/docs-auth";
 import { generateApiKey, hashApiKey } from "../services/token";
@@ -116,6 +118,7 @@ authKeysRoutes.get("/keys", webSessionMiddleware, async (c) => {
     created_at: string;
     last_used_at: string | null;
     api_key_hash: string;
+    name_live_count: number;
   }>();
 
   const keys: ApiKeySummary[] = rows.results.map((r) =>
@@ -169,14 +172,12 @@ authKeysRoutes.post(
     const { apiKey, apiKeyPrefix } = generateApiKey();
     const hash = await hashApiKey(apiKey);
 
-    // The read-back runs INSIDE the same batch as the mint, for the same
-    // reason `/auth/device/token` does (routes/auth-device.ts): D1 (and the
-    // `realD1` test double) run a batch as one transaction, so if anything
-    // after it throws, the mint was never committed -- there is no key the
-    // caller was never told about.
+    // Both reads run inside the mint transaction, so they see the newly
+    // minted key. Once the batch commits, only the key row is required.
     const results = await db.batch<Record<string, unknown>>([
       db.prepare(KEY_MINT_SQL).bind(actor.id, hash, apiKeyPrefix, name, actor.id),
       db.prepare(KEY_BY_HASH_SQL).bind(hash),
+      db.prepare(KEY_NAME_LIVE_COUNT_SQL).bind(actor.id, name),
     ]);
     const mintResult = results[0];
     if ((mintResult?.meta?.changes ?? 0) === 0) {
@@ -193,13 +194,14 @@ authKeysRoutes.post(
         }
       | undefined;
     if (!keyRow) {
-      // Impossible inside one committed transaction: the INSERT just wrote
-      // the row this SELECT reads back by the very hash it inserted.
-      console.error(
-        `[auth-keys] canary: KEY_MINT_SQL committed for user_id=${actor.id} but its read-back inside the same batch came back empty`,
-      );
-      throw new Error("key mint committed but its read-back was empty");
+      const message = "KEY_MINT_SQL committed but the same batch returned no key";
+      console.error(`[auth-keys] canary: ${message} (user_id=${actor.id})`);
+      throw new Error(message);
     }
+    const nameLiveCount = readMintedKeyNameCount(
+      results[2]?.results?.[0]?.n,
+      `[auth-keys] canary: KEY_MINT_SQL committed for user_id=${actor.id}`,
+    );
 
     await auditLogStatement(db, {
       userId: actor.id,
@@ -214,7 +216,7 @@ authKeysRoutes.post(
     const body: ApiKeyCreateResponse = {
       api_key: apiKey,
       // A key just minted is never the one that authenticated THIS request.
-      key: buildApiKeySummary(keyRow, false),
+      key: buildApiKeySummary({ ...keyRow, name_live_count: nameLiveCount }, false),
     };
     return c.json(body);
   },

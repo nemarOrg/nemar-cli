@@ -297,6 +297,7 @@ import { publishCommand } from "./admin-publish.js";
 import { repullCommand } from "./admin-repull.js";
 import { storageCommand } from "./admin-storage.js";
 import { upstreamStatusCommand } from "./admin-upstream-status.js";
+import { formatSharedKeyNameMarker } from "./auth.js";
 
 /**
  * Fetch a file from a GitHub repo via the gh CLI, returning its decoded content.
@@ -1689,7 +1690,10 @@ adminKeysCommand
       }
       console.log(`\n${chalk.cyan(`Keys for ${username}`)} (${result.keys.length} total)\n`);
       for (const key of result.keys) {
-        console.log(`  ${chalk.cyan(`#${key.id}`)} ${key.name ?? chalk.dim("(unnamed)")}`);
+        const name = key.name ?? chalk.dim("(unnamed)");
+        console.log(
+          `  ${chalk.cyan(`#${key.id}`)} ${name}${formatSharedKeyNameMarker(key.name_live_count)}`,
+        );
         console.log(`    Prefix:  ${key.prefix}`);
         console.log(`    Created: ${new Date(key.created_at).toLocaleDateString()}`);
         console.log(

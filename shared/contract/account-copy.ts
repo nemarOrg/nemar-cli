@@ -725,6 +725,8 @@ export const ACCOUNT_COPY = {
   // is made by the sign-in page, so the terminal can only point at it.
   "cli.claim.page_offer_hint":
     "If the sign-in page offers to send a code to an existing NEMAR account, accept it to finish linking your ORCID iD.",
+  "cli.keys.same_name_live":
+    "{count} live keys share the name {name}. Signing in again on a machine replaces only the key that machine holds, so the others stay active until you revoke them with `nemar auth keys revoke <id>` or in Settings on nemar.org.",
   // Printed to the INVITEE, under their own list of pending GitHub invitations (#2196).
   "cli.collaborator.accept_hint":
     "Run `nemar dataset invitations --accept` to accept pending invitations.",
