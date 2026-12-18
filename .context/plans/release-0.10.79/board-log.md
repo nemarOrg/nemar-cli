@@ -33,6 +33,19 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-17T20:46-08:00 | A6 N2: a repeating GitHub read failure finishes and names the dataset; only transient failures stop the reconcile page | lead |  |
 | 2026-12-17T21:07-08:00 | T5 stop (production bug, settle reads past the token's usable deadline): T5 widens to the one-line pre-read guard at src/lib/repull/execute/settle.ts:113 plus its diagnostic test, as a separate commit naming https://github.com/nemarOrg/nemar-cli/issues/3286; then finish the remaining headers | lead |  |
 | 2026-12-17T21:18-08:00 | D4 scope widens to the stale runner replay path (compute-runner-queue.ts:1178, :1351 and the stamp sync compute-pipeline.ts:1717): a truncated or too-large listing must never mark an existing dataset stamp failed via replay; add a regression that syncs and checks the existing stamp. Preamble: test fixtures that build a disposable D1 from migrations are allowed | lead |  |
+| 2026-12-17T21:23-08:00 | E2a: the records cache key follows publicGateKey (DATA_HOSTNAME origin, no cache when unset), not the card's literal production key; records over 32 MiB stream with no ETag and no edge cache; E2c docs and POST note the weak W/ ETag | lead |  |
+| 2026-12-17T21:28-08:00 | E2b: probe the v-prefixed records URL (card corrected); --apply requires a 200 control probe and refuses when every probed dataset reads missing; CI validation must fail, not skip (NEUROSCHEMA_SCHEMA_DIR in test-emit-records.yml) | lead |  |
+| 2026-12-17T21:32-08:00 | Owner 2026-12-17: no inverted nm00 allow-list policy (rejected: worse than the current carve-outs). Live policy 20,379/20,480 B in the current compact format; #3209 (O(1) private prefix/bucket) is the fix | owner |  |
+| 2026-12-17T21:35-08:00 | Owner 2026-12-17: keep public-by-default with private carve-outs; reduce the carve-outs by getting private datasets actually approved and published (no #3209 rush) | owner |  |
+| 2026-12-17T22:30-08:00 | Owner 2026-12-17: runner and host failures must never look like data failures (resiliency). Lead: #3291 into 0.10.79 as R1 (nemar-cli: attribution picks the stamp word; runner_interrupted and platform_failure are non-dataset words, retried by the feed) and R1p (nemar-process: runner_stopping detail; release unstarted claims) | owner |  |
+| 2026-12-17T22:42-08:00 | Owner 2026-12-17: tag hotfix/3290-scanner at 5db55015 (pushed); #3292 can be squash-merged to dev without breaking the pinned identifier-screen workflow | owner |  |
+| 2026-12-17T22:44-08:00 | Owner 2026-12-17: the manager merges #3292 (H1) into dev when its CI is green (one-time authority for this PR) | owner |  |
+| 2026-12-17T22:54-08:00 | R1: narrow to the card (runner_interrupted for runner_stopping; platform_failure only for a declared platform detail under a launcher code; charged rule unchanged); bound interruptions per dataset (1 h backoff; hold after 5 per version until an admin re-dispatch or a new version) | lead |  |
+| 2026-12-17T22:55-08:00 | R1p: no runner release until 0.10.79 (with R1) is deployed; a stop after a reported success keeps the success | lead |  |
+| 2026-12-17T23:22-08:00 | R1: consumed-failure codes keep their own word even with a platform detail (2026-11-06 rule in full) | lead |  |
+| 2026-12-17T23:26-08:00 | Owner 2026-12-17 23:35: no Codex models until the limit resets (about 2026-12-21). Implementers go to Claude by tier: simple -> Haiku max; implement -> Opus medium; hard -> Opus high. Running Codex workers may finish; any that stop at the limit are redispatched on Claude | owner |  |
+| 2026-12-17T23:39-08:00 | T5: the settle guard keeps > (a read may start at the deadline, none after); the early return becomes leftMs < 0 (revises the earlier >= ruling, which broke an existing test). Card T5's 'no src change' acceptance is superseded by the #3286 fold-in | lead |  |
+| 2026-12-17T23:42-08:00 | D1: a failed merge-tag sweep search fails its heartbeat (rethrow after logging); the switch gets an ADR 0189 amendment and an AGENTS.md owner-switch line. Process: parallel reviewers that mutate use private copies, never the shared worktree | lead |  |
 
 ## Log
 
@@ -91,3 +104,11 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-17T20:46-08:00 | F2 fixes verified (467 pass, 2 visible skips without a checkout; strict pin and HEAD check present). T1 fix dispatched |
 | 2026-12-17T20:53-08:00 | T6 PR 3285: acceptance verified; r1 review. A6 last pass dispatched |
 | 2026-12-17T21:09-08:00 | A6 last pass verified. b7: retried 6 of 15 refused (nm000130-135); stopped at cap; 9 left (nm000136-143, 149). nm000111 b7 import failed 124/124 (first run, runtime_error): POST triage |
+| 2026-12-17T21:21-08:00 | D7 done (#1515 closed: verified, no findings). E2a PR 3287 r1 panel. A4 dispatched |
+| 2026-12-17T21:31-08:00 | T6 merged (10fd5996d). Epic merged into A6 T1 T2 D2 D3 F2 F1b via update-branch; CI watching. D4 PR 3288 and A4 PR 3289 to review. Live bucket policy checked: in current compact format, 20,379/20,480 B (owner told; #3209 recommended for 0.10.80) |
+| 2026-12-17T21:40-08:00 | E2a r2 delta clean; last pass queued. 7 PRs updated with T6, CI pending |
+| 2026-12-17T21:58-08:00 | Merged T1 0e51054ee, D2 6ff27271f, D3 5b9258bf5, F2 311b3eb9e; closed #3245 #3236 #3195 #3260. T2 rerun (flake). F1b and A6 CI fixes queued |
+| 2026-12-17T22:17-08:00 | b7: all 24 owner-approved dispatched. Jamming rebooted 22:13 (owner's driver fix): GPU healthy (580.196.07); 6 live jobs failed as runtime_error on runner_stopping (filed #3291, 0.10.80); prod_b_gpu unit was disabled, enabled and started, live 06:14 UTC. Re-dispatched nm000112, 132, 133; nm000145, 110, 103 wait for the cap |
+| 2026-12-17T22:49-08:00 | b7: all 6 reboot-interrupted jobs re-dispatched; 34 finished, 3 running, 2 waiting, 2 failed |
+| 2026-12-17T23:27-08:00 | Codex at its limit (owner: none for about 4 days). R1 r3, D1, T3 stopped at 23:26 with uncommitted work; redispatched on Claude (Opus medium/high) |
+| 2026-12-17T23:29-08:00 | Correction: R1/D1/T3 Codex workers were alive (bad pgrep check); stopped them at 23:29 per owner (no Codex). R1's Codex pass had already pushed e48b7f1d; stopped the duplicate Claude R1 (no changes). D1 continues on Claude (told of the stop); T3 redispatched on Claude; T3's mutated file restored |
