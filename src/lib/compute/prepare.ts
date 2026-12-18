@@ -139,8 +139,8 @@ function issueLines(spec: unknown): string[] | null {
     const message =
       issue.code === "custom" && issue.message
         ? issue.message
-        : issue.code === "invalid_enum_value"
-          ? `must be one of ${issue.options.join(", ")}`
+        : issue.code === "invalid_value"
+          ? `must be one of ${issue.values.join(", ")}`
           : issue.code === "too_small" || issue.code === "too_big"
             ? "is out of range"
             : "is not valid";

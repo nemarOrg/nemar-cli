@@ -68,7 +68,7 @@
     "inquirer": "^9.2.15",
     "ora": "^8.0.1",
     "semver": "^7.8.5",
-    "zod": "^3.23.8"
+    "zod": "^4.6.7"
   },
   "lint-staged": {
     "src/**/*.{ts,tsx}": [
@@ -83,7 +83,7 @@
   ],
   "devDependencies": {
     "@anthropic-ai/sdk": "^0.132.1",
-    "@asteasolutions/zod-to-openapi": "^7.3.4",
+    "@asteasolutions/zod-to-openapi": "^8.5.0",
     "@biomejs/biome": "1.9.4",
     "@types/bun": "latest",
     "@types/inquirer": "^9.0.7",

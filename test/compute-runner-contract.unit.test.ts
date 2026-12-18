@@ -426,7 +426,7 @@ describe("requests are closed and responses are open", () => {
   test("a response is never built from a request schema: the registration secret is a response only", () => {
     // A request that carried a credential would be a place to leak one: none of the five does.
     for (const s of REQUESTS) {
-      const keys = Object.keys((s.schema as z.AnyZodObject).shape);
+      const keys = Object.keys((s.schema as z.ZodObject).shape);
       for (const k of ["secret", "access_token", "token"]) expect(keys, s.name).not.toContain(k);
     }
   });
@@ -614,7 +614,7 @@ describe("the JSON Schema is the contract the runner copies", () => {
   test("the keys and the required keys of each shape are zod's", () => {
     for (const s of SHAPES) {
       const def = DEFS[s.name] as Json;
-      const shape = (s.schema as z.AnyZodObject).shape as Record<string, z.ZodTypeAny>;
+      const shape = (s.schema as z.ZodObject).shape as Record<string, z.ZodTypeAny>;
       const required = Object.keys(shape).filter((k) => !shape[k].isOptional());
       expect(Object.keys(def.properties).sort(), s.name).toEqual(Object.keys(shape).sort());
       expect([...def.required].sort(), s.name).toEqual(required.sort());

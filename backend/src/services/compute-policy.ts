@@ -177,9 +177,13 @@ export interface PolicyIssue {
 }
 
 /** A zod path as field names; anything that is not a plain identifier is `?`. */
-export function fieldPath(path: ReadonlyArray<string | number>): string {
+export function fieldPath(path: ReadonlyArray<PropertyKey>): string {
   return path
-    .map((s) => (typeof s === "number" || /^[A-Za-z0-9_]{1,40}$/.test(s) ? String(s) : "?"))
+    .map((s) =>
+      typeof s === "number" || (typeof s === "string" && /^[A-Za-z0-9_]{1,40}$/.test(s))
+        ? String(s)
+        : "?",
+    )
     .join(".");
 }
 

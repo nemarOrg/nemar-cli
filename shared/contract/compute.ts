@@ -560,7 +560,10 @@ const ENV_VALUE_RE = /^[ -~]*$/;
 export const computeEnvValueSchema = z.string().max(256).regex(ENV_VALUE_RE);
 
 /** The environment a job asks for: names from the allowlist only, each a short printable value. */
-export const computeJobEnvSchema = z.record(z.enum(JOB_ENV_ALLOWLIST), computeEnvValueSchema);
+export const computeJobEnvSchema = z.partialRecord(
+  z.enum(JOB_ENV_ALLOWLIST),
+  computeEnvValueSchema,
+);
 
 // --- The job specification ---------------------------------------------------------------------
 
@@ -663,7 +666,7 @@ export function computeIsWellFormed(text: string): boolean {
  * exists on text the node cannot pass on. An environment value needs no such check: it is printable
  * ASCII, which holds no surrogate.
  */
-const processText = <T extends z.ZodTypeAny>(schema: T) =>
+const processText = <T extends z.ZodType<string>>(schema: T) =>
   schema.refine(computeIsWellFormed, {
     message: "a lone surrogate is not text a process argument can carry",
   });

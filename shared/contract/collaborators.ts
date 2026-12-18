@@ -335,7 +335,7 @@ export const collaboratorReconcileResponseSchema = z.object({
   /** One entry per matching grant of every dataset the call read. */
   grants: z.array(collaboratorReconcileGrantSchema),
   /** Grants by the state GitHub showed. */
-  states: z.record(collaboratorGithubStateSchema, z.number().int()),
+  states: z.partialRecord(collaboratorGithubStateSchema, z.number().int()),
   /** Invitations sent by this call. Zero without `apply` and `reinvite`. */
   renewed: z.number().int(),
   /**

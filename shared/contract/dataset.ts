@@ -292,10 +292,10 @@ export const ZARR_LAST_ERROR_UNCLASSIFIED = "unclassified";
  * Passthrough covers the many other raw `d.*` columns.
  *
  * Extends `catalogItemObjectSchema` -- the PRE-refine object -- rather than
- * `catalogItemSchema` (the exported, refined one): `.extend()` is a
- * `ZodObject` method that `.superRefine()`'s `ZodEffects` wrapper does not
- * have, so the base object is what every consumer of the shared shape
- * extends from; the zarr_index_url/zarr_status invariant is re-applied at
+ * `catalogItemSchema` (the exported, refined one): under zod 3 `.extend()`
+ * was a `ZodObject` method that `.superRefine()`'s wrapper did not have, and
+ * the base object stays what every consumer of the shared shape extends
+ * from, so no refinement is carried over unseen; the zarr_index_url/zarr_status invariant is re-applied at
  * the end of this chain instead of inherited.
  */
 export const datasetDetailSchema = catalogItemObjectSchema
@@ -586,7 +586,7 @@ export const NO_SESSION_KEY = "no-session";
 /** `modalities.<datatype>` of one subject in `bids_index`. */
 const bidsIndexModalitySchema = z
   .object({
-    tasks: z.record(z.object({ runs: z.array(z.string()) }).passthrough()),
+    tasks: z.record(z.string(), z.object({ runs: z.array(z.string()) }).passthrough()),
   })
   .passthrough();
 
@@ -630,8 +630,8 @@ const bidsIndexModalitySchema = z
 export const bidsIndexSubjectSchema = z
   .object({
     sessions: z.array(z.string()),
-    modalities: z.record(bidsIndexModalitySchema),
-    session_modalities: z.record(z.array(z.string())).optional(),
+    modalities: z.record(z.string(), bidsIndexModalitySchema),
+    session_modalities: z.record(z.string(), z.array(z.string())).optional(),
   })
   .passthrough();
 // Kept for the Neurobagel transform (epic #1586 Phase 1) to import rather than redeclare
@@ -653,7 +653,7 @@ export type BidsIndexSubjectWire = z.infer<typeof bidsIndexSubjectSchema>;
 export const bidsIndexSchema = z
   .object({
     version: z.string(),
-    subjects: z.record(bidsIndexSubjectSchema),
+    subjects: z.record(z.string(), bidsIndexSubjectSchema),
   })
   .passthrough();
 // No consumer yet; kept for the Neurobagel transform (epic #1586 Phase 1) to import
