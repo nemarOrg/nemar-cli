@@ -60,6 +60,8 @@ import {
   DERIVATIVE_TICK_ROWS,
   DERIVATIVE_TICK_STAMPS,
   DERIVATIVE_TICK_SUBREQUEST_CEILING,
+  type DerivativeRow,
+  type DerivativeSyncResult,
   INSERT_DERIVATIVE_SQL,
   PROMOTE_CATALOG_SQL,
   PROMOTE_PUBLISHED_SQL,
@@ -658,7 +660,9 @@ async function rewriteSpec(
 
 // --- Reads -----------------------------------------------------------------------------------------------------
 
-interface Der {
+interface Der
+  extends Pick<DerivativeRow, "engine" | "profile" | "quality_plugins" | "serving_index"> {
+  checkpoint_map: string | null;
   key: string;
   dataset_id: string;
   version: string;
@@ -868,6 +872,16 @@ async function bindFixtureRelease(env: Bindings, object: PipelineReleaseObject) 
   expect(result.ok).toBe(true);
 }
 
+type DerivativeProvenance = {
+  GeneratedBy: {
+    image_digest: string;
+    release?: Pick<PipelineReleaseObject, "provider" | "release" | "manifest_sha256">;
+  };
+};
+
+// The tick returns null when unavailable and only returns counts for an available store.
+type DerivativeTickCounts = Extract<DerivativeSyncResult, { available: true }>;
+
 describe("a finished Zarr job becomes a stored derivative", () => {
   test("a release bucket get fault leaves the row copying without a description until retry", async () => {
     const { env, row, object, key } = await keyedReleaseDerivative();
@@ -903,8 +917,9 @@ describe("a finished Zarr job becomes a stored derivative", () => {
     expect(await one(env)).toMatchObject({ state: "copying", stored_at: null });
     expect(await derivatives.get(description)).toBeNull();
     expect(await syncAll(env)).toMatchObject({ stored: 1, errored: 0 });
-    const doc = await (await derivatives.get(description))?.json();
-    expect(doc.GeneratedBy.release).toEqual({
+    const doc = await (await derivatives.get(description))?.json<DerivativeProvenance>();
+    expect(doc).toBeDefined();
+    expect(doc?.GeneratedBy.release).toEqual({
       provider: object.provider,
       release: object.release,
       manifest_sha256: object.manifest_sha256,
@@ -946,7 +961,9 @@ describe("a finished Zarr job becomes a stored derivative", () => {
         `[pipeline-release] release_unreadable digest=${row.image_digest} class=InvalidReleaseObject`,
       );
     }
-    const full = await (await derivatives.get(`d/${row.key}/derivative.json`))?.json();
+    const full = await (
+      await derivatives.get(`d/${row.key}/derivative.json`)
+    )?.json<DerivativeProvenance>();
     if (case_ === "unbound then bound") await bindFixtureRelease(env, object);
     if (case_ === "bound then tampered") await records.put(key, tampered);
     const expected =
@@ -962,14 +979,15 @@ describe("a finished Zarr job becomes a stored derivative", () => {
     };
     const publicDoc = await (
       await publicBucket.get(`${derivativePublicPrefix(fields)}derivative.json`)
-    )?.json();
+    )?.json<DerivativeProvenance>();
     const relocatedFull = await (
       await fx.harness.records.get(`${derivativeRecordsPrefix(fields)}derivative.json`)
-    )?.json();
+    )?.json<DerivativeProvenance>();
     for (const doc of [full, publicDoc, relocatedFull]) {
-      expect(doc.GeneratedBy.image_digest).toBe(row.image_digest);
-      if (expected === undefined) expect(doc.GeneratedBy).not.toHaveProperty("release");
-      else expect(doc.GeneratedBy.release).toEqual(expected);
+      expect(doc).toBeDefined();
+      expect(doc?.GeneratedBy.image_digest).toBe(row.image_digest);
+      if (expected === undefined) expect(doc?.GeneratedBy).not.toHaveProperty("release");
+      else expect(doc?.GeneratedBy.release).toEqual(expected);
     }
   });
 
@@ -3434,7 +3452,7 @@ describe("a dataset that is no longer eligible after its job finished", () => {
     const made = await zarrJob();
     // The scan has read the stamp as eligible; keying it reads the job's records next, and the dataset goes
     // private during that read, so the insert that follows adds nothing.
-    const records = env.COMPUTE_RECORDS;
+    const records = env.COMPUTE_RECORDS as R2Bucket;
     let fired = false;
     const during = envOf({
       COMPUTE_RECORDS: new Proxy(records, {
@@ -4153,7 +4171,7 @@ describe("the storing tick (card C2, ADR 0148 decision 9)", () => {
       const counted = countedEnv();
       const r = await runComputeDerivativesTickCron(counted.env);
       expect(r).not.toBeNull();
-      if (((r as NonNullable<typeof r>).failed ?? 0) > 0) failedOnAMeasuredTick = true;
+      if (((r as DerivativeTickCounts).failed ?? 0) > 0) failedOnAMeasuredTick = true;
       most = Math.max(most, counted.count());
       mostD1 = Math.max(mostD1, counted.d1());
       const rows = await all(envOf());
@@ -4229,7 +4247,7 @@ describe("the storing tick (card C2, ADR 0148 decision 9)", () => {
       const before = (await all(env))[0]?.copied ?? 0;
       const r = await runComputeDerivativesTickCron(prod());
       expect(r).not.toBeNull();
-      const pass = r as NonNullable<typeof r>;
+      const pass = r as DerivativeTickCounts;
       expect(pass.errored).toBe(0);
       expect(pass.copied).toBeLessThanOrEqual(DERIVATIVE_TICK_MAX_OBJECTS);
       // A pass that lost no turn did all a pass may: a full pass, or the rest of the product.

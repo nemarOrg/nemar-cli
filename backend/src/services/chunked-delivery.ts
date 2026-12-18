@@ -497,6 +497,12 @@ export function s3ErrorFields(text: string): { code: string; requestId: string }
   };
 }
 
+// The Worker declaration adds `readMany`, which Node's reader lacks, and their `read()` results differ.
+// This type keeps only the operations both declare.
+type ByteStreamReader = Pick<ReadableStreamDefaultReader<Uint8Array>, "cancel" | "releaseLock"> & {
+  read(): Promise<{ done: boolean; value?: Uint8Array }>;
+};
+
 /**
  * The first `max` bytes of `body` as text, then the body cancelled. `end` says how reading stopped:
  * the body ended (`done`), the bound was reached (`bound`), `expired` came first (`timeout`), or the
@@ -513,7 +519,7 @@ async function readTextPrefix(
   const bytes = new Uint8Array(max);
   let length = 0;
   let end: "done" | "bound" | "timeout" | "error" = "bound";
-  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let reader: ByteStreamReader | undefined;
   try {
     reader = body.getReader();
     while (length < max) {
@@ -609,7 +615,7 @@ function sequentialChunkBody(args: {
   const { options, spans, first, datasetId, fileKey } = args;
   let index = 0;
   let response: Response | null = first;
-  let reader: ReadableStreamDefaultReader<Uint8Array> | null = first.body?.getReader() ?? null;
+  let reader: ByteStreamReader | null = first.body?.getReader() ?? null;
   let seen = 0;
   const describe = () => `dataset=${datasetId} key=${fileKey} chunk=${index + 1}/${spans.length}`;
 
