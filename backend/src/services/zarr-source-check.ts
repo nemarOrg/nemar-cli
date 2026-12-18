@@ -567,6 +567,8 @@ async function metadataOnlyDelta(
   if (paths.length === 0) return mismatch("no_delta_path");
   if (attributesProblem !== null) return mismatch(attributesProblem);
   if (attributesAtSource !== null) {
+    // A complete listing or compare beyond our attribute-file limit is a mismatch.
+    // A truncated or oversized listing is unverifiable with the same reason, `index_delta_unlisted`.
     const problem = await gitattributesFilesProblem(repo, source, access, attributesAtSource);
     if (problem !== null) {
       if (problem.unchecked || problem.reason === "github_unreadable")
@@ -735,10 +737,9 @@ async function gitattributesFileProblem(
 
 /**
  * Every `.gitattributes` file in the tree at `refCommit`, from one recursive listing bounded by
- * {@link ZARR_SOURCE_TREE_MAX_BYTES}. A truncated or oversized listing is unverifiable
- * (`index_delta_unlisted`), per “A repository tree read is complete or unchecked, never a partial list.”
- * A complete listing or compare naming more attribute files than NEMAR reads is a mismatch with
- * the same reason. An unavailable or malformed listing is `github_unreadable`. Only blobs count.
+ * {@link ZARR_SOURCE_TREE_MAX_BYTES}. A truncated or oversized listing returns `index_delta_unlisted`
+ * with `unchecked: true`, per “A repository tree read is complete or unchecked, never a partial list.”
+ * An unavailable or malformed listing returns `github_unreadable`. Only blobs count.
  */
 async function gitattributesPathsAt(
   repo: string,

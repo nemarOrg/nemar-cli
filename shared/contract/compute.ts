@@ -699,7 +699,8 @@ export const COMPUTE_SERVING_INDEX_MAX_BYTES = 64 * 1024 * 1024;
  * is unverifiable with this word. A complete listing or compare naming more attribute files than NEMAR reads
  * is a mismatch with the same word.
  * `source_commit_differs` is the word ADR 0141 recorded before the comparison existed. The others say the index or
- * GitHub could not be read, or the copy could not be kept.
+ * GitHub could not be read, or the copy could not be kept. For serving-index staging, each reason records an
+ * absent index, so the job can proceed without a staging fault.
  */
 export const SERVING_INDEX_ABSENT_REASONS = [
   "no_index",
