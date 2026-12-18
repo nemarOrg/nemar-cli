@@ -14,9 +14,10 @@
  * call finished, and `next_after` is that last one's id, the `after` of the next call. So a pass
  * advances by its cursor, never by what it wrote: a dry run, which writes nothing, moves on as an
  * apply does. A call that stops early reports the last dataset it finished, and the next call
- * resumes after it. An unreadable repository leaves the dataset unfinished. The scheduled sweep
- * (services/collaborator-reconcile.ts) keeps its own order: it
- * shares the reading and stamping of a dataset with this route, not the choice of datasets.
+ * resumes after it. A retryable repository read failure leaves the dataset unfinished. A
+ * repository that needs repair is reported as unavailable and the cursor moves past it.
+ * The scheduled sweep (services/collaborator-reconcile.ts) keeps its own order and shares the
+ * reading and stamping of a dataset with this route.
  *
  * WHAT IT WRITES, by what it is told:
  *  - nothing without `apply`: it reports grant states and planned role changes;
@@ -40,8 +41,8 @@
  * BOUNDS. One deadline of {@link RECONCILE_CALL_DEADLINE_MS} over the call and at most
  * COLLABORATOR_RECONCILE_MAX_RENEWALS renewal ATTEMPTS: every call of `ensureCollaboratorGrant`
  * counts, whatever it came to, because an attempt can send the PUT and still end as a refusal.
- * At most 50 role PUTs are attempted per call. A cap, deadline or GitHub failure leaves the
- * unfinished dataset on the next page.
+ * At most 50 role PUTs are attempted per call. A cap, deadline, retryable read failure or
+ * failed role write leaves the unfinished dataset on the next page.
  *
  * With one page per list: 2 reads per dataset (the role check reuses the direct list), 1 read
  * for org owners, 6 requests per renewal, and 1 PUT per role change. For 100 datasets, 50 renewals
@@ -54,7 +55,8 @@
  *
  * ANONYMOUS DEPOSITS. Nothing here reads a dataset's owner: the queries select collaborator rows
  * and the accounts of those collaborators, and the answer, the log lines and the audit row name
- * dataset ids, collaborators' NEMAR usernames (to an administrator) and counts.
+ * dataset ids, collaborators' NEMAR usernames (to an administrator), counts and the GitHub
+ * logins of collaborators whose role was changed or would change on apply.
  */
 
 import { zValidator } from "@hono/zod-validator";
@@ -100,7 +102,7 @@ type ReconcileReport = CollaboratorReconcileResponse &
   Required<
     Pick<
       CollaboratorReconcileResponse,
-      "demoted" | "promoted" | "untouched" | "role_errors" | "role_changes"
+      "demoted" | "promoted" | "untouched" | "role_errors" | "role_changes" | "unavailable_reasons"
     >
   >;
 
@@ -292,6 +294,7 @@ export function registerCollaboratorAdminRoutes(
       next_after: null,
       stopped: null,
       unavailable: [],
+      unavailable_reasons: {},
       accepted_below_tier: belowTier,
       accepted_without_push: belowTier,
       role_changes: [],
@@ -354,8 +357,7 @@ export function registerCollaboratorAdminRoutes(
           !apply || isExactProduction(c.env) || isDevOwnedDatasetId(dataset.datasetId);
         const result = await reconcileGrantRows(db, session, dataset, rows, { apply });
         if (!result.available) {
-          const readTimedOut = session.deadline.aborted && !apply;
-          response.stopped = readTimedOut ? "deadline" : "github_unavailable";
+          const readTimedOut = session.deadline.aborted;
           if (!readTimedOut) {
             console.error(`${TAG} admin: ${dataset.datasetId} unavailable (${result.detail})`);
             response.unavailable.push(dataset.datasetId);
@@ -366,7 +368,15 @@ export function registerCollaboratorAdminRoutes(
               entry(row, null, readTimedOut ? "not_reached" : "github_unavailable"),
             );
           }
-          break;
+          if (readTimedOut || result.retryable) {
+            response.stopped = readTimedOut ? "deadline" : "github_unavailable";
+            break;
+          }
+          response.unavailable_reasons[dataset.datasetId] = result.reason
+            ? `${result.reason} (${result.detail})`
+            : result.detail;
+          finished.add(dataset.datasetId);
+          continue;
         }
         if (apply) stamped.push(dataset.datasetId);
         response.stray_invitations += result.strayInvitations;
@@ -388,7 +398,7 @@ export function registerCollaboratorAdminRoutes(
             );
           }
           response.stopped = "github_unavailable";
-          response.role_errors++;
+          if (reconcileRoles) response.role_errors++;
           break;
         }
 
@@ -510,6 +520,7 @@ export function registerCollaboratorAdminRoutes(
                 reinvite,
                 dataset_ids: stamped,
                 unavailable: response.unavailable,
+                unavailable_reasons: response.unavailable_reasons,
                 states: response.states,
                 renewed: response.renewed,
                 renewals_attempted: response.renewals_attempted,

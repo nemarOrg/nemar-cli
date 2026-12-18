@@ -11220,8 +11220,8 @@ owed direct role changes in the selected scope.
 
 The exit code speaks for this batch only: 0 when nothing remains after it,
 every repository it read could be read, and every grant is settled (nothing
-left to send). When GitHub is unavailable, the next batch retries the
-unfinished dataset.
+left to send). The next batch retries transient GitHub failures. For a
+repository whose read failed permanently, repair it and rerun with --dataset.
 
 Examples:
   $ nemar admin users collaborations lovelace
@@ -11295,8 +11295,12 @@ function printCollaborations(res: CollaboratorReconcileResponse, next: string | 
     : `would_renew=${res.would_renew}`;
   console.log(chalk.cyan(`${renewal} remaining=${res.remaining} stopped=${res.stopped ?? "none"}`));
   if (res.unavailable.length > 0) {
+    const unavailable = res.unavailable.map((id) => {
+      const reason = res.unavailable_reasons?.[id];
+      return reason ? `${id} (${reason})` : id;
+    });
     console.log(
-      chalk.red(`GitHub could not be read for: ${res.unavailable.join(", ")} (nothing recorded)`),
+      chalk.red(`GitHub could not be read for: ${unavailable.join(", ")} (nothing recorded)`),
     );
   }
   const demoteLabel = res.apply ? "demoted" : "would_demote";

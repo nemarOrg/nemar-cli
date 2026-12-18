@@ -168,11 +168,15 @@ A collaborator's repository role follows the tier on grant, tier change, and rec
 This closes the gap where a read collaborator held repository push.
 For direct collaborators, only `push` or `write` is lowered to `pull`.
 `triage` is kept at the read tier and raised at the write tier; `maintain` and `admin` are preserved.
-The repository reconcile preserves access and reports a collaborator as untouched when the tier row is missing.
+The repository reconcile reports a collaborator with no tier row as untouched.
+That collaborator is neither invited, promoted nor demoted by the repository reconcile.
 Existing `read_write` rows keep `push` until the owner changes their tier.
 
 A GitHub failure during a tier change leaves the NEMAR tier in place, with an audit action of `collaborator_github_role_owed`.
 An administrator settles owed direct roles by running `nemar admin users collaborations <username> --apply` through all pages for that account, optionally scoped with `--dataset`.
+A transient repository read failure stops the page at that dataset.
+A repository that needs repair is reported with its reason and the cursor advances.
+After repairing it, retry with `--dataset`.
 For an open invitation, retry the tier change before acceptance.
 No scheduled job retries role changes.
 The daily job for `github_removals_owed` handles removals only.

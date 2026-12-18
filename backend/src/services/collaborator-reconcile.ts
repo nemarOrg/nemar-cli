@@ -40,6 +40,7 @@ import type { CollaboratorGithubState } from "../../../shared/contract/collabora
 import type { Bindings } from "../types/bindings";
 import {
   type GrantGithubSeen,
+  type RepoGrantLists,
   isGrantAccount,
   matchGrant,
   readRepoGrantLists,
@@ -152,7 +153,7 @@ export type DatasetReconcile =
       /** Rows whose columns were written. Zero on a dry run. */
       stamped: number;
     }
-  | { available: false; detail: string };
+  | Extract<RepoGrantLists, { available: false }>;
 
 /**
  * One conversation with GitHub: a token, one deadline, the pages spent, and the organization's
@@ -224,7 +225,7 @@ export async function reconcileGrantRows(
 ): Promise<DatasetReconcile> {
   const lists = await readRepoGrantLists(target.repo, session.auth, session.deadline);
   session.pages += lists.pages;
-  if (!lists.available) return { available: false, detail: lists.detail };
+  if (!lists.available) return lists;
 
   const findings: GrantFinding[] = [];
   const stamps: D1PreparedStatement[] = [];

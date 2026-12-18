@@ -157,6 +157,7 @@ interface Answer {
   grants?: Outcome[];
   stopped?: string | null;
   unavailable?: string[];
+  unavailable_reasons?: Record<string, string>;
   accepted_below_tier?: { count: number; dataset_ids: string[] };
   renewed?: number;
   renewals_attempted?: number;
@@ -658,6 +659,26 @@ describe("with apply and reinvite", () => {
     ).toBeNull();
   });
 
+  test("a grant removed during the renewal's first GitHub read sends no invitation", async () => {
+    const dataset = addDataset();
+    grant(dataset, personId, { state: "absent" });
+    let invitationReads = 0;
+    github.onRequest = (request) => {
+      if (request.method !== "GET" || !request.path.includes("/invitations?")) return;
+      // The route's scan reads first. The next read is the renewal's own grant check.
+      if (++invitationReads === 2) {
+        db.query("DELETE FROM dataset_collaborators WHERE user_id = ?").run(personId);
+      }
+    };
+
+    const { status, body } = await reconcile({ dataset_id: dataset, apply: true, reinvite: true });
+
+    expect(status).toBe(200);
+    expect(invitationReads).toBe(2);
+    expect(body.grants).toMatchObject([{ outcome: "grant_removed" }]);
+    expect(github.writes()).toEqual([]);
+  });
+
   test("a renewal withdraws the new invitation if the grant is removed while GitHub is being asked", async () => {
     const dataset = addDataset();
     grant(dataset, personId, { state: "absent" });
@@ -1064,40 +1085,49 @@ describe("the cursor: a pass over more datasets than the limit", () => {
 });
 
 describe("where a call stops, the cursor stops", () => {
-  test("a read cut short by the call's own deadline is not unavailable, and the next call reads it", async () => {
-    const sets: string[] = [];
-    for (let n = 0; n < 3; n++) {
-      const dataset = addDataset();
-      sets.push(dataset);
-      grant(dataset, personId, { state: "pending", checkedAt: OLD });
-      github.addInvitation(dataset, PERSON_LOGIN);
-    }
-    // Each request takes 150 ms; one dataset's read is two of them. The deadline falls inside a
-    // later dataset's read.
-    github.delayMs = 150;
+  test.each([false, true])(
+    "a read cut short by the call's own deadline (apply=%s)",
+    async (apply) => {
+      const sets: string[] = [];
+      for (let n = 0; n < 3; n++) {
+        const dataset = addDataset();
+        sets.push(dataset);
+        grant(dataset, personId, { state: "pending", checkedAt: OLD });
+        github.addInvitation(dataset, PERSON_LOGIN);
+      }
+      const [first, cut] = sets;
+      github.onRequest = (request) => {
+        github.delayMs = request.path.includes(`/${cut}/`) ? 1_000 : 0;
+      };
 
-    const { status, body } = await reconcile(
-      { username: "c2r-person" },
-      { on: boundedApp({ maxRenewals: 50, deadlineMs: 400 }) },
-    );
+      const { status, body } = await reconcile(
+        { username: "c2r-person", apply },
+        { on: boundedApp({ maxRenewals: 50, deadlineMs: 400 }) },
+      );
 
-    expect(status).toBe(200);
-    expect(body.stopped).toBe("deadline");
-    expect(body.unavailable).toEqual([]);
-    const read = (body.grants ?? []).filter((g) => g.outcome === "read").map((g) => g.dataset_id);
-    expect(read.length).toBeGreaterThan(0);
-    expect(read.length).toBeLessThan(3);
-    const cut = sets[read.length] as string;
-    // The cut dataset was started (its read was under way), and is reported as not reached.
-    expect((body.grants ?? []).find((g) => g.dataset_id === cut)?.outcome).toBe("not_reached");
-    expect(body.next_after).toBe(sets[read.length - 1]);
-    expect(body.remaining).toBe(3 - read.length);
+      expect(status).toBe(200);
+      expect(body).toMatchObject({
+        stopped: "deadline",
+        unavailable: [],
+        unavailable_reasons: {},
+        role_errors: 0,
+        next_after: first,
+        remaining: 2,
+        grants: [
+          { dataset_id: first, outcome: apply ? "stamped" : "read" },
+          { dataset_id: cut, outcome: "not_reached" },
+        ],
+      });
+      expect(github.writes()).toEqual([]);
 
-    github.delayMs = 0;
-    const next = await reconcile({ username: "c2r-person", after: body.next_after });
-    expect(next.body.grants?.[0]).toMatchObject({ dataset_id: cut, outcome: "read" });
-    expect(next.body.remaining).toBe(0);
-  }, 20_000);
+      github.onRequest = undefined;
+      github.delayMs = 0;
+      const next = await reconcile({ username: "c2r-person", after: body.next_after });
+      expect(next.body.grants?.[0]).toMatchObject({ dataset_id: cut, outcome: "read" });
+      expect(next.body.remaining).toBe(0);
+    },
+    20_000,
+  );
 
   test("owners that cannot be read stop the call before the first dead grant, and nothing is sent", async () => {
     const sets = deadGrants(3);
@@ -1125,6 +1155,83 @@ describe("where a call stops, the cursor stops", () => {
     expect(again.body).toMatchObject({ renewed: 3, remaining: 0, stopped: null });
     expect(puts().map((r) => r.path.split("/")[3])).toEqual(sets);
   });
+
+  test.each([
+    { status: 403, reason: "invitations_list_forbidden" },
+    { status: 404, reason: "HTTP 404" },
+    { status: null, reason: "collaborator_list_too_long" },
+  ])(
+    "a repeating list failure ($reason) advances the cursor and reports why",
+    async ({ status, reason }) => {
+      const sets = [addDataset(), addDataset(), addDataset()];
+      const blocked = sets[1] as string;
+      for (const dataset of sets) {
+        grant(dataset, personId, { state: "pending", checkedAt: OLD });
+        github.addInvitation(dataset, PERSON_LOGIN);
+      }
+      if (status === null) {
+        github.fillInvitations(blocked, 500);
+      } else {
+        github.onRequest = (request) => {
+          github.listStatus.invitations = request.path.includes(`/${blocked}/`)
+            ? status
+            : undefined;
+        };
+      }
+      const before = columns();
+
+      const { body } = await reconcile({ username: "c2r-person", limit: 2, apply: true });
+
+      expect(body).toMatchObject({
+        stopped: null,
+        unavailable: [blocked],
+        unavailable_reasons: { [blocked]: expect.stringContaining(reason) },
+        next_after: blocked,
+        remaining: 1,
+        grants: [
+          { dataset_id: sets[0], outcome: "stamped" },
+          { dataset_id: blocked, outcome: "github_unavailable" },
+        ],
+      });
+      expect(columns()[1]).toEqual(before[1]);
+      expect(github.writes()).toEqual([]);
+      const next = await reconcile({ username: "c2r-person", after: body.next_after, apply: true });
+      expect(next.body.grants).toMatchObject([{ dataset_id: sets[2], outcome: "stamped" }]);
+    },
+  );
+
+  test.each([429, 403, 503])(
+    "a transient HTTP %s list failure stops before advancing the cursor",
+    async (status) => {
+      const first = addDataset();
+      const blocked = addDataset();
+      for (const dataset of [first, blocked]) {
+        grant(dataset, personId, { state: "pending", checkedAt: OLD });
+        github.addInvitation(dataset, PERSON_LOGIN);
+      }
+      if (status === 403) github.failHeaders = { "retry-after": "60" };
+      github.onRequest = (request) => {
+        github.failEverything = request.path.includes(`/${blocked}/invitations?`)
+          ? status
+          : undefined;
+      };
+
+      const { body } = await reconcile({ username: "c2r-person", apply: true });
+
+      expect(body).toMatchObject({
+        stopped: "github_unavailable",
+        unavailable: [blocked],
+        unavailable_reasons: {},
+        next_after: first,
+        remaining: 1,
+      });
+      expect(github.writes()).toEqual([]);
+      github.onRequest = undefined;
+      github.failEverything = undefined;
+      const next = await reconcile({ username: "c2r-person", after: body.next_after, apply: true });
+      expect(next.body.grants).toMatchObject([{ dataset_id: blocked, outcome: "stamped" }]);
+    },
+  );
 
   test("an incomplete listing keeps the cursor before that dataset", async () => {
     const sets: string[] = [];
@@ -1206,6 +1313,26 @@ describe("where a call stops, the cursor stops", () => {
       remaining: 1,
       promoted: 0,
     });
+  });
+
+  test("an unreadable owners list records no role error when dev apply cannot reconcile roles", async () => {
+    const dataset = addDataset("nm000200");
+    grant(dataset, personId, { state: "absent", checkedAt: OLD });
+    github.listStatus.owners = 500;
+
+    const { status, body } = await reconcile(
+      { dataset_id: dataset, apply: true },
+      { environment: "development" },
+    );
+
+    expect(status).toBe(200);
+    expect(body).toMatchObject({
+      stopped: "github_unavailable",
+      role_errors: 0,
+      remaining: 1,
+      grants: [{ dataset_id: dataset, outcome: "undetermined" }],
+    });
+    expect(github.writes()).toEqual([]);
   });
 
   test("owners unreadable during role planning leaves the dataset unfinished", async () => {

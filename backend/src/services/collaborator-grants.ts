@@ -120,7 +120,7 @@ export type RepoGrantLists = (
       collaborators: Array<DirectCollaborator & { id: number }>;
       invitations: RepoInvitation[];
     }
-  | { available: false; detail: string; reason: UnavailableReason | null }
+  | { available: false; detail: string; reason: UnavailableReason | null; retryable: boolean }
 ) & { pages: number };
 
 /**
@@ -141,16 +141,21 @@ export async function readRepoGrantLists(
   if (!collaborators.complete || !invitations.complete) {
     const details: string[] = [];
     let tooLong = false;
+    let retryable = false;
     for (const list of [collaborators, invitations]) {
       if (list.complete) continue;
       details.push(list.detail);
       tooLong ||= list.tooLong === true;
+      retryable ||=
+        !list.tooLong && (list.rateLimited || (list.status !== 403 && list.status !== 404));
     }
-    const forbidden = !invitations.complete && invitations.status === 403;
+    const forbidden =
+      !invitations.complete && invitations.status === 403 && !invitations.rateLimited;
     return {
       available: false,
       detail: details.join("; "),
       reason: forbidden ? INVITATIONS_LIST_FORBIDDEN : tooLong ? COLLABORATOR_LIST_TOO_LONG : null,
+      retryable,
       pages,
     };
   }

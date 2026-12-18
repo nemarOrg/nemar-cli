@@ -363,6 +363,27 @@ describe("admin users collaborations: the exit code", () => {
     expect(r.exitCode).toBe(1);
   });
 
+  test("prints the reason for a repository that needs repair and documents the scoped retry", async () => {
+    const [first] = fixture;
+    const id = first?.id ?? "";
+    const reason = "invitations_list_forbidden (invitations page 1: HTTP 403)";
+    outcomeOf = (state, body) =>
+      state === first?.state ? "github_unavailable" : defaultOutcome(state, body);
+    override = () =>
+      Response.json(
+        collaboratorReconcileResponseSchema.parse({
+          ...page({}),
+          unavailable_reasons: { [id]: reason },
+        }),
+      );
+
+    const r = await cli.run(["admin", "users", "collaborations", USERNAME]);
+    expect(r.stdout).toContain(`GitHub could not be read for: ${id} (${reason})`);
+    expect(r.exitCode).toBe(1);
+    const help = await cli.run(["admin", "users", "collaborations", "--help-all"]);
+    expect(help.stdout).toContain("repair it and rerun with --dataset");
+  });
+
   test("a call stopped before any grant names the stop, not 'nothing matched'", async () => {
     override = () =>
       Response.json(

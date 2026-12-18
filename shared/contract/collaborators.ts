@@ -363,6 +363,8 @@ export const collaboratorReconcileResponseSchema = z.object({
     .nullable(),
   /** Datasets whose repository could not be read; nothing was stamped on them. */
   unavailable: z.array(z.string()),
+  /** Repository read failures that need repair before a scoped retry, keyed by dataset id. */
+  unavailable_reasons: z.record(z.string(), z.string()).optional(),
   /** Datasets with a direct collaborator whose GitHub role was below their recorded tier. */
   accepted_below_tier: z
     .object({ count: z.number().int(), dataset_ids: z.array(z.string()) })
