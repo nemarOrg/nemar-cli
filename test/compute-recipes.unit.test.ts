@@ -271,17 +271,18 @@ const CUDA_IMAGE_VERSION = JSON.parse(
   readFileSync(join(import.meta.dir, "fixtures", "nemar-recipe-version-v0.1.16-cuda.json"), "utf8"),
 ) as CUDAImagePrint;
 const V016_CUDA_DIGEST = "5c2e233abd828ae306c76659c9281a951102bd551c48ce6c457c200b04e6befd";
+const V016_CUDA_MANIFEST_SHA256 =
+  "925ba10ce0f0c781992524bfa678fbf707b1db6f0fa12a3a117c06a33188f38c";
 
-/** The print parses as its declared manifest (or legacy v0 shape) frozen at `version`. */
+/** The print parses as the expected manifest frozen at `version`. */
 function expectFrozenManifest(
   text: string,
   version: "1.0.0-b6" | "1.0.0-b7",
   flavor: "cpu" | "cuda" = "cpu",
+  format: "nemar.recipe-version.v0" | "nemar.pipeline-manifest.v1" = "nemar.recipe-version.v0",
 ) {
-  const { format } = JSON.parse(text) as { format?: unknown };
-  const parserFormat = typeof format === "string" ? format : "nemar.recipe-version.v0";
-  const parsed = parseManifest(parserFormat, text);
-  if (!parsed.ok) throw new Error(`Invalid ${parserFormat} print`);
+  const parsed = parseManifest(format, text);
+  if (!parsed.ok) throw new Error(`Invalid ${format} print`);
   const expected = Object.fromEntries(
     frozenRecipes.map((release) => {
       const { name } = release;
@@ -308,7 +309,7 @@ function expectFrozenManifest(
     ]),
   );
   expect({ format: parsed.manifest.format, flavor: parsed.manifest.flavor, recipes }).toEqual({
-    format: parserFormat,
+    format,
     flavor,
     recipes: expected,
   });
@@ -670,15 +671,34 @@ describe("the frozen release values match the image prints", () => {
   });
 
   test("the signed v0.1.16 CUDA image prints the frozen table (MUTATION: one printed recipe version one step off)", () => {
-    expect(CUDA_IMAGE_VERSION.provenance).toContain("production's admitted release object");
+    expect(CUDA_IMAGE_VERSION.provenance).toContain("2026-12-18 UTC");
+    expect(CUDA_IMAGE_VERSION.provenance).toContain("gh attestation verify");
+    expect(CUDA_IMAGE_VERSION.provenance).toContain("nemar admin compute release show");
+    expect(CUDA_IMAGE_VERSION.provenance).toContain(
+      "https://nemar.org/attestations/pipeline-manifest/v1",
+    );
+    expect(CUDA_IMAGE_VERSION.provenance).toContain("image-nemar-python.yml");
+    expect(CUDA_IMAGE_VERSION.provenance).toContain("actions/runs/50068743507");
     expect(CUDA_IMAGE_VERSION.image).toMatch(new RegExp(`@sha256:${V016_CUDA_DIGEST}$`));
+    const manifest = JSON.parse(CUDA_IMAGE_VERSION.manifest_text) as {
+      release: string;
+      source: { commit: string };
+    };
+    expect(manifest.source.commit).toBe(CUDA_IMAGE_VERSION.source_commit);
+    expect(manifest.release).toBe("0.1.16");
+    expect(manifest).toEqual(CUDA_IMAGE_VERSION.version);
+    expect(CUDA_IMAGE_VERSION.manifest_sha256).toBe(V016_CUDA_MANIFEST_SHA256);
     expect(
       createHash("sha256").update(CUDA_IMAGE_VERSION.manifest_text, "utf8").digest("hex"),
-    ).toBe(CUDA_IMAGE_VERSION.manifest_sha256);
-    expect(JSON.parse(CUDA_IMAGE_VERSION.manifest_text)).toEqual(CUDA_IMAGE_VERSION.version);
+    ).toBe(V016_CUDA_MANIFEST_SHA256);
     for (const release of frozenRecipes)
       expect([release.name, release.version]).toEqual([release.name, "1.0.0-b7"]);
-    expectFrozenManifest(CUDA_IMAGE_VERSION.manifest_text, "1.0.0-b7", "cuda");
+    expectFrozenManifest(
+      CUDA_IMAGE_VERSION.manifest_text,
+      "1.0.0-b7",
+      "cuda",
+      "nemar.pipeline-manifest.v1",
+    );
   });
 
   test("the captured v0.1.12 print matches the frozen maps for its retired b6 recipes", () => {

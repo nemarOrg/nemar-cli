@@ -1,5 +1,5 @@
 {
-  "provenance": "The exact manifest_text was read from production's admitted release object for the signed v0.1.16 CUDA image on 2026-12-18; its SHA-256 matches the signed nemar-python-0.1.16-cuda-digests.json release asset and compute policy version 4, and the image digest and source_commit are from that record (the manifest attestation is a cosign registry predicate).",
+  "provenance": "On 2026-12-18 UTC, `gh attestation verify` verified the exact manifest_text as the signed v0.1.16 CUDA image's cosign registry predicate (type `https://nemar.org/attestations/pipeline-manifest/v1`); the admitted release object was read with `nemar admin compute release show sha256:5c2e233abd828ae306c76659c9281a951102bd551c48ce6c457c200b04e6befd --json`, and the image digest and source commit match the public digest record signed by `image-nemar-python.yml` in https://github.com/nemarOrg/nemar-process/actions/runs/50068743507.",
   "image": "ghcr.io/nemarorg/nemar-python@sha256:5c2e233abd828ae306c76659c9281a951102bd551c48ce6c457c200b04e6befd",
   "source_commit": "6e3900e4d1c43e45ae144e6b908e9c753533682a",
   "manifest_sha256": "925ba10ce0f0c781992524bfa678fbf707b1db6f0fa12a3a117c06a33188f38c",
