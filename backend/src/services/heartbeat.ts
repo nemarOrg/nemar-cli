@@ -46,6 +46,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { currentD1Counts, trackD1 } from "../lib/d1-guard";
+import { toSqlDatetime } from "../lib/sql-time";
 import type { NonFetchHandlers } from "../middleware/server-errors";
 import type { Bindings } from "../types/bindings";
 import { type HeartbeatSource, triggerEntryFor } from "./heartbeat-registry";
@@ -140,7 +141,7 @@ export interface CredentialStateRow {
 
 /** A time in the form `datetime()` writes: `YYYY-MM-DD HH:MM:SS`, UTC. */
 export function ledgerTime(date: Date): string {
-  return date.toISOString().slice(0, 19).replace("T", " ");
+  return toSqlDatetime(date.getTime());
 }
 
 /**
