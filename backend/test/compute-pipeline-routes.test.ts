@@ -147,7 +147,7 @@ describe("the administrator's eligible runner queue", () => {
         "nm000110",
       ];
       const trimmed = ids.slice(3, 5);
-      const skipped = { index_unsized: 1, needs_runner_memory: 1, zarr_copy_not_ready: 1 };
+      const skipped = { index_unsized: 1, needs_runner_memory: 1 };
       const commit = "0123456789abcdef0123456789abcdef01234567";
       for (const id of ids) {
         await seedEegDataset(env, id);
@@ -182,7 +182,7 @@ describe("the administrator's eligible runner queue", () => {
         input: "zarr",
         recompute: "all",
         unsized: 1,
-        skipped,
+        skipped: { ...skipped, zarr_copy_not_ready: 1 },
         config: {
           compute_enabled: false,
           runners_enabled: false,
@@ -205,7 +205,6 @@ describe("the administrator's eligible runner queue", () => {
       expect(ComputePipelineRunResponseSchema.parse(live.body)).toMatchObject({
         dispatched: 2,
         unsized: 1,
-        skipped,
         results: [
           { dataset_id: ids[2], ok: false, code: "zarr_copy_not_ready" },
           ...trimmed.map((dataset_id) => ({ dataset_id, ok: true })),
@@ -213,7 +212,8 @@ describe("the administrator's eligible runner queue", () => {
       });
       expect(await n(env, "compute_pipeline_stamps")).toBe(3);
       const details = (await audits(env)).map(({ details }) => JSON.parse(details));
-      expect(details).toEqual([expect.objectContaining({ skipped })]);
+      expect(details).toEqual([expect.objectContaining({ refused: 1, skipped })]);
+      expect(live.body).toHaveProperty("skipped", skipped);
     } finally {
       seams.NEMAR_GITHUB_API_URL = previous.github;
       seams.NEMAR_ZARR_INDEX_BASE = previous.index;

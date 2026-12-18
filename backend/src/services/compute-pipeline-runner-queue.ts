@@ -2,8 +2,9 @@
  * Feed the promoted recipe's Zarr queue under the runner pool's live cap. See
  * “A job names its executor and its accounting class, and a workstation runner pulls its work”.
  *
- * COST: one bounded stamp sync on a live run and cursor pages of candidates, with at most
- * 50 serving-index reads. Each candidate uses the named run's source check (the index,
+ * COST: one bounded stamp sync on a live run, at most ceil(50/11) + 1 candidate calls
+ * of up to 20 statements each, and at most 50 serving-index reads.
+ * Each candidate uses the named run's source check (the index,
  * the tag and, for a differing commit, a bounded metadata delta). Live dispatch sizes
  * that same index before claiming. A dry run makes no writes.
  */
@@ -207,11 +208,11 @@ export async function dispatchRunnerEligible(
           stopsTheRun(result)
         )
           return stop(result.code);
-        else skip(result.code);
       }
       if (candidates.length < take) break;
     }
     if (filled() >= run.room.live_left) return stop("live_cap");
+    if (budget === 0 && filled() < attempts) return stop("scan_budget");
   } catch (err) {
     console.error(
       `[compute-pipeline-runner-queue] run_failed recipe=${recipe.name} dispatched=${run.dispatched} error=${err instanceof Error ? err.name : "unknown"}`,
@@ -237,9 +238,9 @@ export async function previewRunnerEligible(
   const blocked =
     release.kind === "refused"
       ? release.word
-      : preview?.wouldDispatch.length === 0
-        ? preview.stoppedBy
-        : null;
+      : preview?.stoppedBy === "live_cap"
+        ? null
+        : preview?.stoppedBy;
   return {
     ok: true,
     recipe,

@@ -458,6 +458,7 @@ describe("the promoted Zarr runner queue", () => {
     expect(await dispatchQueue()).toMatchObject({
       dispatched: 0,
       skipped: { index_unsized: 50 },
+      stoppedBy: "scan_budget",
     });
     expect(await snapshot()).toEqual([]);
   }, 30_000);

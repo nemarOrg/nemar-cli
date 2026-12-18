@@ -1297,9 +1297,16 @@ describe("run --executor runner (portable compute, ADR 0121)", () => {
     );
   });
 
-  async function runnerQueueWorld() {
+  async function runnerQueueWorld(extraIds: string[] = []) {
     workerEnv = { ...ZARR_WORKER, COMPUTE_RUNNERS_ENABLED: "1" };
-    const env = await zarrWorld(["nm000104", "nm000105", "nm000106", "nm000107", "nm000108"]);
+    const env = await zarrWorld([
+      "nm000104",
+      "nm000105",
+      "nm000106",
+      "nm000107",
+      "nm000108",
+      ...extraIds,
+    ]);
     github.index("nm000104", {
       source_commit: COMMIT,
       store_count: 1,
@@ -1344,6 +1351,36 @@ describe("run --executor runner (portable compute, ADR 0121)", () => {
     expect(r.stdout).not.toContain("nm000108");
     expect(r.stdout + r.stderr).not.toContain("A runner run names one dataset with --dataset");
     expect(await count(env, "compute_jobs")).toBe(0);
+  });
+
+  test("runner --eligible --dry-run reports scan_budget alongside a partial preview", async () => {
+    const datasets = Array.from({ length: 51 }, (_, i) => `nm${String(104 + i).padStart(6, "0")}`);
+    const env = await runnerQueueWorld(datasets.slice(5));
+    for (const id of datasets.slice(1)) {
+      github.index(id, {
+        source_commit: COMMIT,
+        store_count: 1,
+        stores: [{ groups: [{ modality: "EEG" }] }],
+      });
+    }
+    github.index("nm000104", sizedServingIndex(COMMIT));
+    const r = await runCli("admin", [
+      "run",
+      "nemar-floor",
+      "--executor",
+      "runner",
+      "--eligible",
+      "--limit",
+      "2",
+      "--dry-run",
+    ]);
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toContain("nm000104 v1.0.0, memory");
+    expect(r.stdout).toContain("skipped 49 with unsized serving indexes");
+    expect(r.stdout).toContain(
+      "The run read its 50 serving indexes without filling the room; run it again, or repair the unsized indexes it skipped. (scan_budget)",
+    );
+    expect(await count(env, "compute_pipeline_stamps")).toBe(0);
   });
 
   test("runner --eligible prints the live_cap stop and the room before dispatch", async () => {

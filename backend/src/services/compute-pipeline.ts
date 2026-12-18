@@ -290,6 +290,7 @@ export type PipelineRefusal =
   | "runners_disabled"
   | "no_runner"
   | "live_cap"
+  | "scan_budget"
   | "tapis_unconfigured"
   | "registry_drift"
   | "daily_cap_reached"
@@ -426,7 +427,8 @@ export const CLAIM_STAMP_SQL = `INSERT INTO compute_pipeline_stamps
                       AND s.recipe_version = ?4 AND s.engine = ?5 AND s.input = ?6), 0) + 1,
          'dispatched'`;
 
-// A runner queue rechecks memory each time, but claims only the first memory refusal of a tuple.
+// The runner queue rechecks memory on every run. Once the first memory refusal is recorded,
+// further refusals for the same tuple skip only the stamp write.
 const CLAIM_RUNNER_MEMORY_REFUSAL_SQL = `${CLAIM_STAMP_SQL}
  WHERE NOT EXISTS (
    SELECT 1 FROM compute_pipeline_stamps s
@@ -1311,7 +1313,7 @@ export async function dispatchPipelineJob(
       .prepare(dedupe ? CLAIM_RUNNER_MEMORY_REFUSAL_SQL : claimSql(rerun))
       .bind(datasetId, tag, recipe.name, recipe.version, recipe.engine, recipeInput)
       .run();
-    if (dedupe && claimed.meta.changes === 0)
+    if (dedupe && claimed.meta?.changes === 0)
       return fail("needs_runner_memory", datasetId, { version: tag, memoryMb: memory.memoryMb });
     const id = claimed.meta?.last_row_id;
     if (typeof id !== "number") throw new Error("a stamp that was just claimed has no id");
@@ -2245,7 +2247,8 @@ export type DryRunResult =
       recompute?: PipelineRecompute;
       /** Runner candidates skipped because the serving index could not size their stores. */
       unsized?: number;
-      skipped?: Record<string, number>;
+      /** Runner queue candidates skipped during preview, counted by refusal word. */
+      skipped?: Partial<Record<PipelineRefusal, number>>;
       /**
        * The datasets a run would dispatch (a named dataset that would be refused is not here). Each runner
        * dataset carries the memory its job would be granted (`memory_mb`, MiB) and whether it was sized from the

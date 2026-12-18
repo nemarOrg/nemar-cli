@@ -820,6 +820,7 @@ export const COMPUTE_PIPELINE_ONLY_REFUSAL_STATUS = {
   /** Exhaustive stop words. The eligible queue reports these in a successful response as `stopped_by`. */
   no_runner: 409,
   live_cap: 409,
+  scan_budget: 409,
   daily_cap_reached: 409,
   create_failed: 502,
   run_failed: 500,
@@ -849,6 +850,8 @@ export const PIPELINE_RUNNER_STOP_SENTENCES = {
   runners_disabled: "Runners are not switched on.",
   no_runner: "No live runner is registered for this pool.",
   live_cap: "The runner pool has reached its live cap.",
+  scan_budget:
+    "The run read its 50 serving indexes without filling the room; run it again, or repair the unsized indexes it skipped.",
 } as const;
 
 /**
