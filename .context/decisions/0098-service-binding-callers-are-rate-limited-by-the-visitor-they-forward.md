@@ -200,7 +200,8 @@ The Cloudflare account is the trust boundary, as in ADR 0078, and no secret head
 - **Fixing the window in the same change.**
   Done, in a commit of its own and with its own ADR (0099), because it changes every bucket and deserves its own review.
 - **Keying the website's strict buckets on the session cookie (#1354, option 1).**
-  Not done: the address is the key everywhere else, and a cookie-derived key needs its own forgery analysis.
+  Decided against (2026-12): since 0.10.17, a website-forwarded request is keyed by the visitor's forwarded address (`site:<ip>`; `backend/src/middleware/rateLimit.ts:1418`), just as an edge request is keyed by `CF-Connecting-IP`.
+  The remaining shared bucket is visitors behind one NAT, as for edge callers; deriving a session key would add a D1 read on the auth hot path and, on code-verification routes, let someone holding sessions for multiple accounts evade the per-address floor.
 
 ## Open follow-ups, and where the verification gate stands (2026-10-12)
 
