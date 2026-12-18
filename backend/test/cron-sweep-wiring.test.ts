@@ -52,6 +52,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { AUTO_IMPORT_CRON } from "../src/services/auto-import";
+import { RUNNER_FEED_CRON } from "../src/services/compute-pipeline-runner-queue";
 import { HELD_IMPORT_SWEEP_CRON } from "../src/services/import-release";
 import { MESH_SYNC_CRON } from "../src/services/mesh/cron";
 
@@ -90,8 +91,8 @@ const INDEX_PATH = join(import.meta.dir, "../src/index.ts");
  *                   that branch's own `if (!isNonProductionEnv(env)) {` guard: a
  *                   production-only job whose cadence the daily tick cannot meet
  *  - `own-cron-prod-only` driven from a branch of `scheduled()` keyed on the job's OWN cron
- *                   string (named in {@link OWN_CRON_BRANCH}), inside that branch's own
- *                   `if (!isNonProductionEnv(env)) {` guard; the branch returns before the daily
+ *                   string (named in {@link OWN_CRON_BRANCH}), inside its declared production
+ *                   guard; the branch returns before the daily
  *                   section, so the job gets an invocation (and a subrequest budget) to itself
  */
 const SWEEP_WIRING: Record<
@@ -241,6 +242,8 @@ const SWEEP_WIRING: Record<
   // approvals against the shared nemarDatasets org, so it is production-only there and absent from
   // DEV_CRON_ALLOWLIST; it also refuses outside production on its own.
   sweepHeldImports: "own-cron-prod-only",
+  // The automatic runner feed has its own exact-production trigger and invocation budget.
+  runComputeRunnerFeedCron: "own-cron-prod-only",
   // Epic #1610 phase 5 (ADR 0088): the scheduled identifier sweep and its weekly
   // report. Both ride the 30-minute tick: the sweep's deadline is the screen's 50
   // minutes, and the report retries on a later tick when a send reached nobody. The
@@ -272,16 +275,18 @@ const SWEEP_WIRING: Record<
   availabilityReportSweepRemainingQuery: "helper",
 };
 
-/** For each `own-cron-prod-only` job, the constant its branch of `scheduled()` compares `event.cron` to. */
-const OWN_CRON_BRANCH: Record<string, string> = {
-  runMeshSyncCron: "MESH_SYNC_CRON",
-  sweepHeldImports: "HELD_IMPORT_SWEEP_CRON",
+/** Each dedicated job's cron constant and the production guard inside its branch. */
+const OWN_CRON_BRANCH: Record<string, { constant: string; guard: string }> = {
+  runMeshSyncCron: { constant: "MESH_SYNC_CRON", guard: "!isNonProductionEnv" },
+  sweepHeldImports: { constant: "HELD_IMPORT_SWEEP_CRON", guard: "!isNonProductionEnv" },
+  runComputeRunnerFeedCron: { constant: "RUNNER_FEED_CRON", guard: "isExactProduction" },
 };
 
 /** Each own-cron constant's value, imported from its module, for the trigger tests below. */
 const OWN_CRON_VALUE: Record<string, string> = {
   MESH_SYNC_CRON,
   HELD_IMPORT_SWEEP_CRON,
+  RUNNER_FEED_CRON,
 };
 
 /** The committed triggers: production's `[triggers]` and staging's `[env.dev.triggers]`. */
@@ -416,12 +421,12 @@ function tickProdOnlyBlockLines(lines: string[]): string[] {
  */
 function ownCronBranch(
   lines: string[],
-  constant: string,
+  { constant, guard }: { constant: string; guard: string },
 ): { body: string[]; guarded: string[]; start: number } {
   const branch = blockAfter(lines, `if (event.cron === ${constant}) {`);
   return {
     body: branch.body,
-    guarded: blockAfter(branch.body, "if (!isNonProductionEnv(env)) {").body,
+    guarded: blockAfter(branch.body, `if (${guard}(env)) {`).body,
     start: branch.start,
   };
 }
@@ -497,25 +502,25 @@ describe("every sweep service is declared and driven", () => {
     if (kind === "helper" || kind === "cron-wrapped" || kind === "nonprod-only") continue;
 
     if (kind === "own-cron-prod-only") {
-      const constant = OWN_CRON_BRANCH[name];
+      const branchSpec = OWN_CRON_BRANCH[name];
 
       test(`${name} names the cron constant its own branch is keyed on`, () => {
-        expect(constant).toBeDefined();
+        expect(branchSpec?.constant).toBeDefined();
       });
 
       test(`${name} is wrapped in ctx.waitUntil inside its own cron branch's production guard`, () => {
-        const guarded = codeLines(ownCronBranch(indexLines, constant).guarded).join("\n");
+        const guarded = codeLines(ownCronBranch(indexLines, branchSpec).guarded).join("\n");
         expect(isScheduled(guarded, name)).toBe(true);
       });
 
       test(`${name} is called ONLY inside its own cron branch's production guard`, () => {
-        const guarded = codeLines(ownCronBranch(indexLines, constant).guarded).join("\n");
+        const guarded = codeLines(ownCronBranch(indexLines, branchSpec).guarded).join("\n");
         expect(callCount(guarded, name)).toBe(1);
         expect(callCount(allCode, name)).toBe(1);
       });
 
       test(`${name}'s branch returns before the daily section, which every other cron string reaches`, () => {
-        const branch = ownCronBranch(indexLines, constant);
+        const branch = ownCronBranch(indexLines, branchSpec);
         const indent = " ".repeat(
           indexLines[branch.start].length - indexLines[branch.start].trimStart().length + 2,
         );
@@ -538,7 +543,7 @@ describe("every sweep service is declared and driven", () => {
       });
 
       test(`${name}'s cron fires in production only, and is neither the tick's nor the daily one`, () => {
-        const value = OWN_CRON_VALUE[constant];
+        const value = OWN_CRON_VALUE[branchSpec.constant];
         expect(value).toBeDefined();
         expect(WRANGLER.triggers?.crons?.filter((cron) => cron === value)).toEqual([value]);
         expect(WRANGLER.env?.dev?.triggers?.crons ?? []).not.toContain(value);
@@ -1043,6 +1048,8 @@ describe("runCollaboratorReconcile is wired production-only, on the daily tick",
       "*/30 * * * *",
       "20 5 * * *",
       "15,45 * * * *",
+      // Dedicated production runner feed.
+      RUNNER_FEED_CRON,
     ]);
     expect(WRANGLER.env?.dev?.triggers?.crons).toEqual(["0 4 * * *"]);
   });

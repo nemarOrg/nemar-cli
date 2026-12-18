@@ -359,9 +359,12 @@ describe("(e) the order of the refusals and the dry run", () => {
     ).toMatchObject({
       stoppedBy: "recipe_unknown",
     });
-    // The cron is the Tapis queue's: a runner run is an administrator's.
-    expect(await asked(env, "nemar-floor", cron, "runner")).toMatchObject({
+    // Automatic-recipe validation precedes the runner feed gate, which precedes Tapis configuration.
+    expect(await asked(env, "nemar-ica", cron, "runner")).toMatchObject({
       code: "recipe_not_automatic",
+    });
+    expect(await asked(env, "nemar-floor", cron, "runner")).toMatchObject({
+      code: "runner_feed_off",
     });
     // nemar-ica is no longer a placeholder: a Tapis-only recipe meets this Worker's missing Tapis.
     expect(await asked(env, "nemar-ica", admin)).toMatchObject({ code: "tapis_unconfigured" });

@@ -158,6 +158,7 @@ import {
 } from "./services/publication-sweep";
 import { dispatchQueueBatch } from "./services/queue-dispatch";
 import { runRecordingStatsSweepCron } from "./services/recording-stats-sweep";
+import { isExactProduction } from "./services/repull-switches";
 import { runSignalDefaultsSweepCron } from "./services/signal-defaults-sweep";
 import {
   FIRST_WARNING_DAYS,
@@ -1148,7 +1149,7 @@ const workerHandlers = recordHandlerFailures({
     }
     // The runner feed uses a separate invocation for its D1 and subrequest budgets.
     if (event.cron === RUNNER_FEED_CRON) {
-      if (env.ENVIRONMENT === "production") {
+      if (isExactProduction(env)) {
         ctx.waitUntil(
           beat("compute-runner-feed", () => runComputeRunnerFeedCron(env))
             .then((r) => {

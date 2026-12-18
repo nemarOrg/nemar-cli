@@ -1507,7 +1507,7 @@ describe("refusals through the route", () => {
       ok: false,
       code: "runners_disabled",
     });
-    // The cron may not dispatch a runner run: automatic means automatic on Tapis.
+    // The runner executor is closed to cron callers unless the runner feed is enabled.
     expect(
       await dispatchPipelineJob(env, {
         recipe: "nemar-floor",
@@ -1517,7 +1517,7 @@ describe("refusals through the route", () => {
       }),
     ).toMatchObject({
       ok: false,
-      code: "recipe_not_automatic",
+      code: "runner_feed_off",
     });
     expect(await n(env, "compute_jobs")).toBe(0);
     expect(await n(env, "compute_pipeline_stamps")).toBe(0);
