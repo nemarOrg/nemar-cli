@@ -1060,13 +1060,12 @@ jobs:
           sparse-checkout-cone-mode: false
           ref: staging
 
-      # The observation schema and observer fixtures are compared with the local contract.
-      # deploy/tapis/systems/exec.json.tmpl supplies the queue memory limits.
-      # Each recipe's parallel.py, common/width.py, common/zarr_input.py and docs/recipes.md
-      # supply the memory sizing rules.
-      # The public dev checkout uses sparse paths outside the unit-pure test glob. The three
-      # NEMAR_REQUIRE_PROCESS_* variables below make missing inputs fail CI.
-      - name: Check out nemar-process's observation schema and fixtures
+      # The pin fixes the inputs for the contract and recipe drift checks.
+      - name: Read the nemar-process pin
+        id: nemar-process-pin
+        run: jq -r '"ref=\(.ref)"' test/fixtures/nemar-process-pin.json >> "$GITHUB_OUTPUT"
+
+      - name: Check out pinned nemar-process contracts and recipe sources
         uses: actions/checkout@v4
         with:
           repository: nemarOrg/nemar-process
@@ -1074,6 +1073,7 @@ jobs:
           sparse-checkout: |
             observer/schema/observation-v1.schema.json
             tests/observer/fixtures/
+            tests/fixtures/ica-views/
             deploy/tapis/systems/exec.json.tmpl
             recipes/nemar_process/nemar_floor/parallel.py
             recipes/nemar_process/nemar_ica/parallel.py
@@ -1081,7 +1081,8 @@ jobs:
             recipes/nemar_process/common/zarr_input.py
             docs/recipes.md
           sparse-checkout-cone-mode: false
-          ref: dev
+          ref: ${{ steps.nemar-process-pin.outputs.ref }}
+          fetch-depth: 0
 
       # The deployed copies of onboard-openneuro.yml, run-pr-review.yml,
       # run-publication-review.yml and run-upstream-repull.yml, for the same reason
@@ -1214,16 +1215,9 @@ jobs:
           # Same checkout, same rule, for the page-owned words of the publication
           # review (ADR 0102, #1780): a path that is not there FAILS.
           NEMAR_WEBSITE_REVIEW_COPY: website-copy/src/lib/publication-review-copy.ts
-          # The nemar-process checkout above, for the observation schema and fixtures. A path that is
-          # not there FAILS, as above.
-          NEMAR_PROCESS_OBSERVATION_DIR: process-copy
-          NEMAR_REQUIRE_PROCESS_OBSERVATION_DRIFT: "1"
-          # The same checkout, for backend/test/compute-queues.test.ts: the queues' maxMemoryMB in the
-          # execution-system template (deploy/tapis/systems/exec.json.tmpl, added to the sparse list
-          # above) are compared with QUEUE_MAX_MEMORY_MB. Without these two the comparison SKIPPED
-          # in CI, so the drift check ran on developer machines only. A missing template FAILS.
+          # Require the checkout at the pin and the historical quality fixture blobs.
           NEMAR_PROCESS_DIR: process-copy
-          NEMAR_REQUIRE_PROCESS_QUEUES: "1"
+          NEMAR_REQUIRE_PROCESS_PIN: "1"
           # Require the nemar-process source checks for the floor's memory sizing and the Zarr input's delta paths.
           # A missing checkout or required source file fails the recipe drift test.
           NEMAR_REQUIRE_PROCESS_RECIPES: "1"

@@ -1448,7 +1448,7 @@ function fileResponseHeaders(
   file: ManifestFile,
   createdIso: string,
   withContentLength: boolean,
-): HeadersInit {
+): Record<string, string> {
   const base: Record<string, string> = {
     "Last-Modified": toHttpDate(createdIso),
     ETag: `"${file.checksum}"`,

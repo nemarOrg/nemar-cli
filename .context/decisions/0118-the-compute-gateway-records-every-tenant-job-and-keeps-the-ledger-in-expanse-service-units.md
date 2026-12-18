@@ -1363,3 +1363,8 @@ Its bytes are in neither sum that holds another job, so NEMAR’s own products n
 Every other limit applies to it as before: the file count, the per-file maximum, each launcher file’s cap and the per-job bound (`maxJobBytes`, plus the stamp’s signal bytes for a signal recipe).
 Nothing bounds first-party result bytes in total now; the results retention still expires them, and `nemar admin compute status` shows the first-party total beside everyone else’s.
 No job is refused before it runs for its expected result bytes: no request states one.
+
+## Amendment 2026-12-17: pin the provider contract in CI
+
+`test/fixtures/nemar-process-pin.json` now names the nemar-process commit CI checks out for the observer contract, execution-system template and recipe sources.
+`NEMAR_REQUIRE_PROCESS_PIN=1` requires the checkout at that commit and verifies the vendored contracts against its Git blobs.
