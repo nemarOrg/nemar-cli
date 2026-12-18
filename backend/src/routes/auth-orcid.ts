@@ -87,6 +87,7 @@ import { ACCOUNT_COPY, fillCopy } from "../../../shared/contract/account-copy.js
 import { auditLogStatement } from "../db/audit-log";
 import { timingSafeEqual } from "../lib/constant-time";
 import { escapeHtml } from "../lib/escape";
+import { toSqlDatetime } from "../lib/sql-time";
 import { authMiddleware, resolveActingAccount } from "../middleware/auth";
 import { webSessionMiddleware } from "../middleware/webSession";
 import {
@@ -634,7 +635,7 @@ authOrcidRoutes.post(
       `INSERT INTO orcid_link_intents (nonce, user_id, mode, expires_at)
        VALUES (?, ?, ?, ?)`,
     )
-      .bind(nonce, user.id, mode, new Date(expiresAtMs).toISOString())
+      .bind(nonce, user.id, mode, toSqlDatetime(expiresAtMs))
       .run();
 
     const token = await signCliState(
