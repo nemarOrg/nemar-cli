@@ -10,6 +10,7 @@
  */
 
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { legacyCheckpointMaps } from "../backend/src/services/pipeline-release-resolve";
@@ -73,7 +74,7 @@ import {
 import { launchSpecFits } from "../shared/contract/compute-launch";
 import { PROGRESS_STEP_RE } from "../shared/contract/compute-progress";
 import { INPUT_DIGEST_V3_FORMAT } from "../shared/contract/derivatives";
-import { parseManifestV0 } from "../shared/contract/pipeline-release";
+import { parseManifest } from "../shared/contract/pipeline-release";
 import { PLUGIN_CHECKPOINTS, PLUGIN_NAME_RE } from "../shared/contract/plugin-manifest";
 import {
   frozenCheckpointMap,
@@ -243,6 +244,11 @@ describe("the registry", () => {
 });
 
 type ImagePrint = { provenance: string; image: string; version: unknown };
+type CUDAImagePrint = ImagePrint & {
+  manifest_sha256: string;
+  manifest_text: string;
+  source_commit: string;
+};
 
 /** The v0.1.12 CPU image's print, frozen as a version 0 manifest fixture; never regenerated. */
 const IMAGE_VERSION = JSON.parse(
@@ -260,10 +266,22 @@ const RELEASED_IMAGE_VERSION = JSON.parse(
 ) as ImagePrint;
 const V014_CPU_DIGEST = "a83873071da18cc494a35f95808ebe9b242726a2a311779b74c719d42f843f93";
 
-/** The print parses as a version 0 manifest whose every recipe is the frozen release at `version`. */
-function expectFrozenManifest(text: string, version: "1.0.0-b6" | "1.0.0-b7") {
-  const parsed = parseManifestV0(text);
-  if (!parsed.ok) throw new Error(`Invalid version 0 print: ${parsed.field}`);
+/** The signed v0.1.16 CUDA image's attested pipeline manifest, recorded without editing its text. */
+const CUDA_IMAGE_VERSION = JSON.parse(
+  readFileSync(join(import.meta.dir, "fixtures", "nemar-recipe-version-v0.1.16-cuda.json"), "utf8"),
+) as CUDAImagePrint;
+const V016_CUDA_DIGEST = "5c2e233abd828ae306c76659c9281a951102bd551c48ce6c457c200b04e6befd";
+
+/** The print parses as its declared manifest (or legacy v0 shape) frozen at `version`. */
+function expectFrozenManifest(
+  text: string,
+  version: "1.0.0-b6" | "1.0.0-b7",
+  flavor: "cpu" | "cuda" = "cpu",
+) {
+  const { format } = JSON.parse(text) as { format?: unknown };
+  const parserFormat = typeof format === "string" ? format : "nemar.recipe-version.v0";
+  const parsed = parseManifest(parserFormat, text);
+  if (!parsed.ok) throw new Error(`Invalid ${parserFormat} print`);
   const expected = Object.fromEntries(
     frozenRecipes.map((release) => {
       const { name } = release;
@@ -278,9 +296,20 @@ function expectFrozenManifest(text: string, version: "1.0.0-b6" | "1.0.0-b7") {
       ];
     }),
   );
-  expect(parsed.manifest).toEqual({
-    format: "nemar.recipe-version.v0",
-    flavor: "cpu",
+  const recipes = Object.fromEntries(
+    Object.entries(parsed.manifest.recipes).map(([name, recipe]) => [
+      name,
+      {
+        version: recipe.version,
+        engine: recipe.engine,
+        inputs: recipe.inputs,
+        checkpoints: recipe.checkpoints,
+      },
+    ]),
+  );
+  expect({ format: parsed.manifest.format, flavor: parsed.manifest.flavor, recipes }).toEqual({
+    format: parserFormat,
+    flavor,
     recipes: expected,
   });
 }
@@ -638,6 +667,18 @@ describe("the frozen release values match the image prints", () => {
     for (const release of frozenRecipes)
       expect([release.name, release.version]).toEqual([release.name, "1.0.0-b7"]);
     expectFrozenManifest(JSON.stringify(RELEASED_IMAGE_VERSION.version), "1.0.0-b7");
+  });
+
+  test("the signed v0.1.16 CUDA image prints the frozen table (MUTATION: one printed recipe version one step off)", () => {
+    expect(CUDA_IMAGE_VERSION.provenance).toContain("production's admitted release object");
+    expect(CUDA_IMAGE_VERSION.image).toMatch(new RegExp(`@sha256:${V016_CUDA_DIGEST}$`));
+    expect(
+      createHash("sha256").update(CUDA_IMAGE_VERSION.manifest_text, "utf8").digest("hex"),
+    ).toBe(CUDA_IMAGE_VERSION.manifest_sha256);
+    expect(JSON.parse(CUDA_IMAGE_VERSION.manifest_text)).toEqual(CUDA_IMAGE_VERSION.version);
+    for (const release of frozenRecipes)
+      expect([release.name, release.version]).toEqual([release.name, "1.0.0-b7"]);
+    expectFrozenManifest(CUDA_IMAGE_VERSION.manifest_text, "1.0.0-b7", "cuda");
   });
 
   test("the captured v0.1.12 print matches the frozen maps for its retired b6 recipes", () => {
