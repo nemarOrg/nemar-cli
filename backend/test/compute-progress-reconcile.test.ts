@@ -881,6 +881,7 @@ describe("stalled", () => {
       const now = Math.floor(Date.now() / 1000);
       const status = pipelineRunStatus({
         stampState: stampState as "dispatched" | "succeeded" | "failed",
+        stampCode: null,
         jobState,
         reportedAt: age === null ? null : now - age,
         now,

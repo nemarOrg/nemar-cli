@@ -1357,7 +1357,13 @@ export const LauncherResultSchema = z
   .object({
     job_id: jobIdSchema,
     failure_code: z.enum(LAUNCHER_FAILURE_CODES).nullable(),
-    detail: z.string().regex(COMPUTE_WORD_RE).nullable(),
+    detail: z
+      .string()
+      .regex(COMPUTE_WORD_RE)
+      .nullable()
+      .describe(
+        "A launcher detail word. runner_stopping under runtime_error means the runner service stopped.",
+      ),
     exit_number: z.number().int(),
     entry_exit_code: entryExitCodeSchema,
   })

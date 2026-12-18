@@ -79,7 +79,9 @@ import { RUNNER_TERMINAL_TRANSITION_SQL } from "../src/services/compute-lifecycl
 import {
   PIPELINE_CANDIDATES_SQL,
   PIPELINE_CANDIDATES_SQL_NONPROD,
+  RETRY_COOLDOWN_DAYS,
   dispatchPipelineJob,
+  getStamp,
   pipelineDryRun,
   poolOfRecipe,
   recipeJobSpec,
@@ -571,13 +573,13 @@ describe("the promoted Zarr runner queue", () => {
     expect(runs.map(({ stoppedBy }) => stoppedBy)).toContain("over_concurrency");
   }, 30_000);
 
-  test("keeps the Tapis candidate statements byte for byte", () => {
+  test("pins both Tapis candidate statements with the shared failure policy", () => {
     const hash = (sql: string) => new Bun.CryptoHasher("sha256").update(sql).digest("hex");
     expect(hash(PIPELINE_CANDIDATES_SQL)).toBe(
-      "b3443509aa936d527a6fa8e70eb68ede32fc00e95af69f26c687add20e3a9762",
+      "018c7ae526652b00b423a44d21ac5b1cc6d764e5e697d9fb6cfbd9f89276896a",
     );
     expect(hash(PIPELINE_CANDIDATES_SQL_NONPROD)).toBe(
-      "432130188dc2cd5c89fda3e6e484d9d753253ddf5721af2c615483985283ed13",
+      "6c41463a8fb5b792694e267497729b66f968ca0db3badb56d8b42500064f3b94",
     );
   });
 
@@ -1261,6 +1263,150 @@ describe("one job's whole run through the routes", () => {
     }
   });
 
+  test("platform interruptions back off, allow a retry, and hold at five", async () => {
+    const datasetId = await dataset();
+    const r = await runner();
+    const jobId = await dispatch(env, datasetId);
+    const first = await claimOne(r);
+    expect(first.id).toBe(jobId);
+    const dispatchEligible = () =>
+      dispatchRunnerEligible(env, {
+        recipe: "nemar-floor",
+        limit: 1,
+        actor: { kind: "admin", userId: ids.admin },
+      });
+    const stampOf = (id: string) =>
+      env.DB.prepare("SELECT refusal_code FROM compute_pipeline_stamps WHERE job_id = ?1")
+        .bind(id)
+        .first();
+
+    let entry = first;
+    const reports = [
+      ["terminated", "runner_interrupted", "runner_stopping"],
+      ["runner_stopping", "runner_interrupted"],
+      ["scratch_unavailable", "platform_failure"],
+      ["scratch_unavailable", "platform_failure"],
+      ["runner_stopping", "runner_interrupted"],
+    ] as const;
+    for (const [index, [detail, stampWord, stoppedFor]] of reports.entries()) {
+      const interrupted = await complete(r, entry.id, entry.lease_id, {
+        exit_number: 13,
+        launcher_failure_code: "runtime_error",
+        launcher_detail: detail,
+        stopped_for: stoppedFor,
+      });
+      expect([interrupted.status, interrupted.body.state]).toEqual([200, "failed"]);
+      await flush();
+      expect(await row(entry.id)).toMatchObject({
+        failure_code: "runtime_error",
+        failure_detail: stoppedFor ?? detail,
+        platform_failure: 1,
+      });
+      await syncPipelineStamps(env);
+      expect(await stampOf(entry.id)).toEqual({ refusal_code: stampWord });
+      await sql(
+        "UPDATE compute_pipeline_stamps SET updated_at = datetime('now', '-59 minutes') WHERE job_id = ?1",
+        entry.id,
+      );
+      expect((await dispatchEligible()).scanned).toBe(0);
+      await sql(
+        "UPDATE compute_pipeline_stamps SET updated_at = datetime('now', '-61 minutes') WHERE job_id = ?1",
+        entry.id,
+      );
+      const retried = await dispatchEligible();
+      if (index === reports.length - 1) {
+        expect(retried.scanned).toBe(0);
+        break;
+      }
+      expect(retried.dispatched).toBe(1);
+      const result = retried.results[0];
+      if (!result?.ok) throw new Error("retry did not dispatch");
+      expect(await getStamp(env.DB, result.stampId)).toMatchObject({ dataset_id: datasetId });
+      entry = await claimOne(r);
+      expect(entry.id).toBe(result.jobId);
+    }
+
+    // The named path bypasses the automatic retry hold.
+    expect(await dispatch(env, datasetId)).not.toBe(entry.id);
+    await sql(
+      `INSERT INTO dataset_versions (dataset_id, version, doi, provider, created_at)
+       VALUES (?1, '2.0.0', ?2, 'ezid', datetime('now'))`,
+      datasetId,
+      `10.82901/nemar.${datasetId}.v2.0.0`,
+    );
+    github.tag(datasetId, "v2.0.0", COMMIT);
+    const nextVersion = await dispatchEligible();
+    expect(nextVersion.dispatched).toBe(1);
+    const result = nextVersion.results[0];
+    if (!result?.ok) throw new Error("new version did not dispatch");
+    expect(await getStamp(env.DB, result.stampId)).toMatchObject({ version: "v2.0.0" });
+  });
+
+  test("a plain terminated entry uses the dataset failure cooldown", async () => {
+    const { r, entry, jobId } = await claimed();
+    const ended = await complete(r, entry.id, entry.lease_id, {
+      exit_number: 13,
+      launcher_failure_code: "runtime_error",
+      launcher_detail: "terminated",
+    });
+    expect([ended.status, ended.body.state]).toEqual([200, "failed"]);
+    await flush();
+    expect(await row(entry.id)).toMatchObject({
+      failure_code: "runtime_error",
+      failure_detail: "terminated",
+      platform_failure: 0,
+    });
+    const dispatchEligible = () =>
+      dispatchRunnerEligible(env, {
+        recipe: "nemar-floor",
+        limit: 1,
+        actor: { kind: "admin", userId: ids.admin },
+      });
+    expect((await dispatchEligible()).scanned).toBe(0);
+    expect(
+      await env.DB.prepare("SELECT refusal_code FROM compute_pipeline_stamps WHERE job_id = ?1")
+        .bind(jobId)
+        .first(),
+    ).toEqual({ refusal_code: "runtime_error" });
+    await sql(
+      "UPDATE compute_pipeline_stamps SET updated_at = datetime('now', '-61 minutes') WHERE job_id = ?1",
+      jobId,
+    );
+    expect((await dispatchEligible()).scanned).toBe(0);
+    await sql(
+      "UPDATE compute_pipeline_stamps SET updated_at = datetime('now', ?1) WHERE job_id = ?2",
+      `-${RETRY_COOLDOWN_DAYS + 1} days`,
+      jobId,
+    );
+    expect((await dispatchEligible()).dispatched).toBe(1);
+  });
+
+  test("the runner stop reason survives a launcher document that says terminated", async () => {
+    const { r, jobId, entry } = await claimed();
+    const up = await uploadAs(entry, {
+      result: {
+        failure_code: "runtime_error",
+        detail: "terminated",
+        exit_number: 13,
+        entry_exit_code: -15,
+      },
+    });
+    expect(up.outputs).toBe(200);
+    const ended = await complete(r, jobId, entry.lease_id, {
+      exit_number: 13,
+      launcher_failure_code: "runtime_error",
+      launcher_detail: "terminated",
+      stopped_for: "runner_stopping",
+    });
+    await flush();
+    expect([ended.status, ended.body.state]).toEqual([200, "failed"]);
+    expect(await row(jobId)).toMatchObject({
+      failure_code: "runtime_error",
+      failure_detail: "runner_stopping",
+      entry_exit_code: -15,
+    });
+  });
+
   test("an entry that exited non-zero: a trusted result.json's entry exit code is kept and a declared terminal exit ends the stamp nothing_to_process; an untrusted one keeps none (#2065)", async () => {
     const failed = {
       failure_code: "runtime_error",
@@ -1431,6 +1577,24 @@ describe("leases and deadlines", () => {
       failure_detail: "lease_expired",
       charged_milli: 0,
     });
+    await syncPipelineStamps(env);
+    expect(
+      await env.DB.prepare("SELECT refusal_code FROM compute_pipeline_stamps WHERE job_id = ?1")
+        .bind(jobId)
+        .first(),
+    ).toEqual({ refusal_code: "runner_lost" });
+    const dispatchEligible = () =>
+      dispatchRunnerEligible(env, {
+        recipe: "nemar-floor",
+        limit: 1,
+        actor: { kind: "admin", userId: ids.admin },
+      });
+    expect((await dispatchEligible()).scanned).toBe(0);
+    await sql(
+      "UPDATE compute_pipeline_stamps SET updated_at = datetime('now', '-61 minutes') WHERE job_id = ?1",
+      jobId,
+    );
+    expect((await dispatchEligible()).dispatched).toBe(1);
   });
 
   test("a heartbeat renews an unreported job's lease, so a runner that is still alive is not given up on (MUTATION: renew only live-state rows other than unreported)", async () => {

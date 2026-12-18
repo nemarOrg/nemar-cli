@@ -924,6 +924,7 @@ describe("the pipeline grid's words and bounds", () => {
     expect([...admin.COMPUTE_PIPELINE_GRID_STATUSES]).toEqual([
       "not_started",
       ...PIPELINE_RUN_STATUSES,
+      "held",
     ]);
   });
 

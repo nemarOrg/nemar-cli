@@ -708,6 +708,42 @@ describe("status: the grid (ADR 0134 decision 5, epic #2324 phase 4a)", () => {
     expect(page.stdout).toContain("more: --after nm000104");
   });
 
+  test("status filters interrupted runs and shows I in the cells", async () => {
+    const env = await finishedOne();
+    await env.DB.prepare(
+      "UPDATE compute_pipeline_stamps SET state = 'failed', refusal_code = 'runner_interrupted' WHERE dataset_id = 'nm000104'",
+    ).run();
+    const r = await runCli("admin", ["status", "--status", "interrupted", "--no-sync"]);
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toContain("interrupted 1");
+    expect(r.stdout).toContain("I interrupted");
+    expect(r.stdout.split("\n").find((line) => line.startsWith("nm000104"))).toMatch(
+      /\sinterrupted\s+(?:\d+\/\d+ )?I\s/,
+    );
+    expect(r.stdout).not.toContain("nm000105");
+  });
+
+  test("status filters held tuples and shows H in the cells", async () => {
+    const env = await finishedOne();
+    await env.DB.prepare(
+      "UPDATE compute_pipeline_stamps SET state = 'failed', refusal_code = 'runner_interrupted' WHERE dataset_id = 'nm000104'",
+    ).run();
+    await env.DB.prepare(
+      `INSERT INTO compute_pipeline_stamps
+         (dataset_id, version, recipe, recipe_version, engine, input, attempt, state, refusal_code)
+       SELECT s.dataset_id, s.version, s.recipe, s.recipe_version, s.engine, s.input,
+              s.attempt + copies.value, s.state, s.refusal_code
+         FROM compute_pipeline_stamps s CROSS JOIN json_each('[1,2,3,4]') copies
+        WHERE s.dataset_id = 'nm000104'`,
+    ).run();
+    const r = await runCli("admin", ["status", "--status", "held", "--no-sync"]);
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toContain("held 1");
+    expect(r.stdout.split("\n").find((line) => line.startsWith("nm000104"))).toMatch(
+      /\sheld\s+(?:\d+\/\d+ )?H\s/,
+    );
+  });
+
   test("a cell's mark that is an Object prototype word is printed as the word, not looked up (MUTATION: index the table)", () => {
     for (const mark of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
       const text = cellText({

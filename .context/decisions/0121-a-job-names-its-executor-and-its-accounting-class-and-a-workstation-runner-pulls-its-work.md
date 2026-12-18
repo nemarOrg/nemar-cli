@@ -127,3 +127,14 @@ The feeder syncs stamps once and shares its dispatch and scan limits across reci
 The dispatch service rechecks the feed switch and refuses a cron runner dispatch with `runner_feed_off` if the feed is disabled.
 The owner sets the new switch in a reviewed change.
 `COMPUTE_PIPELINES_DISPATCH_ENABLED` still governs only the daily Tapis queue.
+
+## Amendment 2026-12-18: a runner service stop is a platform interruption
+
+A trusted runner reports a shutdown, restart or update of its service as `runtime_error` with the detail `runner_stopping`.
+The Worker also accepts `stopped_for: "runner_stopping"` on a completion and records that detail for a runtime error.
+A plain `terminated` detail continues to mean an entry was killed and has submitter attribution.
+Older runners log the stop reason only locally and keep reporting `terminated` until upgraded.
+Deploy the accepting Worker before admitting a runner release that sends the new detail.
+
+The stamp records `runner_interrupted` and follows the interruption backoff and hold in [The compute gateway records every tenant job and keeps the ledger in Expanse service units](0118-the-compute-gateway-records-every-tenant-job-and-keeps-the-ledger-in-expanse-service-units.md#amendment-2026-12-18-bound-retries-after-platform-interruptions).
+An expired lease keeps its `runner_lost` outcome and follows the same retry bound.
