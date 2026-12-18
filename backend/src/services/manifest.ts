@@ -6,6 +6,7 @@
  * without requiring a git clone (used by web frontend).
  */
 
+import { toBareVersion, toVersionTag } from "../../../shared/contract/version.js";
 import { type TreeEntry, getBlobContent, getTreeAtRef, requireCompleteTree } from "./github";
 import { GITHUB_RAW_ORIGIN, rawContentUrl } from "./github/shared.js";
 
@@ -248,7 +249,7 @@ export async function generateManifest(
   conceptDoi: string | null,
   options?: GenerateManifestOptions,
 ): Promise<VersionManifest> {
-  const tag = version.startsWith("v") ? version : `v${version}`;
+  const tag = toVersionTag(version);
 
   // Get all blobs in the tree at this tag
   const entries = requireCompleteTree(await getTreeAtRef(repo, tag, pat));
@@ -366,7 +367,7 @@ export async function generateManifest(
 
   return {
     dataset_id: datasetId,
-    version: version.replace(/^v/, ""),
+    version: toBareVersion(version),
     doi,
     concept_doi: conceptDoi,
     created: new Date().toISOString(),

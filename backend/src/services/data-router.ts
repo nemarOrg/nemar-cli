@@ -101,7 +101,7 @@ export async function resolveVersion(
       .bind(datasetId)
       .first<{ version: string }>();
     if (!row) return { ok: false, reason: "no_published_versions" };
-    const v = row.version.startsWith("v") ? row.version : `v${row.version}`;
+    const v = toVersionTag(row.version);
     return { ok: true, version: v };
   }
   if (!VERSION_TAG_RE.test(versionParam)) return { ok: false, reason: "invalid_version" };
@@ -1895,7 +1895,7 @@ export function buildLandingPayload(args: {
 }): LandingPayload {
   const { datasetId, versionRows } = args;
   const versions: LandingVersion[] = versionRows.map((row) => {
-    const tag = row.version.startsWith("v") ? row.version : `v${row.version}`;
+    const tag = toVersionTag(row.version);
     return {
       version: tag,
       doi: row.doi ?? null,

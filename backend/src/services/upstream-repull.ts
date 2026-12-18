@@ -73,6 +73,7 @@
  */
 
 import { z } from "zod";
+import { toBareVersion } from "../../../shared/contract/version.js";
 import {
   isOpenNeuroTag,
   normalizeUpstreamTag,
@@ -606,8 +607,6 @@ interface VersionFactRow {
   source_version_basis: string | null;
 }
 
-const bare = (version: string) => (version.startsWith("v") ? version.slice(1) : version);
-
 function compareVersions(a: string, b: string): number {
   const pa = a.split(".").map((p) => Number.parseInt(p, 10));
   const pb = b.split(".").map((p) => Number.parseInt(p, 10));
@@ -630,14 +629,15 @@ export function versionFactsProblem(
   fromTag: string,
   lineageRecordable: boolean,
 ): string | null {
-  const versions = rows.filter((r) => NEMAR_VERSION_RE.test(bare(r.version)));
+  const versions = rows.filter((r) => NEMAR_VERSION_RE.test(toBareVersion(r.version)));
   if (versions.length === 0) return "the dataset has no version row";
-  let top = bare((versions[0] as VersionFactRow).version);
-  for (const r of versions) if (compareVersions(bare(r.version), top) > 0) top = bare(r.version);
+  let top = toBareVersion((versions[0] as VersionFactRow).version);
+  for (const r of versions)
+    if (compareVersions(toBareVersion(r.version), top) > 0) top = toBareVersion(r.version);
   if (top !== fromVersion) {
     return `the highest version is ${top}, and the plan starts from ${fromVersion}`;
   }
-  for (const r of versions.filter((v) => bare(v.version) === top)) {
+  for (const r of versions.filter((v) => toBareVersion(v.version) === top)) {
     const basis = r.source_version_basis;
     if (r.source_version === null && basis === null) {
       if (!lineageRecordable) {
@@ -867,7 +867,7 @@ async function createOnce(
     ...(dispatch ? { dispatch_id: dispatch.id } : {}),
     // The basis the from-version row(s) held before any upgrade: the upgrade is one way.
     prior_basis: versionRows
-      .filter((r) => bare(r.version) === body.from_version)
+      .filter((r) => toBareVersion(r.version) === body.from_version)
       .map((r) => r.source_version_basis ?? "unexamined"),
   });
   const statements = [

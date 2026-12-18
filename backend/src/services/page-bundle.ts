@@ -26,6 +26,7 @@
  *
  * Epic #618 / phase 3 (#621). Companion: nemarOrg/website#63/#64/#65.
  */
+import { toBareVersion, toVersionTag } from "../../../shared/contract/version.js";
 import type { Bindings } from "../types/bindings";
 import { withheldWhileAnonymous } from "./anonymity";
 import { readPipelineExtensions } from "./compute-pipeline-progress";
@@ -325,7 +326,7 @@ export function pickVersion(
 ): string | null {
   if (versionRows.length === 0) return null;
   if (requested) {
-    const stripped = requested.startsWith("v") ? requested.slice(1) : requested;
+    const stripped = toBareVersion(requested);
     const match = versionRows.find((v) => v.version === stripped);
     if (match) return match.version;
     // Asked for an unknown version: fall through to latest rather than 404 the
@@ -532,7 +533,7 @@ export async function buildPageBundle(
       ? Promise.resolve(null) // no published version yet
       : loadSummary(s3OptionsFromEnv(env), datasetId, versionForSummary).then((raw) => {
           if (raw === null) return null;
-          const where = `dataset=${datasetId} version=${versionForSummary} s3_key=${datasetId}/version/v${versionForSummary.replace(/^v/, "")}-summary.json`;
+          const where = `dataset=${datasetId} version=${versionForSummary} s3_key=${datasetId}/version/${toVersionTag(versionForSummary)}-summary.json`;
           let parsed: unknown;
           try {
             parsed = JSON.parse(raw);

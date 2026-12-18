@@ -66,6 +66,7 @@
 
 import { RECIPE_SERVING_INDEX_MAX_DELTA_PATHS } from "../../../shared/compute-recipes.js";
 import { computeIsWellFormed, launchStringBytes } from "../../../shared/contract/compute.js";
+import { toBareVersion } from "../../../shared/contract/version.js";
 import type { Bindings } from "../types/bindings.js";
 import { type FloorStoreSize, floorStoreSizes } from "./compute-floor-memory.js";
 import { isNonProductionEnv } from "./environment.js";
@@ -428,7 +429,7 @@ export async function tagCommit(
 > {
   // The data plane's tag is `v1.0.2`; the repository may carry the tag without its `v`. One more request
   // only after an answer that says the first name is not there. Both are looked up as TAGS (`refs/tags/`).
-  const names = tag.startsWith("v") && tag.length > 1 ? [tag, tag.slice(1)] : [tag];
+  const names = tag.startsWith("v") && tag.length > 1 ? [tag, toBareVersion(tag)] : [tag];
   for (const name of names) {
     const got = await getJson(
       `${GITHUB_API()}/repos/${ORG_NAME}/${ref(repo)}/commits/refs/tags/${ref(name)}`,

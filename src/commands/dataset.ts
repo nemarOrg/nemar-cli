@@ -44,6 +44,7 @@ import {
   describeSandboxGap,
   describeUncheckedSandboxGap,
 } from "../../shared/contract/profile-gaps.js";
+import { toBareVersion } from "../../shared/contract/version.js";
 import { datasetLandingUrl } from "../../shared/datacite-constants.js";
 import {
   PREFLIGHT_ACKNOWLEDGEABLE,
@@ -3159,7 +3160,7 @@ Examples:
         // Backend returns the canonical vX.Y.Z tag; strip the leading v so the
         // printed version and the PR body read as bare semvers (the release tag
         // line re-adds it). Downstream bump logic strips the v regardless.
-        currentVersion = history.current_version.replace(/^v/, "");
+        currentVersion = toBareVersion(history.current_version);
         console.log(`  Current version: ${chalk.cyan(currentVersion)}`);
         if (history.versions.length > 0) {
           console.log(`  Version DOIs: ${history.versions.length}`);
@@ -3187,7 +3188,7 @@ Examples:
           console.log("  Expected format: X.Y.Z (e.g., 2.0.0)");
           process.exit(1);
         }
-        newVersion = options.version.replace(/^v/, "");
+        newVersion = toBareVersion(options.version);
       } else if (options.type) {
         const bumpType = options.type as "patch" | "minor" | "major";
         if (!["patch", "minor", "major"].includes(bumpType)) {
@@ -3243,7 +3244,7 @@ Examples:
                 isValidStableVersion(v) || "Invalid format. Use X.Y.Z (e.g., 2.0.0)",
             },
           ]);
-          newVersion = customVersion.replace(/^v/, "");
+          newVersion = toBareVersion(customVersion);
         } else {
           newVersion = bumpVersion(currentVersion, bumpType);
         }

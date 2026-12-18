@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { statSync, writeSync } from "node:fs";
 import { join } from "node:path";
+import { toVersionTag } from "../../../shared/contract/version.js";
 import { displayName, displayNames, isPrintableInCommand } from "../display-name.js";
 import { vlog } from "../verbose.js";
 import { getGitHubToken, resolveGitHubCloneAuth } from "./github.js";
@@ -1781,7 +1782,7 @@ export async function createRevertBranch(
     }
 
     // Get the tag name
-    const tag = targetVersion.startsWith("v") ? targetVersion : `v${targetVersion}`;
+    const tag = toVersionTag(targetVersion);
 
     // Checkout all files from the target version (except .git)
     const { stderr: checkoutErr, exitCode: checkoutCode } = await runCommand(
