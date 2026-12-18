@@ -242,7 +242,7 @@ authDeviceRoutes.post("/device/start", async (c) => {
     resourceId: userCode,
     details: JSON.stringify({
       machine_name: machineName,
-      ip_hash: await hashIp(clientIp(c)),
+      ip_hash: await hashIp(c.env.ENCRYPTION_KEY, clientIp(c)),
       cli_version: c.req.header("X-CLI-Version") ?? null,
     }),
   })
