@@ -1768,7 +1768,9 @@ const workerHandlers = recordHandlerFailures({
       // Production-only and absent from DEV_CRON_ALLOWLIST: reports a merged, published dataset version
       // left untagged. It dispatches run-pr-merge (a version DOI that cannot be withdrawn) only while the
       // owner's PR_MERGE_TAG_SWEEP_DISPATCH_ENABLED is exactly "1"; a failed search makes its beat fail.
-      ctx.waitUntil(beat("pr-merge-tag-sweep", () => sweepUntaggedMerges(env)));
+      // The sweep logs its failure before rethrowing and beat records it, so the catch only keeps the
+      // rejection out of waitUntil.
+      ctx.waitUntil(beat("pr-merge-tag-sweep", () => sweepUntaggedMerges(env)).catch(() => {}));
       // #2011 (epic #2005 phase A6, ADR 0118): NEMAR's own pipelines. Dispatches the automatic recipes
       // over the datasets they have not been run over, within the owner's daily and live caps, and
       // syncs the stamps first. PRODUCTION-ONLY, and deliberately NOT in DEV_CRON_ALLOWLIST: it makes

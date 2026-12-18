@@ -349,6 +349,26 @@ test("reports all six untagged merges and dispatches at most five per run", asyn
   expect(audits().filter((row) => row.action === REDISPATCH)).toHaveLength(5);
 });
 
+test("a run past its dispatch cap counts no more prior dispatches", async () => {
+  for (let i = 2; i <= 6; i++) addCandidate(`nm00090${i}`);
+  // For each prior-dispatch count query, how many sends had reached GitHub when it was prepared.
+  const sendsAtCount: number[] = [];
+  const env = bindings("1");
+  const d1 = env.DB;
+  env.DB = new Proxy(d1, {
+    get(target, key, receiver) {
+      if (key !== "prepare") return Reflect.get(target, key, receiver);
+      return (sql: string) => {
+        if (sql.includes("COUNT(*)") && sql.includes("pr_merge_redispatch"))
+          sendsAtCount.push(dispatches.length);
+        return target.prepare(sql);
+      };
+    },
+  });
+  expect(await sweepUntaggedMerges(env, NOW)).toMatchObject({ dispatched: 5, deferred: 1 });
+  expect(sendsAtCount).toEqual([0, 1, 2, 3, 4]);
+});
+
 test("records a failed dispatch and still counts its slot against the run cap", async () => {
   for (let i = 2; i <= 6; i++) addCandidate(`nm00090${i}`);
   dispatchStatus = 422;
@@ -418,7 +438,8 @@ test("a failed search makes the scheduled job's heartbeat read failed", async ()
       queue: async () => {},
       email: async () => {},
       scheduled: async (_event, env, c) => {
-        // The production wiring's shape: the raw job inside beat, its own catch outside.
+        // The production wiring in scheduled(), with the test clock: the sweep inside beat, which
+        // records the failure, and an empty catch outside so the rejection stays out of waitUntil.
         c.waitUntil(
           beat("pr-merge-tag-sweep", () => sweepUntaggedMerges(env, NOW)).catch(() => {}),
         );
