@@ -52,6 +52,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { AUTO_IMPORT_CRON } from "../src/services/auto-import";
+import { AVAILABILITY_REPORT_SWEEP_CRON } from "../src/services/availability-report";
 import { RUNNER_FEED_CRON } from "../src/services/compute-pipeline-runner-queue";
 import { HELD_IMPORT_SWEEP_CRON } from "../src/services/import-release";
 import { MESH_SYNC_CRON } from "../src/services/mesh/cron";
@@ -110,7 +111,9 @@ const SWEEP_WIRING: Record<
   manifestIntegritySweep: "prod-only",
   sweepImportRetries: "prod-only",
   runAvailabilityReportSweep: "cron-wrapped",
-  runAvailabilityReportSweepCron: "prod-only",
+  // Its own production trigger since #3300: in the shared daily invocation its manifest read and
+  // report write ended every job with it (`exceededMemory`).
+  runAvailabilityReportSweepCron: "own-cron-prod-only",
   runRecordingStatsSweep: "cron-wrapped",
   runRecordingStatsSweepCron: "prod-only",
   runSignalDefaultsSweep: "cron-wrapped",
@@ -286,6 +289,10 @@ const OWN_CRON_BRANCH: Record<string, { constant: string; guard: string }> = {
   runMeshSyncCron: { constant: "MESH_SYNC_CRON", guard: "!isNonProductionEnv" },
   sweepHeldImports: { constant: "HELD_IMPORT_SWEEP_CRON", guard: "!isNonProductionEnv" },
   runComputeRunnerFeedCron: { constant: "RUNNER_FEED_CRON", guard: "isExactProduction" },
+  runAvailabilityReportSweepCron: {
+    constant: "AVAILABILITY_REPORT_SWEEP_CRON",
+    guard: "!isNonProductionEnv",
+  },
 };
 
 /** Each own-cron constant's value, imported from its module, for the trigger tests below. */
@@ -293,6 +300,7 @@ const OWN_CRON_VALUE: Record<string, string> = {
   MESH_SYNC_CRON,
   HELD_IMPORT_SWEEP_CRON,
   RUNNER_FEED_CRON,
+  AVAILABILITY_REPORT_SWEEP_CRON,
 };
 
 /** The committed triggers: production's `[triggers]` and staging's `[env.dev.triggers]`. */
@@ -655,7 +663,8 @@ describe("every sweep service is declared and driven", () => {
     });
 
     test(`${name} declares a cron wrapper that is itself wired prod-only`, () => {
-      expect(SWEEP_WIRING[cronName]).toBe("prod-only");
+      // On the daily tick's production block, or on a production-only trigger of its own.
+      expect(["prod-only", "own-cron-prod-only"]).toContain(SWEEP_WIRING[cronName]);
     });
 
     test(`${cronName} actually delegates to ${name}`, () => {
@@ -1056,6 +1065,8 @@ describe("runCollaboratorReconcile is wired production-only, on the daily tick",
       "15,45 * * * *",
       // Dedicated production runner feed.
       RUNNER_FEED_CRON,
+      // Dedicated production availability report sweep (#3300).
+      AVAILABILITY_REPORT_SWEEP_CRON,
     ]);
     expect(WRANGLER.env?.dev?.triggers?.crons).toEqual(["0 4 * * *"]);
   });

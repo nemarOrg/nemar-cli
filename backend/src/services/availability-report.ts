@@ -910,6 +910,15 @@ export async function runAvailabilitySummaryPasses(
 }
 
 /**
+ * The availability report sweep's own trigger (production's `[triggers]` in wrangler-sccn.toml),
+ * daily at 03:50 UTC (#3300). It ran in the shared 03:00 invocation until that invocation died of
+ * `exceededMemory` (128 MB): its manifest read and report write are the heaviest of the daily jobs,
+ * so it gets an invocation, and a memory allowance, to itself. Fifty minutes after the daily tick,
+ * which is done by then, and on a minute no other trigger uses.
+ */
+export const AVAILABILITY_REPORT_SWEEP_CRON = "50 3 * * *";
+
+/**
  * Cron-only wrapper (issue #1166, Option 2). `runAvailabilityReportSweep`
  * itself stays UNGUARDED on purpose: `POST
  * /admin/datasets/availability-report-sweep` calls it directly and is not
@@ -918,7 +927,7 @@ export async function runAvailabilitySummaryPasses(
  * `exemplarOrFragment()` carve-out (issue #1168) reaches the exemplar fleet
  * in addition to `nm099999`, since the fleet is inserted `is_sandbox = 1`
  * but is exempted from the sandbox exclusion via `is_exemplar = 1`. Only
- * the recurring daily-cron caller needs the production fence, so the guard
+ * the recurring scheduled caller needs the production fence, so the guard
  * lives here instead of inside the sweep -- guarding the sweep itself would
  * quietly take the admin route down outside production too.
  *
