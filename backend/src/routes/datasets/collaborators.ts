@@ -61,7 +61,7 @@ function grantBody(
     code: grant.code,
     message: grant.message,
     github_state: grant.githubState,
-    ...(grant.access !== undefined ? { access: grant.access } : {}),
+    ...(grant.access ? { access: grant.access } : {}),
     ...(grant.detail ? { detail: grant.detail } : {}),
     ...extra,
   };

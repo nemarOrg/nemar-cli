@@ -652,6 +652,18 @@ describe("POST /datasets/:id/invite, a grant that already has a row", () => {
     },
   );
 
+  test("a grant with no permission refuses re-invite without claiming a held tier", async () => {
+    seedExistingGrant();
+    db.query("DELETE FROM user_s3_permissions WHERE user_id = ?").run(inviteeId);
+
+    const res = await invite();
+    expect(res.status).toBe(409);
+    const body = await res.json();
+    expect(body).toMatchObject({ code: "collaborator_access_differs" });
+    expect(body).not.toHaveProperty("access");
+    expect(github.requests).toEqual([]);
+  });
+
   test("a concurrent tier change wins over a re-invite that already read the old tier", async () => {
     seedExistingGrant();
     github.addInvitation(dataset, INVITEE_LOGIN);
