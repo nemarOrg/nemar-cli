@@ -49,6 +49,7 @@ const BRANCH_TICKS: Readonly<Record<string, WorkerTick>> = {
   MESH_SYNC_CRON: "mesh",
   HELD_IMPORT_SWEEP_CRON: "import-release",
   RUNNER_FEED_CRON: "runner-feed",
+  AVAILABILITY_REPORT_SWEEP_CRON: "availability-report",
   AUTO_IMPORT_CRON: "30m",
 };
 /** The tick of everything outside a branch. */
@@ -370,6 +371,13 @@ describe("every job of scheduled() passes through beat", () => {
     expect(sites.filter((site) => site.tick === "runner-feed").map((site) => site.id)).toEqual([
       "compute-runner-feed",
     ]);
+  });
+
+  test("the availability report's trigger has only the availability report sweep", () => {
+    const { sites } = scan(SOURCE);
+    expect(
+      sites.filter((site) => site.tick === "availability-report").map((site) => site.id),
+    ).toEqual(["availability-report-sweep"]);
   });
 
   test("each branch's constant is a cron of its tick's trigger entry", () => {

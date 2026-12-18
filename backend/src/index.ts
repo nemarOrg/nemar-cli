@@ -69,7 +69,10 @@ import { accessReportsLogLine, runAccessReportCron } from "./services/access-att
 import { runAnonymitySweepCron } from "./services/anonymity-sweep";
 import { archiveRetrySweep } from "./services/archive-retry";
 import { AUTO_IMPORT_CRON, autoImportTick } from "./services/auto-import";
-import { runAvailabilityReportSweepCron } from "./services/availability-report";
+import {
+  AVAILABILITY_REPORT_SWEEP_CRON,
+  runAvailabilityReportSweepCron,
+} from "./services/availability-report";
 import { fetchAndSyncCitationCounts } from "./services/citation-counts-sync";
 import { runCollaboratorReconcile } from "./services/collaborator-reconcile";
 import {
@@ -1178,6 +1181,57 @@ const workerHandlers = recordHandlerFailures({
       }
       return;
     }
+    // #1041 (epic #1044): drain datasets whose per-file availability report is stale, on its own
+    // invocation (production's AVAILABILITY_REPORT_SWEEP_CRON) since #3300: its manifest read and
+    // report write are the heaviest of the daily jobs, and in the shared 03:00 invocation they
+    // ended every job with it (`exceededMemory`, 128 MB). It returns here, before the daily
+    // section. The archive-ready callback clears availability_report_at on every 'ready' build,
+    // which is the enqueue; without a drain those rows would stay stale forever, since nothing
+    // else stamps that column.
+    //
+    // PROD-ONLY: each candidate commits `.nemar/availability-report.json` to a real repo in the
+    // shared nemarDatasets org via createOrUpdateFile, so on a mirror D1 this would write to
+    // production dataset repos. It also has no dataset-id prefix filter. So it is not in
+    // staging's triggers or DEV_CRON_ALLOWLIST.
+    //
+    // Called via the Cron wrapper (#1166): the exported sweep itself is left unguarded because
+    // the admin backfill route calls it directly and needs it to keep working on staging, so the
+    // fence lives in runAvailabilityReportSweepCron instead. Kept inside this guard too, belt and
+    // braces.
+    //
+    // Self-limiting rather than exhaustive: capped at AVAILABILITY_REPORT_SWEEP_MAX (30) GitHub
+    // commits per run because a burst of writes trips GitHub's secondary rate limit on the shared
+    // PAT. It drains up to 30 a day and stamps the report only on success, so failures are
+    // retried on a later pass, after the candidates never tried (the attempt stamp). A large
+    // backlog is meant to be cleared with `nemar admin fleet sweep availability --all`, not by
+    // waiting on this.
+    if (event.cron === AVAILABILITY_REPORT_SWEEP_CRON) {
+      if (!isNonProductionEnv(env)) {
+        ctx.waitUntil(
+          beat("availability-report-sweep", () => runAvailabilityReportSweepCron(env))
+            .then((r) => {
+              // A null result means the wrapper's guard skipped the run and already logged it;
+              // sweepLogLines owns that decision so it can be tested without invoking
+              // scheduled(). See #1167 review.
+              const lines = sweepLogLines(
+                "availability-report-sweep",
+                r,
+                (r) =>
+                  `[availability-report-sweep] processed=${r.processed} written=${r.written} errors=${r.errors.length} manifestTooLarge=${r.errors.filter((e) => e.error.startsWith("manifest_too_large")).length} reportTooLarge=${r.errors.filter((e) => e.error.startsWith("report_too_large")).length} remaining=${r.remaining ?? "?"}`,
+              );
+              if (lines.info) console.log(lines.info);
+              for (const e of lines.errors) console.error(e);
+            })
+            .catch((err) =>
+              console.error(
+                "[availability-report-sweep] sweep failed:",
+                err instanceof Error ? (err.stack ?? err.message) : err,
+              ),
+            ),
+        );
+      }
+      return;
+    }
     // The dedicated triggers above return first. This branch keeps the daily jobs off
     // the frequent auto-import tick (#775). The tick
     // has no pace (ADR 0158): it sends what is eligible within GitHub's and OpenNeuro's rate
@@ -1991,51 +2045,6 @@ const workerHandlers = recordHandlerFailures({
             ),
         );
       }
-      // #1041 (epic #1044): drain datasets whose per-file availability report is
-      // stale. The archive-ready callback clears availability_report_at on every
-      // 'ready' build, which is the enqueue; without a drain those rows would
-      // stay stale forever, since nothing else stamps that column.
-      //
-      // PROD-ONLY: each candidate commits `.nemar/availability-report.json` to a
-      // real repo in the shared nemarDatasets org via createOrUpdateFile, so on
-      // a mirror D1 this would write to production dataset repos. It also has no
-      // dataset-id prefix filter, exactly like archiveRetrySweep above.
-      //
-      // Called via the Cron wrapper (#1166): the exported sweep itself is left
-      // unguarded because the admin backfill route calls it directly and needs
-      // it to keep working on staging, so the fence lives in
-      // runAvailabilityReportSweepCron instead. Kept inside this block too,
-      // belt and braces, exactly like archiveRetrySweep's own internal guard.
-      //
-      // Self-limiting rather than exhaustive: capped at
-      // AVAILABILITY_REPORT_SWEEP_MAX (30) GitHub commits per run because a
-      // burst of writes trips GitHub's secondary rate limit on the shared PAT.
-      // It drains up to 30/day and stamps only on success, so failures are
-      // retried on the next pass (see AVAILABILITY_REPORT_SWEEP_BASE_WHERE for
-      // rows the write refuses). A large backlog is meant to be cleared with
-      // `nemar admin fleet sweep availability --all`, not by waiting on this.
-      ctx.waitUntil(
-        beat("availability-report-sweep", () => runAvailabilityReportSweepCron(env))
-          .then((r) => {
-            // A null result means the wrapper's guard skipped the run and
-            // already logged it; sweepLogLines owns that decision so it can be
-            // tested without invoking scheduled(). See #1167 review.
-            const lines = sweepLogLines(
-              "availability-report-sweep",
-              r,
-              (r) =>
-                `[availability-report-sweep] processed=${r.processed} written=${r.written} errors=${r.errors.length} remaining=${r.remaining ?? "?"}`,
-            );
-            if (lines.info) console.log(lines.info);
-            for (const e of lines.errors) console.error(e);
-          })
-          .catch((err) =>
-            console.error(
-              "[availability-report-sweep] sweep failed:",
-              err instanceof Error ? (err.stack ?? err.message) : err,
-            ),
-          ),
-      );
       // Epic #1144 Phase 2 (#1146): backfill dataset-level recording
       // duration/count/channel-range stats from each dataset's zarr index.
       // PROD-ONLY BY DEFAULT per AGENTS.md, though this job's own writes are

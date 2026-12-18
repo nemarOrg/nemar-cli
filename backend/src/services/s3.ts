@@ -9,6 +9,7 @@
 import { createHash } from "node:crypto";
 import { AwsClient } from "aws4fetch";
 import { DERIVATIVE_FOLDER_RE } from "../../../shared/contract/derivatives.js";
+import { readCappedText } from "../lib/capped-read.js";
 import { escapeXml, unescapeXml } from "../lib/escape.js";
 import type { Bindings } from "../types/bindings.js";
 import {
@@ -290,6 +291,8 @@ export async function generateDatasetUploadUrls(
 async function* listObjectPages(
   options: PresignedUrlOptions,
   prefix: string,
+  /** When set, each page's request and body read is aborted after this many ms (#3300). */
+  pageTimeoutMs?: number,
 ): AsyncGenerator<string> {
   const { bucket, region, endpointUrl } = options;
   const aws = createS3Client(options);
@@ -313,7 +316,11 @@ async function* listObjectPages(
     );
     const url = `${origin}/?${params.toString()}`;
     const response = await aws.sign(url, { method: "GET" });
-    const res = await fetch(response);
+    // One signal per page, for the request and its body read.
+    const res = await fetch(
+      response,
+      pageTimeoutMs === undefined ? undefined : { signal: AbortSignal.timeout(pageTimeoutMs) },
+    );
 
     if (!res.ok) {
       throw new Error(`Failed to list objects: HTTP ${res.status}`);
@@ -525,6 +532,43 @@ export async function listObjectSizes(
     mergeObjectSizesPage(xml, prefix, sizes);
   }
   return sizes;
+}
+
+/** {@link listObjectSizeTally}'s answer: the kept entries, and the count and bytes of every object. */
+export interface ObjectSizeTally {
+  /** The objects `keep` accepted, prefix stripped, with their S3-reported sizes. */
+  sizes: Map<string, number>;
+  /** Every object listed under the prefix, kept or not (the prefix placeholder excluded). */
+  count: number;
+  /** The summed size of every object listed under the prefix, kept or not. */
+  bytes: number;
+}
+
+/**
+ * The full paginated listing of `prefix`, like {@link listObjectSizes}, but holding in memory only
+ * the objects `keep` accepts (called with the prefix-stripped key) and a running count and byte total
+ * of all of them. A caller that looks up only known keys holds those keys, not the whole listing
+ * (#3300: a whole `<id>/objects/` listing of a large deposit, held as one Map, is tens of megabytes
+ * of a Worker invocation's 128 MB, and the daily tick shares that one invocation's memory).
+ */
+export async function listObjectSizeTally(
+  options: PresignedUrlOptions,
+  prefix: string,
+  keep: (key: string) => boolean,
+  /** When set, each page's request and body read is aborted after this many ms. */
+  pageTimeoutMs?: number,
+): Promise<ObjectSizeTally> {
+  const tally: ObjectSizeTally = { sizes: new Map(), count: 0, bytes: 0 };
+  for await (const xml of listObjectPages(options, prefix, pageTimeoutMs)) {
+    const page = new Map<string, number>();
+    mergeObjectSizesPage(xml, prefix, page);
+    for (const [key, size] of page) {
+      tally.count++;
+      tally.bytes += size;
+      if (keep(key)) tally.sizes.set(key, size);
+    }
+  }
+  return tally;
 }
 
 export interface BoundedS3ObjectList {
@@ -744,7 +788,18 @@ export async function getManifest(
   datasetId: string,
   version: string,
 ): Promise<string | null> {
-  const fetched = await fetchManifestObject(options, datasetId, version);
+  const fetched = await fetchManifestOrThrow(options, datasetId, version);
+  return fetched.kind === "found" ? fetched.response.text() : null;
+}
+
+/** {@link fetchManifestObject}, with `unavailable` thrown as {@link getManifest} throws it. */
+async function fetchManifestOrThrow(
+  options: PresignedUrlOptions,
+  datasetId: string,
+  version: string,
+  signal?: AbortSignal,
+): Promise<Exclude<ManifestObjectFetch, ManifestUnavailable>> {
+  const fetched = await fetchManifestObject(options, datasetId, version, undefined, signal);
   if (fetched.kind === "unavailable") {
     if (fetched.reason === "signed-fallback-refused") {
       throw new S3ReadError(
@@ -755,7 +810,59 @@ export async function getManifest(
     }
     throw new Error(`Failed to get manifest: ${fetched.reason}`);
   }
-  return fetched.kind === "found" ? fetched.response.text() : null;
+  return fetched;
+}
+
+/** {@link getManifestCapped}'s answer when the manifest is larger than the cap: it was not read. */
+export interface ManifestTooLarge {
+  tooLarge: true;
+  /** The manifest's size from `Content-Length`, or null when S3 sent none (the cap was hit reading). */
+  bytes: number | null;
+}
+
+/**
+ * The body length a response's headers state for the bytes `text()` will decode, or null when they
+ * state none that can be trusted: no `Content-Length`, one that is not all digits (an empty header
+ * included), or a `Content-Encoding` other than `identity`, whose `Content-Length` counts the
+ * encoded bytes, not the decoded body (#3300).
+ */
+export function declaredBodyLength(headers: Headers): number | null {
+  const encoding = headers.get("content-encoding")?.trim().toLowerCase();
+  if (encoding && encoding !== "identity") return null;
+  const length = headers.get("content-length")?.trim();
+  if (length === undefined || !/^\d+$/.test(length)) return null;
+  return Number(length);
+}
+
+/**
+ * {@link getManifest} with a byte ceiling (#3300): a manifest over `maxBytes` is never held whole.
+ * A trusted `Content-Length` ({@link declaredBodyLength}) over the cap refuses it before any of the
+ * body is read (S3 always sends one); otherwise the read stops at the cap ({@link readCappedText}).
+ * `signal` bounds the request and the body read. Same `null` for absence and the same throws as
+ * {@link getManifest}.
+ */
+export async function getManifestCapped(
+  options: PresignedUrlOptions,
+  datasetId: string,
+  version: string,
+  maxBytes: number,
+  signal?: AbortSignal,
+): Promise<string | ManifestTooLarge | null> {
+  const fetched = await fetchManifestOrThrow(options, datasetId, version, signal);
+  if (fetched.kind !== "found") return null;
+  const declared = declaredBodyLength(fetched.response.headers);
+  if (declared !== null) {
+    if (declared > maxBytes) {
+      await fetched.response.body?.cancel().catch(() => {});
+      return { tooLarge: true, bytes: declared };
+    }
+    // Within the cap by its declared length: read it as one string. readCappedText holds the
+    // chunks, a joined copy and the decoded string at once, which measured about 17 MB more at
+    // the cap in workerd than this.
+    return fetched.response.text();
+  }
+  const text = await readCappedText(fetched.response, maxBytes);
+  return text === null ? { tooLarge: true, bytes: null } : text;
 }
 
 /**
@@ -799,6 +906,8 @@ export async function fetchManifestObject(
   datasetId: string,
   version: string,
   conditional?: { ifNoneMatch: string },
+  /** Bounds both requests and the caller's body read (#3300). */
+  signal?: AbortSignal,
 ): Promise<ManifestObjectFetch> {
   const { bucket, region, endpointUrl } = options;
   const versionTag = version.startsWith("v") ? version : `v${version}`;
@@ -813,7 +922,7 @@ export async function fetchManifestObject(
     ? { "If-None-Match": conditional.ifNoneMatch }
     : undefined;
 
-  let response = await fetch(url, headers ? { headers } : undefined);
+  let response = await fetch(url, headers || signal ? { headers, signal } : undefined);
   if (response.status === 403) {
     // An unsigned request cannot establish whether the key exists.
     // Retry as the Worker, which can read private and pre-publish manifests.
@@ -823,7 +932,7 @@ export async function fetchManifestObject(
     try {
       const aws = createS3Client(options);
       const signed = await aws.sign(url, { method: "GET", headers });
-      response = await fetch(signed);
+      response = await fetch(signed, signal ? { signal } : undefined);
     } catch (err) {
       // The retry could not be made at all: nothing was learned about the
       // object, so this is not absence (#1507).

@@ -143,8 +143,11 @@ mode = "smart"
 #                  invocation off the auto-import tick; it returns before the
 #                  daily section.
 #   "10,40 * * * *" runner feed -- production-only, with its own invocation.
+#   "50 3 * * *"   availability report sweep (AVAILABILITY_REPORT_SWEEP_CRON) --
+#                  production-only, its own invocation (#3300); it
+#                  returns before the daily section.
 [triggers]
-crons = ["0 3 * * *", "*/30 * * * *", "20 5 * * *", "15,45 * * * *", "10,40 * * * *"]
+crons = ["0 3 * * *", "*/30 * * * *", "20 5 * * *", "15,45 * * * *", "10,40 * * * *", "50 3 * * *"]
 
 # D1 Database (SCCN account)
 [[d1_databases]]
