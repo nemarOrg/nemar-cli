@@ -33,8 +33,9 @@ import {
 import { JobSpecSchema } from "../../shared/contract/compute";
 import { COMPUTE_PIPELINE_REFUSAL_STATUS } from "../../shared/contract/compute-admin";
 import { launchSpecFits } from "../../shared/contract/compute-launch";
-import { NON_DATASET_FAILURE_WORDS } from "../src/services/compute-pipeline";
+import { NON_DATASET_FAILURE_WORDS, syncPipelineStamps } from "../src/services/compute-pipeline";
 import { recordKey } from "../src/services/compute-records";
+import { sweepRunnerLeases } from "../src/services/compute-runner-queue";
 import {
   __resetInstallationTokenCacheForTests,
   __seedInstallationTokenCacheForTests,
@@ -51,6 +52,7 @@ import {
   ZARR_SOURCE_MAX_DELTA_PATHS,
   ZARR_SOURCE_MAX_GITHUB_REQUESTS,
   ZARR_SOURCE_REASONS,
+  ZARR_SOURCE_TREE_MAX_BYTES,
   checkZarrSource,
   isNemarOwnedMetadataPath,
 } from "../src/services/zarr-source-check";
@@ -234,6 +236,20 @@ const githubRequests = () => github.log.filter((r) => r.path.startsWith("/repos/
 const indexRequests = () => github.log.filter((r) => r.path.startsWith("/zarr-index/"));
 const treeRequests = () => githubRequests().filter((r) => r.path.includes("/git/trees/"));
 const contentsRequests = () => githubRequests().filter((r) => r.path.includes("/contents/"));
+
+function oversizedAttributeTree(): { body: unknown } {
+  // Exercise the HTTP body bound independently of GitHub's truncation flag.
+  const blob = { mode: "100644", type: "blob", sha: S, size: 120 };
+  const body = {
+    truncated: false,
+    tree: [
+      { path: ".gitattributes", ...blob },
+      ...Array.from({ length: 75_000 }, (_, i) => ({ path: `data/recording-${i}.tsv`, ...blob })),
+    ],
+  };
+  expect(Buffer.byteLength(JSON.stringify(body))).toBeGreaterThan(ZARR_SOURCE_TREE_MAX_BYTES);
+  return { body };
+}
 
 // --- (a) The verdict -----------------------------------------------------------------------------------------
 
@@ -494,11 +510,6 @@ describe("signal-neutral Zarr and serving-index paths", () => {
       { paths: [".gitattributes"] },
     ],
     [
-      "a truncated attribute tree",
-      [attributesEdit(".gitattributes", annexPatch)],
-      { paths: [".gitattributes"], truncated: true },
-    ],
-    [
       "an attribute tree naming 25 files",
       [attributesEdit(".gitattributes", annexPatch)],
       { paths: overAttributeLimit },
@@ -521,6 +532,106 @@ describe("signal-neutral Zarr and serving-index paths", () => {
         reason: "index_delta_unlisted",
       });
       expect(contentsRequests()).toEqual([]);
+    });
+  }
+
+  test("a truncated attribute tree is unverifiable before any contents reads", async () => {
+    const env = devEnv();
+    await dataset(env, { index: sizedServingIndex(S) });
+    github.compare(ID, T, S, { ...ahead(), files: [attributesEdit(".gitattributes", annexPatch)] });
+    github.tree(ID, S, { paths: [".gitattributes"], truncated: true });
+
+    expect(await checkZarrSource(env, ID, "v1.0.0")).toEqual({
+      ok: false,
+      code: "zarr_source_unverifiable",
+      reason: "index_delta_unlisted",
+    });
+    expect(contentsRequests()).toEqual([]);
+  });
+
+  test("an attribute tree over the byte bound is unverifiable before any contents reads", async () => {
+    const env = devEnv();
+    await dataset(env, { index: sizedServingIndex(S) });
+    github.compare(ID, T, S, { ...ahead(), files: [attributesEdit(".gitattributes", annexPatch)] });
+    github.tree(ID, S, oversizedAttributeTree());
+
+    expect(await checkZarrSource(env, ID, "v1.0.0")).toEqual({
+      ok: false,
+      code: "zarr_source_unverifiable",
+      reason: "index_delta_unlisted",
+    });
+    expect(contentsRequests()).toEqual([]);
+  });
+
+  test("dispatch with a truncated attribute tree leaves no failed stamp", async () => {
+    const env = devEnv();
+    await seedPipelinesAccount(env);
+    await fundPipelines(env);
+    await dataset(env, { index: sizedServingIndex(S) });
+    github.compare(ID, T, S, { ...ahead(), files: [attributesEdit(".gitattributes", annexPatch)] });
+    github.tree(ID, S, { paths: [".gitattributes"], truncated: true });
+
+    const result = await run(env);
+    const stamp = await env.DB.prepare(
+      "SELECT id FROM compute_pipeline_stamps WHERE dataset_id = ?1",
+    )
+      .bind(ID)
+      .first();
+    expect(stamp).toBeNull();
+    expect([result.status, result.body.code, result.body.reason]).toEqual([
+      503,
+      "zarr_source_unverifiable",
+      "index_delta_unlisted",
+    ]);
+    expect(contentsRequests()).toEqual([]);
+  });
+
+  for (const [description, tree] of [
+    ["a truncated attribute tree", () => ({ paths: [".gitattributes"], truncated: true })],
+    ["an attribute tree over the byte bound", oversizedAttributeTree],
+  ] as const) {
+    test(`stale runner replay with ${description} leaves its stamp dispatched`, async () => {
+      const env = devEnv();
+      await seedPipelinesAccount(env);
+      await dataset(env);
+      const dispatched = await run(env);
+      expect(dispatched.status).toBe(201);
+      const { job_id: jobId, stamp_id: stampId } = dispatched.body.results[0];
+
+      // Recreate a stale job whose dispatch created its rows but could not write its records.
+      await fx.harness.records.delete([
+        recordKey(jobId, "spec.json"),
+        recordKey(jobId, "identity.json"),
+      ]);
+      await env.DB.prepare(
+        `UPDATE compute_jobs SET records_written_at = NULL,
+           created_at = datetime('now', '-61 minutes') WHERE id = ?1`,
+      )
+        .bind(jobId)
+        .run();
+      const stamp = () =>
+        env.DB.prepare(
+          "SELECT id, state, refusal_code, job_id FROM compute_pipeline_stamps WHERE id = ?1",
+        )
+          .bind(stampId)
+          .first();
+      const original = { id: stampId, state: "dispatched", refusal_code: null, job_id: jobId };
+      expect(await stamp()).toEqual(original);
+
+      github.index(ID, sizedServingIndex(S));
+      github.compare(ID, T, S, {
+        ...ahead(),
+        files: [attributesEdit(".gitattributes", annexPatch)],
+      });
+      github.tree(ID, S, tree());
+
+      const swept = await sweepRunnerLeases(env);
+      const synced = await syncPipelineStamps(env);
+      expect(treeRequests()).toHaveLength(1);
+      expect(contentsRequests()).toEqual([]);
+      expect(await stamp()).toEqual(original);
+      expect(synced).toMatchObject({ examined: 1, failed: 0, errored: 0 });
+      expect(swept).toMatchObject({ replayed: 0, records_lost: 0, errors: 0 });
     });
   }
 
