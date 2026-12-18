@@ -35,6 +35,7 @@ import {
   buildZarrCatalog,
 } from "../src/services/zarr-catalog";
 import {
+  ZARR_FIDELITY_FETCH_TIMEOUT_MS,
   ZARR_FIDELITY_SWEEP_CANDIDATE_SQL,
   ZARR_FIDELITY_SWEEP_LOGIC_VERSION,
   ZARR_FIDELITY_SWEEP_REMAINING_SQL,
@@ -258,6 +259,13 @@ const indexFixtures = new Map<string, unknown>();
 const indexStatusOverrides = new Map<string, number>();
 const sidecarFixtures = new Map<string, string>();
 const sidecarStatusOverrides = new Map<string, number>();
+/** Index GETs that do not answer until the test releases them (#3300). */
+const indexHangs = new Map<string, Promise<void>>();
+/** Sidecar GETs (by `repo/commit/path`) whose answer sends its headers and part of the body,
+ *  then never finishes the body (#3300). */
+const sidecarBodyStalls = new Set<string>();
+/** Every index GET the fixture server received, by dataset id, in order. */
+const indexRequests: string[] = [];
 
 beforeAll(() => {
   server = Bun.serve({
@@ -275,6 +283,11 @@ beforeAll(() => {
         parts[parts.length - 1] === "index.json"
       ) {
         const datasetId = parts[0];
+        indexRequests.push(datasetId);
+        const hang = indexHangs.get(datasetId);
+        if (hang !== undefined) {
+          return hang.then(() => new Response("not found", { status: 404 }));
+        }
         const statusOverride = indexStatusOverrides.get(datasetId);
         if (statusOverride !== undefined) return new Response("error", { status: statusOverride });
         const body = indexFixtures.get(datasetId);
@@ -285,6 +298,16 @@ beforeAll(() => {
       if (parts[0] === ORG_NAME) {
         const [, repo, commit, ...rest] = parts;
         const key = `${repo}/${commit}/${rest.join("/")}`;
+        if (sidecarBodyStalls.has(key)) {
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode("name\ttype\n"));
+              },
+            }),
+            { status: 200 },
+          );
+        }
         const statusOverride = sidecarStatusOverrides.get(key);
         if (statusOverride !== undefined) return new Response("error", { status: statusOverride });
         const content = sidecarFixtures.get(key);
@@ -399,6 +422,9 @@ beforeEach(() => {
   indexStatusOverrides.clear();
   sidecarFixtures.clear();
   sidecarStatusOverrides.clear();
+  indexHangs.clear();
+  sidecarBodyStalls.clear();
+  indexRequests.length = 0;
   warnCalls = [];
   warnSpy = console.warn;
   console.warn = (...args: unknown[]) => {
@@ -2022,5 +2048,111 @@ describe("the fidelity verdict vector is pinned to the sweep logic version (#156
         ].join("\n"),
       );
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// #3300: a read that never finishes must neither hold the run nor hold the queue
+// ---------------------------------------------------------------------------
+
+describe("a read that never finishes (#3300)", () => {
+  /** A verifiable one-store dataset: the index, its channels.tsv and its eeg.json all answer. */
+  function seedVerifiable(id: string): void {
+    seedDataset(id, id);
+    indexFixtures.set(id, {
+      source_commit: COMMIT_A,
+      store_count: 1,
+      stores: [
+        {
+          path: "sub-01/eeg/sub-01_task-rest_eeg.set",
+          zarr: "z",
+          groups: [{ modality: "eeg", n_channels: 19, duration_s: 120, rate: 250 }],
+        },
+      ],
+    });
+    sidecarFixtures.set(
+      `${id}/${COMMIT_A}/sub-01/eeg/sub-01_task-rest_channels.tsv`,
+      channelsTsv(19),
+    );
+    sidecarFixtures.set(
+      `${id}/${COMMIT_A}/sub-01/eeg/sub-01_task-rest_eeg.json`,
+      eegJson(250, 120),
+    );
+  }
+
+  /** Holds `id`'s index GET open until the returned function is called. */
+  function hangIndex(id: string): () => void {
+    let release = () => {};
+    indexHangs.set(
+      id,
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    return () => release();
+  }
+
+  test("the attempt is stamped before the first read, so a run cut off mid-dataset still moves it behind the untried ones", async () => {
+    const stuck = "on803001";
+    const next = "on803002";
+    seedVerifiable(stuck);
+    seedVerifiable(next);
+    const release = hangIndex(stuck);
+
+    // A timeout far longer than the test: this pins the stamp's position, not the timeout.
+    const run = runZarrFidelitySweep(env(), { ...runOpts(), fetchTimeoutMs: 60_000 });
+    try {
+      for (let i = 0; i < 200 && !indexRequests.includes(stuck); i++) await Bun.sleep(5);
+      expect(indexRequests).toEqual([stuck]);
+
+      // The run is still inside `stuck` (its index GET has not answered). Were the invocation
+      // ended here, the next run must not pick `stuck` first again.
+      expect(attemptedAt(stuck)).not.toBeNull();
+      const order = db.query(ZARR_FIDELITY_SWEEP_CANDIDATE_SQL).all(25) as { dataset_id: string }[];
+      expect(order.map((r) => r.dataset_id)).toEqual([next, stuck]);
+    } finally {
+      release();
+      await run;
+    }
+  });
+
+  test("an index GET that never answers times out as that dataset's error, and the run goes on", async () => {
+    const stuck = "on803011";
+    const next = "on803012";
+    seedVerifiable(stuck);
+    seedVerifiable(next);
+    const release = hangIndex(stuck);
+    try {
+      const result = await runZarrFidelitySweep(env(), { ...runOpts(), fetchTimeoutMs: 200 });
+      expect(result.errors.map((e) => e.dataset_id)).toEqual([stuck]);
+      expect(result.errors[0].error).toStartWith("s3: ");
+      expect(result.errors[0].error.toLowerCase()).toContain("timed out");
+      expect(result.verified).toBe(1);
+      expect(row(next).zarr_verify_status).toBe("verified");
+      expect(row(stuck).zarr_verify_status).toBeNull();
+    } finally {
+      release();
+    }
+  });
+
+  test("a sidecar body that stalls times out as that dataset's error, never a rejection of the run", async () => {
+    const stalled = "on803021";
+    const next = "on803022";
+    seedVerifiable(stalled);
+    seedVerifiable(next);
+    sidecarBodyStalls.add(`${stalled}/${COMMIT_A}/sub-01/eeg/sub-01_task-rest_channels.tsv`);
+
+    const result = await runZarrFidelitySweep(env(), { ...runOpts(), fetchTimeoutMs: 200 });
+    expect(result.errors.map((e) => e.dataset_id)).toEqual([stalled]);
+    expect(result.errors[0].error).toStartWith("network error fetching ");
+    expect(result.errors[0].error.toLowerCase()).toContain("timed out");
+    expect(result.verified).toBe(1);
+    expect(row(next).zarr_verify_status).toBe("verified");
+    expect(row(stalled).zarr_verify_status).toBeNull();
+    expect(attemptedAt(stalled)).not.toBeNull();
+  });
+
+  test("the default per-fetch timeout is ten seconds", () => {
+    expect(ZARR_FIDELITY_FETCH_TIMEOUT_MS).toBe(10_000);
   });
 });
