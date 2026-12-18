@@ -9,9 +9,8 @@ import { CAPTURE_EMAIL } from "./helpers/cloudflare-email";
  * `hashApiKey`, and orcid-mock standing in for ORCID (only the "brand-new
  * ORCID account" cases need it, each with a record minted for it). No mocks.
  *
- * `authKeysRoutes` is mounted for parity with the app's real routing, even
- * though nothing in this file exercises `/auth/keys` -- that surface has
- * its own real-route coverage in api-keys-routes.test.ts.
+ * The key-list cases exercise both the self-service and admin routes against
+ * the same migrated database used by the device token grant.
  *
  * THREE THINGS THIS FILE CANNOT EXERCISE, BY CONSTRUCTION, NOT BY OMISSION
  * (`.rules/testing.md`: say so when real data cannot falsify a rule).
@@ -41,6 +40,8 @@ import {
   DEVICE_CODE_TTL_SECONDS,
   MACHINE_NAME_MAX_CHARS,
   MAX_LIVE_API_KEYS,
+  apiKeyCreateResponseSchema,
+  apiKeyListResponseSchema,
   deviceConfirmResponseSchema,
   deviceLookupResponseSchema,
   deviceRefusalResponseSchema,
@@ -49,6 +50,7 @@ import {
   deviceTokenSuccessSchema,
   normalizeUserCode,
 } from "../../shared/contract/device-auth.js";
+import { adminRoutes } from "../src/routes/admin";
 import { authRoutes } from "../src/routes/auth";
 import { authDeviceRoutes } from "../src/routes/auth-device";
 import { authKeysRoutes } from "../src/routes/auth-keys";
@@ -57,6 +59,7 @@ import { authWebRoutes } from "../src/routes/auth-web";
 import { userRoutes } from "../src/routes/users";
 import { hashDeviceCode } from "../src/services/device-auth";
 import { PENDING_COOKIE_NAME, STATE_COOKIE_NAME, encodeState } from "../src/services/orcid-auth";
+import { hashApiKey } from "../src/services/token";
 import { issueSession } from "../src/services/web-session";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
@@ -96,6 +99,7 @@ function env(): Bindings {
 beforeEach(() => {
   db = freshDb();
   app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+  app.route("/admin", adminRoutes);
   app.route("/auth", authRoutes);
   app.route("/auth", authWebRoutes);
   app.route("/auth", authOrcidRoutes);
@@ -750,10 +754,99 @@ describe("POST /auth/device/deny", () => {
 // token after confirm: the mint
 // --------------------------------------------------------------------------
 
+describe("live keys sharing a name", () => {
+  test("both lists count live keys for the account and keep unnamed keys separate", async () => {
+    const userId = seedUser("same-name@nemar.test");
+    const ownerId = seedUser("key-owner@nemar.test", { status: "approved" });
+    db.run("UPDATE users SET role = 'owner', service_access = 1 WHERE id = ?", [ownerId]);
+    const ownerKey = "nm_fixture_owner0123456789abcdef";
+    db.run(
+      "INSERT INTO tokens (user_id, api_key_hash, api_key_prefix, name) VALUES (?, ?, ?, 'm1')",
+      [ownerId, await hashApiKey(ownerKey), ownerKey.slice(0, 11)],
+    );
+
+    const fixtures = [
+      { id: 1001, name: "m1", count: 3 },
+      { id: 1002, name: "m1", count: 3 },
+      { id: 1003, name: "m1", count: 3 },
+      { id: 1004, name: "m2", count: 1 },
+      { id: 1005, name: null, count: 1 },
+      { id: 1006, name: null, count: 1 },
+      { id: 1007, name: "#1005", count: 1 },
+      { id: 1008, name: "m1", count: null, revokedAt: "2020-01-01" },
+      { id: 1009, name: "m1", count: null, expiresAt: "2020-01-01" },
+    ];
+    for (const { id, name, revokedAt, expiresAt } of fixtures) {
+      db.run(
+        "INSERT INTO tokens (id, user_id, api_key_hash, api_key_prefix, name, revoked_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [
+          id,
+          userId,
+          `fixture-hash-${id}`,
+          "nm_fixture",
+          name,
+          revokedAt ?? null,
+          expiresAt ?? null,
+        ],
+      );
+    }
+
+    const cookie = await sessionCookie(userId);
+    const expected = fixtures
+      .filter(({ count }) => count !== null)
+      .map(({ id, count }) => [id, count]);
+    for (const [path, headers] of [
+      ["/auth/keys", new Headers({ Cookie: cookie, Origin: ORIGIN })],
+      ["/admin/users/same-name/keys", new Headers({ Authorization: `Bearer ${ownerKey}` })],
+    ] as const) {
+      const response = await app.request(path, { headers }, env());
+      expect(response.status).toBe(200);
+      const { keys } = apiKeyListResponseSchema.parse(await response.json());
+      expect(keys.sort((a, b) => a.id - b.id).map((key) => [key.id, key.name_live_count])).toEqual(
+        expected,
+      );
+    }
+
+    const { deviceCode, userCode } = await startCode("m1");
+    expect((await confirm(userCode, cookie)).status).toBe(200);
+    const minted = await pollToken(deviceCode);
+    expect(minted.status).toBe(200);
+    expect(deviceTokenSuccessSchema.parse(await minted.json()).key.name_live_count).toBe(4);
+
+    const selfService = await app.request(
+      "/auth/keys",
+      {
+        method: "POST",
+        headers: { Cookie: cookie, Origin: ORIGIN, "content-type": "application/json" },
+        body: JSON.stringify({ name: "m1" }),
+      },
+      env(),
+    );
+    expect(selfService.status).toBe(200);
+    expect(apiKeyCreateResponseSchema.parse(await selfService.json()).key.name_live_count).toBe(5);
+
+    const serviceId = seedUser("same-name-service@nemar.test", { accountKind: "service" });
+    db.run(
+      "INSERT INTO tokens (user_id, api_key_hash, api_key_prefix, name) VALUES (?, ?, ?, 'm1')",
+      [serviceId, "fixture-service-hash", "nm_fixture"],
+    );
+    const adminMint = await app.request(
+      "/admin/users/same-name-service/keys",
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${ownerKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ name: "m1" }),
+      },
+      env(),
+    );
+    expect(adminMint.status).toBe(200);
+    expect(apiKeyCreateResponseSchema.parse(await adminMint.json()).key.name_live_count).toBe(2);
+  });
+});
+
 describe("POST /auth/device/token after confirm", () => {
   async function seedExistingKey(userId: number): Promise<string> {
     const apiKey = "nm_preexisting0123456789abcdefghijklmno";
-    const { hashApiKey } = await import("../src/services/token");
     const hash = await hashApiKey(apiKey);
     db.run("INSERT INTO tokens (user_id, api_key_hash, api_key_prefix, name) VALUES (?, ?, ?, ?)", [
       userId,

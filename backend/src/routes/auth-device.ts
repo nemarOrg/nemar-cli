@@ -62,6 +62,7 @@ import {
   type DeviceCodeRow,
   HTTP_STATUS_FOR_REFUSAL,
   KEY_BY_HASH_SQL,
+  KEY_NAME_LIVE_COUNT_SQL,
   LIVE_KEY_COUNT_SQL,
   USER_BLOCK_FOR_DEVICE_TOKEN_SQL,
   accountRefusal,
@@ -312,9 +313,9 @@ authDeviceRoutes.post("/device/token", zValidator("json", deviceTokenBodySchema)
   // `changes` is the only trustworthy signal, gated on `EXISTS` against the
   // hash this route just generated.
   //
-  // The two read-backs run INSIDE this same batch. D1 (and the `realD1`
-  // test double) run a batch as one transaction, so both SELECTs see the
-  // INSERT's row, and if anything after the batch throws, nothing in it
+  // The read-backs run INSIDE this same batch. D1 (and the `realD1`
+  // test double) run a batch as one transaction, so the SELECTs see the
+  // new key, and if anything after the batch throws, nothing in it
   // was ever committed -- the CLI simply polls again for a code that is
   // still perfectly usable, rather than this route minting a key it then
   // fails to hand back.
@@ -325,6 +326,7 @@ authDeviceRoutes.post("/device/token", zValidator("json", deviceTokenBodySchema)
     db.prepare(DEVICE_MINT_CONSUME_SQL).bind(apiKeyHash, hash, apiKeyHash),
     db.prepare(KEY_BY_HASH_SQL).bind(apiKeyHash),
     db.prepare(USER_BLOCK_FOR_DEVICE_TOKEN_SQL).bind(row.user_id),
+    db.prepare(KEY_NAME_LIVE_COUNT_SQL).bind(row.user_id, row.machine_name),
   ]);
 
   const consumeResult = results[1];
@@ -360,7 +362,8 @@ authDeviceRoutes.post("/device/token", zValidator("json", deviceTokenBodySchema)
         }
       | undefined;
 
-    if (!keyRow || !userRow) {
+    const nameLiveCount = results[4]?.results?.[0]?.n;
+    if (!keyRow || !userRow || typeof nameLiveCount !== "number" || nameLiveCount < 1) {
       // Impossible inside one committed transaction: the INSERT just wrote
       // the tokens row this SELECT reads back by the very hash it inserted,
       // and `row.user_id` is the same account the mint's WHERE clause just
@@ -368,7 +371,7 @@ authDeviceRoutes.post("/device/token", zValidator("json", deviceTokenBodySchema)
       console.error(
         `[auth-device] canary: mint committed (user_code=${row.user_code}, ` +
           `hash prefix ${hash.slice(0, 8)}, user_id=${row.user_id}) but a read-back inside ` +
-          `the same batch came back empty (key=${Boolean(keyRow)}, user=${Boolean(userRow)})`,
+          `the same batch came back empty (key=${Boolean(keyRow)}, user=${Boolean(userRow)}, name count=${nameLiveCount})`,
       );
       throw new Error("device token mint committed but its read-back was empty");
     }
@@ -391,7 +394,7 @@ authDeviceRoutes.post("/device/token", zValidator("json", deviceTokenBodySchema)
 
     const body: DeviceTokenSuccess = {
       api_key: apiKey,
-      key: buildApiKeySummary(keyRow, true),
+      key: buildApiKeySummary({ ...keyRow, name_live_count: nameLiveCount }, true),
       user: {
         username: userRow.username,
         email: userRow.email,

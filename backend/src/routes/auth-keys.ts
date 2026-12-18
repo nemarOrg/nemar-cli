@@ -38,6 +38,7 @@ import {
   KEY_BY_HASH_SQL,
   KEY_LIST_SQL,
   KEY_MINT_SQL,
+  KEY_NAME_LIVE_COUNT_SQL,
   KEY_REVOKE_BY_HASH_SQL,
   KEY_REVOKE_BY_ID_SQL,
   KEY_ROW_BY_HASH_FOR_USER_SQL,
@@ -116,6 +117,7 @@ authKeysRoutes.get("/keys", webSessionMiddleware, async (c) => {
     created_at: string;
     last_used_at: string | null;
     api_key_hash: string;
+    name_live_count: number;
   }>();
 
   const keys: ApiKeySummary[] = rows.results.map((r) =>
@@ -177,6 +179,7 @@ authKeysRoutes.post(
     const results = await db.batch<Record<string, unknown>>([
       db.prepare(KEY_MINT_SQL).bind(actor.id, hash, apiKeyPrefix, name, actor.id),
       db.prepare(KEY_BY_HASH_SQL).bind(hash),
+      db.prepare(KEY_NAME_LIVE_COUNT_SQL).bind(actor.id, name),
     ]);
     const mintResult = results[0];
     if ((mintResult?.meta?.changes ?? 0) === 0) {
@@ -192,11 +195,12 @@ authKeysRoutes.post(
           last_used_at: string | null;
         }
       | undefined;
-    if (!keyRow) {
+    const nameLiveCount = results[2]?.results?.[0]?.n;
+    if (!keyRow || typeof nameLiveCount !== "number" || nameLiveCount < 1) {
       // Impossible inside one committed transaction: the INSERT just wrote
       // the row this SELECT reads back by the very hash it inserted.
       console.error(
-        `[auth-keys] canary: KEY_MINT_SQL committed for user_id=${actor.id} but its read-back inside the same batch came back empty`,
+        `[auth-keys] canary: KEY_MINT_SQL committed for user_id=${actor.id} but the same batch returned no key or an invalid name count (${nameLiveCount})`,
       );
       throw new Error("key mint committed but its read-back was empty");
     }
@@ -214,7 +218,7 @@ authKeysRoutes.post(
     const body: ApiKeyCreateResponse = {
       api_key: apiKey,
       // A key just minted is never the one that authenticated THIS request.
-      key: buildApiKeySummary(keyRow, false),
+      key: buildApiKeySummary({ ...keyRow, name_live_count: nameLiveCount }, false),
     };
     return c.json(body);
   },

@@ -33,6 +33,7 @@ import {
   HTTP_STATUS_FOR_REFUSAL,
   KEY_BY_HASH_SQL,
   KEY_LIST_SQL,
+  KEY_NAME_LIVE_COUNT_SQL,
   KEY_REVOKE_BY_ID_SQL,
   KEY_ROW_BY_ID_FOR_USER_SQL,
   accountLivenessRefusal,
@@ -113,6 +114,7 @@ export function registerUserKeyRoutes(admin: AdminRouter): void {
       const results = await db.batch<Record<string, unknown>>([
         db.prepare(ADMIN_KEY_MINT_SQL).bind(target.id, hash, apiKeyPrefix, name, target.id),
         db.prepare(KEY_BY_HASH_SQL).bind(hash),
+        db.prepare(KEY_NAME_LIVE_COUNT_SQL).bind(target.id, name),
       ]);
       const mintResult = results[0];
       if ((mintResult?.meta?.changes ?? 0) === 0) {
@@ -131,11 +133,12 @@ export function registerUserKeyRoutes(admin: AdminRouter): void {
             last_used_at: string | null;
           }
         | undefined;
-      if (!keyRow) {
+      const nameLiveCount = results[2]?.results?.[0]?.n;
+      if (!keyRow || typeof nameLiveCount !== "number" || nameLiveCount < 1) {
         // Impossible inside one committed transaction: the INSERT just wrote
         // the row this SELECT reads back by the very hash it inserted.
         console.error(
-          `[admin-user-keys] canary: ADMIN_KEY_MINT_SQL committed for user_id=${target.id} but its read-back inside the same batch came back empty`,
+          `[admin-user-keys] canary: ADMIN_KEY_MINT_SQL committed for user_id=${target.id} but the same batch returned no key or an invalid name count (${nameLiveCount})`,
         );
         throw new Error("admin key mint committed but its read-back was empty");
       }
@@ -161,7 +164,7 @@ export function registerUserKeyRoutes(admin: AdminRouter): void {
         api_key: apiKey,
         // Minted for another account, so it is never the key that
         // authenticated THIS (the owner's own) request.
-        key: buildApiKeySummary(keyRow, false),
+        key: buildApiKeySummary({ ...keyRow, name_live_count: nameLiveCount }, false),
       });
     },
   );
@@ -187,6 +190,7 @@ export function registerUserKeyRoutes(admin: AdminRouter): void {
       created_at: string;
       last_used_at: string | null;
       api_key_hash: string;
+      name_live_count: number;
     }>();
 
     // Never "current": this lists the TARGET account's keys, and none of

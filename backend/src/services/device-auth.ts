@@ -377,6 +377,7 @@ export function buildApiKeySummary(
   row: {
     id: number;
     name: string | null;
+    name_live_count: number;
     prefix: string;
     created_at: string;
     last_used_at: string | null;
@@ -386,6 +387,7 @@ export function buildApiKeySummary(
   return {
     id: row.id,
     name: row.name,
+    name_live_count: row.name_live_count,
     prefix: row.prefix,
     created_at: row.created_at,
     last_used_at: row.last_used_at,
@@ -510,6 +512,12 @@ export const DEVICE_MINT_CONSUME_SQL = `UPDATE device_codes
 export const LIVE_KEY_COUNT_SQL = `SELECT COUNT(*) AS n FROM tokens
    WHERE user_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > datetime('now'))`;
 
+/** Count keys with a given name using the same live predicate as
+ *  {@link LIVE_KEY_COUNT_SQL}. Binds: userId, name. */
+export const KEY_NAME_LIVE_COUNT_SQL = `SELECT COUNT(*) AS n FROM tokens
+   WHERE user_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > datetime('now'))
+     AND name = ?`;
+
 /** The account fields {@link accountRefusal} / {@link accountLivenessRefusal}
  *  need to run outside of a mint statement's own WHERE clause -- read by
  *  {@link readDeviceAuthAccount}. Binds: userId. A NULL row (no such user) is
@@ -593,8 +601,10 @@ export const KEY_BY_HASH_SQL = `SELECT id, name, api_key_prefix AS prefix, creat
 /** `GET /auth/keys`: every live key for the account, newest first. Binds:
  *  userId. Carries `api_key_hash` ONLY so the route can compare it against
  *  the presenting bearer's hash to mark `current`; the route must never
- *  serialize this column into the response. */
-export const KEY_LIST_SQL = `SELECT id, name, api_key_prefix AS prefix, created_at, last_used_at, api_key_hash
+ *  serialize this column into the response. Uses the same live predicate as
+ *  {@link LIVE_KEY_COUNT_SQL}. Each unnamed key has its own partition. */
+export const KEY_LIST_SQL = `SELECT id, name, api_key_prefix AS prefix, created_at, last_used_at, api_key_hash,
+       COUNT(*) OVER (PARTITION BY name, CASE WHEN name IS NULL THEN id END) AS name_live_count
    FROM tokens
   WHERE user_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > datetime('now'))
   ORDER BY created_at DESC`;
