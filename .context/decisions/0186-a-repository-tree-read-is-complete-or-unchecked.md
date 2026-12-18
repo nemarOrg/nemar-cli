@@ -36,6 +36,7 @@ An unknown higher-priority path stops a fallback lookup.
 - The DOI refresh returns 503 for unknown source metadata. The per-version refresh skips affected versions with a warning. Publication fails the affected step when a required description is unknown. Concept DOI creation reads the optional DOI enrichment by exact path when the listing cannot answer, keeping `.nemar/metadata.json` ahead of `nemar_metadata.json`.
 - Repository metadata reads report their existing fallback warnings. Enrichment commits leave `.bidsignore` alone when its path is unknown and report the read error.
 - The README badge step lists only the root and refuses a truncated root listing.
+- A Zarr runner replay with a truncated or oversized attribute tree stays dispatched and is retried every five minutes. An unchecked tree cannot fail the dataset.
 - Reindex and enrichment continue when a tree is unchecked. Independent BIDS statistics and a real participants file can still supply values. The writers use `COALESCE` to preserve stored subject count, modalities and tasks when those measurements are missing. Enrichment skips participant generation and reads exact source paths when a lookup is unknown.
 
 The lead's read-only measurement of published and pending datasets is pending.

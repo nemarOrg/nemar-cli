@@ -694,9 +694,13 @@ export const COMPUTE_SERVING_INDEX_MAX_BYTES = 64 * 1024 * 1024;
  * tag is staged when that commit is ahead of the tag by NEMAR-owned metadata only (ADR 0144); otherwise the word
  * says why not: `index_behind_tag` (the tag is ahead of the index's commit), `index_diverged` (neither contains
  * the other, or the repository does not have the index's commit), `index_content_changed` (a path between them
- * is not NEMAR-owned metadata), `index_delta_unlisted` (GitHub lists too many changed files to show them all).
+ * is not NEMAR-owned metadata), `index_delta_unlisted` (the full delta could not be established within the
+ * listing and file limits). For the Zarr source check, a truncated or oversized recursive attribute listing
+ * is unverifiable with this word. A complete listing or compare naming more attribute files than NEMAR reads
+ * is a mismatch with the same word.
  * `source_commit_differs` is the word ADR 0141 recorded before the comparison existed. The others say the index or
- * GitHub could not be read, or the copy could not be kept.
+ * GitHub could not be read, or the copy could not be kept. For serving-index staging, each reason records an
+ * absent index, so the job can proceed without a staging fault.
  */
 export const SERVING_INDEX_ABSENT_REASONS = [
   "no_index",
