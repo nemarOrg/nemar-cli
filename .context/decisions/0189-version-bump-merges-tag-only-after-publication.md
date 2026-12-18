@@ -47,8 +47,9 @@ The unchanged publication orchestrator makes the first tag at the commit it publ
 Repair an early tag before restarting its failed publication review.
 Overriding `version_already_released` would keep the tag on its earlier commit.
 
-When the Worker gives no verdict, the gate fails closed and the run fails without a separate
-notification or sweep.
+When the Worker gives no verdict, the gate fails closed and the run fails.
+That failed run raises no notification of its own;
+a merge whose `run-pr-merge` never started at all is caught by the daily sweep in the amendment below.
 Once the Worker answers, rerun the failed `run-pr-merge` job in `nemarDatasets/.github` with
 `gh run rerun <run-id> -R nemarDatasets/.github --failed`.
 
@@ -57,6 +58,33 @@ Merge it in the same 0.10.77 release sitting, after the production Worker deploy
 and after confirming `/health` reports 0.10.77 and the unauthenticated gate answers 401.
 An earlier workflow merge would receive 404 and block all merge-driven tags.
 Reverting the central workflow PR restores the prior tagging behavior.
+
+## Amendment of 2026-12-18: a daily sweep catches a merge whose handler never ran
+
+A dataset repository's merge shim can end without starting `run-pr-merge`
+(nemarDatasets/nm000103#2 ended `startup_failure` on 2026-12-16),
+and then nothing tags, releases or mints a DOI for the merge, and nothing says so (issue #3228).
+Once a day, in production only, `sweepUntaggedMerges` (`backend/src/services/pr-merge-tag-sweep.ts`)
+reads the org's pull requests merged into `main` between 30 minutes and 72 hours ago
+and reports each published dataset whose `main` still holds the merge commit
+and whose `v<Version>` tag does not exist,
+with one `pr_merge_untagged` audit row and its summary log line.
+A dataset with no catalog row or no publication evidence is not published for the sweep: it never fails open.
+Dev-owned ids and `nm099999` are never read.
+
+It dispatches `run-pr-merge` only while the owner's switch `PR_MERGE_TAG_SWEEP_DISPATCH_ENABLED` is exactly `"1"`,
+and that switch is set in no table of `backend/wrangler-sccn.toml`
+(`backend/test/pr-merge-tag-sweep-switch-flag.test.ts` fails a change that sets it).
+**Every dispatch mints a version DOI that cannot be withdrawn**, which is why the switch is the owner's.
+A dispatch is allowed only when `main`'s head equals the pull request's `merge_commit_sha`,
+because the central workflow tags the head it checks out from `main`;
+a `main` that has moved is reported as `moved` and never dispatched.
+
+The caps: at most 40 candidates and 5 dispatches a run,
+and at most 2 dispatches a merge, counted from its `pr_merge_redispatch` audit rows, failed sends included.
+A send is tried at most twice, so a merge receives at most 4 dispatch requests;
+`run-pr-merge` is safe to repeat, because it creates the tag only when it does not exist.
+A failed token or search makes the sweep's heartbeat read failed.
 
 ## Alternatives considered
 

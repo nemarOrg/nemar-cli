@@ -118,6 +118,8 @@ Compute crons are production-only (ADR 0118).
 
 `CENTRAL_CHECK_DISPATCH` is the owner's switch. `backend/test/central-check-dispatch-flag.test.ts` fails any other change.
 
+`PR_MERGE_TAG_SWEEP_DISPATCH_ENABLED` is the owner's; `backend/test/pr-merge-tag-sweep-switch-flag.test.ts` fails a change that sets it.
+
 ### Account copy and the profile-gap matrix are declared once
 
 Every sentence about tiers, upload access or a missing field comes from [`shared/contract/account-copy.ts`](shared/contract/account-copy.ts),

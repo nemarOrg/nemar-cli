@@ -1,4 +1,18 @@
-/** CI TIER: unit-pure. Reads and parses the checked-in Worker configuration. */
+/**
+ * The merge tag sweep's owner switch, `PR_MERGE_TAG_SWEEP_DISPATCH_ENABLED`, appears in no table of
+ * `backend/wrangler-sccn.toml` (the ADR "A Version-bump merge tags only a dataset that has been
+ * published, and an early tag is removed by an audited admin route", amendment of 2026-12-18). With it
+ * exactly "1" the sweep dispatches `run-pr-merge`, and every dispatch mints a version DOI that cannot be
+ * withdrawn, so only the owner sets it, in a reviewed pull request that edits this test.
+ *
+ * The test reads the real file, parses it with Bun's TOML parser and walks every table, arrays of tables
+ * included, so a name misplaced under another table fails too. It covers the file and nothing else: a
+ * Worker secret of the same name also takes effect and does not show in the file, so a green run here is
+ * not proof that the switch is off in an environment; the sweep's summary line, when it prints, carries
+ * `dispatch_enabled=` with what the Worker reads, and each `pr_merge_untagged` audit row records it.
+ *
+ * CI TIER: unit-pure. Reads and parses the checked-in Worker configuration.
+ */
 
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
