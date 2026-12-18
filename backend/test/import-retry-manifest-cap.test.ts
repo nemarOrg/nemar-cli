@@ -27,6 +27,7 @@ import {
   type ScheduledVerify,
   VERIFY_CLAIM_DEFER_MS,
   reclassifyCompleteRows,
+  sweepImportRetries,
   verifyClaimedRow,
 } from "../src/services/import-retry";
 import type { Bindings } from "../src/types/bindings";
@@ -233,6 +234,56 @@ describe("the retry and blocklist lanes' claimed read", () => {
       errors.mockRestore();
     }
     expect(jobRow().next_retry_at).toBe(PAST);
+  });
+});
+
+describe("the claimed read keeps a concurrent write", () => {
+  test("a next_retry_at written between the claim and the release survives the release", async () => {
+    const NOW = Date.parse("2026-12-18T03:00:00Z");
+    job("incomplete", "2026-12-01 00:00:00");
+    // Another writer (a dispatch's retry claim, say) moves next_retry_at while the read is open.
+    onManifestRead = () => {
+      db.run("UPDATE import_jobs SET next_retry_at = '2026-12-25 00:00:00' WHERE dataset_id = ?", [
+        ID,
+      ]);
+    };
+    expect((await verifyClaimedRow(prod(), ID, NOW, "verify", realRead))?.complete).toBe(true);
+    expect(jobRow().next_retry_at).toBe("2026-12-25 00:00:00");
+  });
+});
+
+describe("sweepImportRetries reads both of its lanes through the claimed read", () => {
+  test("a retry-lane row and a blocklisted row, both over the cap, each keep the claim", async () => {
+    const BLOCKED = "on000702";
+    db.run(
+      `INSERT INTO datasets (dataset_id, name, owner_user_id, github_repo, is_sandbox, latest_version_doi)
+       VALUES (?, ?, 1, ?, 0, ?)`,
+      [BLOCKED, BLOCKED, `nemarDatasets/${BLOCKED}`, `10.82901/nemar.${BLOCKED}.v1.0.0`],
+    );
+    job("incomplete", "2026-12-01 00:00:00");
+    db.run(
+      `INSERT INTO import_jobs (dataset_id, source, source_id, stage, status, blocklisted, next_retry_at)
+       VALUES (?, 'openneuro', 'ds000702', 'finalize', 'incomplete', 1, '2026-12-01 00:00:00')`,
+      [BLOCKED],
+    );
+    manifest = overCap;
+    const errors = spyOn(console, "error").mockImplementation(() => {});
+    const logs = spyOn(console, "log").mockImplementation(() => {});
+    const started = Date.now();
+    try {
+      await sweepImportRetries(prod(), { verify: realRead });
+    } finally {
+      errors.mockRestore();
+      logs.mockRestore();
+    }
+    const next = (id: string) =>
+      Date.parse(
+        `${(db.query("SELECT next_retry_at AS at FROM import_jobs WHERE dataset_id = ?").get(id) as { at: string }).at.replace(" ", "T")}Z`,
+      );
+    // Both deferred by the claim, which a refusal keeps: neither is first on the next tick.
+    for (const id of [ID, BLOCKED]) {
+      expect(next(id)).toBeGreaterThanOrEqual(started - 1_000 + VERIFY_CLAIM_DEFER_MS);
+    }
   });
 });
 

@@ -537,10 +537,15 @@ export type ScheduledVerify = (
 
 /**
  * The reclassify lane's claim, written BEFORE the row's bucket read (#3300): the row's own check
- * stamp, which is what makes it a candidate (`integrity_checked_at IS NULL`). A row whose read ends
- * the run, or is refused as `manifest_too_large`, keeps it and so cannot hold the front of the
- * lane; a row that settles writes it again; any other outcome releases it
- * ({@link RECLASSIFY_RELEASE_SQL}), so a read that failed is retried next tick as before.
+ * stamp, which is what makes it a candidate (`integrity_checked_at IS NULL`). A row that settles
+ * writes it again; an ordinary failure releases it ({@link RECLASSIFY_RELEASE_SQL}), so the read is
+ * retried next tick as before. A row whose read ends the run, or is refused as
+ * `manifest_too_large`, keeps it: this lane never re-reads that row, permanently, so it cannot hold
+ * the front of the lane. Its `complete` status stands unverified here. The backstop is the
+ * operator-run data-integrity sweep (`nemar admin fleet sweep data-integrity`, `POST
+ * /admin/datasets/data-integrity-sweep`), which reads uncapped in a request's own invocation; for
+ * the largest manifests (over about 50,000 files) that read is itself past 128 MB, so those rows
+ * have no automatic re-check at all (the gap #3303 tracks for the availability report).
  */
 export const RECLASSIFY_CLAIM_SQL =
   "UPDATE import_jobs SET integrity_checked_at = datetime('now') WHERE dataset_id = ? AND integrity_checked_at IS NULL";
@@ -714,7 +719,7 @@ async function reclassifyOne(
   } catch (err) {
     if (err instanceof ManifestTooLargeError) {
       console.error(
-        `[import-retry] reclassify for ${datasetId}: ${err.message}; left complete and unchecked`,
+        `[import-retry] reclassify for ${datasetId}: ${err.message}; left complete, its check stamp kept, so this lane does not read it again`,
       );
       return "manifest_too_large";
     }
@@ -1341,13 +1346,18 @@ export async function runDailyRetryTick(
  * shared nemarDatasets org, so it must never run off-prod even if the cron
  * allowlist in index.ts is ever miswired.
  */
-export async function sweepImportRetries(env: Bindings): Promise<void> {
+export async function sweepImportRetries(
+  env: Bindings,
+  /** The bucket read of every lane: the real one, or, in a test, the same read over a stand-in.
+   *  Every real caller omits it. */
+  deps: { verify?: ScheduledVerify } = {},
+): Promise<void> {
   if (isNonProductionEnv(env)) {
     console.log("[import-retry] sweepImportRetries skipped (non-production)");
     return;
   }
 
-  const reclassified = await reclassifyCompleteRows(env);
+  const reclassified = await reclassifyCompleteRows(env, RECLASSIFY_BATCH, deps);
 
   const now = Date.now();
   const nowSql = nowSqlite(now);
@@ -1368,7 +1378,7 @@ export async function sweepImportRetries(env: Bindings): Promise<void> {
 
   const inputs: RetryCandidateInput[] = [];
   for (const row of candidateRows) {
-    const verified = await verifyClaimedRow(env, row.dataset_id, now, "verify");
+    const verified = await verifyClaimedRow(env, row.dataset_id, now, "verify", deps.verify);
     if (verified === null) continue;
     // Stamp datasets/dataset_versions HERE, for every candidate regardless of
     // which decision it ends up with (#980 review fix): stamping only on the
@@ -1420,7 +1430,13 @@ export async function sweepImportRetries(env: Bindings): Promise<void> {
   }
   let blocklistRecovered = 0;
   for (const row of recheckRows) {
-    const verified = await verifyClaimedRow(env, row.dataset_id, now, "blocklist recheck verify");
+    const verified = await verifyClaimedRow(
+      env,
+      row.dataset_id,
+      now,
+      "blocklist recheck verify",
+      deps.verify,
+    );
     if (verified === null) continue;
     // Same stamp as the reclassify/recover paths above (#980): a blocklisted
     // row un-parking here is exactly as informative as any other recover, and
