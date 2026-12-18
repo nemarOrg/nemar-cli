@@ -8921,14 +8921,25 @@ addApplyOption(
         const scan = await doctorScan({ check, datasetId });
         findings = scan.results[check]?.findings ?? [];
       } catch (err) {
-        spinner.fail("Doctor scan failed");
-        console.error(chalk.red(errorDetail(err)));
+        const message = errorDetail(err);
+        if (options.json) {
+          spinner.stop();
+          await writeJson({ error: message }, 2);
+        } else {
+          spinner.fail("Doctor scan failed");
+          console.error(chalk.red(message));
+        }
         process.exit(1);
         return;
       }
       if (findings.length === 0) {
         spinner.succeed(`${check}: nothing to fix`);
-        if (options.json) await writeJson({ check, total: 0, results: [] }, 2);
+        if (options.json) {
+          await writeJson(
+            { check, total: 0, fixed: 0, skipped: 0, failed: 0, resolved: 0, results: [] },
+            2,
+          );
+        }
         return;
       }
       spinner.stop();
@@ -8951,17 +8962,21 @@ addApplyOption(
         {
           onDataset: (id, perDataset) => {
             spinner.stop();
-            if (!options.json && perDataset.length === 0) {
-              console.log(`  resolved ${id}: healed between the scan and its fix turn`);
-            }
-            for (const r of perDataset) {
-              const label = `${r.dataset_id}${r.version ? `@v${r.version}` : ""}`;
-              if (!options.json && r.status === "fixed") {
-                console.log(`  ${chalk.green("fixed")}   ${label}`);
-              } else if (!options.json && r.status === "skipped") {
-                console.log(`  skipped ${label}: ${r.message ?? "already healthy"}`);
-              } else if (!options.json) {
-                console.log(`  ${chalk.red("FAILED")}  ${label}: ${r.message ?? "unknown error"}`);
+            if (!options.json) {
+              if (perDataset.length === 0) {
+                console.log(`  resolved ${id}: healed between the scan and its fix turn`);
+              }
+              for (const r of perDataset) {
+                const label = `${r.dataset_id}${r.version ? `@v${r.version}` : ""}`;
+                if (r.status === "fixed") {
+                  console.log(`  ${chalk.green("fixed")}   ${label}`);
+                } else if (r.status === "skipped") {
+                  console.log(`  skipped ${label}: ${r.message ?? "already healthy"}`);
+                } else {
+                  console.log(
+                    `  ${chalk.red("FAILED")}  ${label}: ${r.message ?? "unknown error"}`,
+                  );
+                }
               }
             }
             spinner.start();
