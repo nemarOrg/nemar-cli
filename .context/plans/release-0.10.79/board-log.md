@@ -63,6 +63,9 @@ The manager reads the newest rows through `status`, never the whole file.
 | 2026-12-18T02:20-08:00 | D6: version stripping stays lowercase-only (option a); a named V-accepting wrapper only for the two callback routes; the re-pull gate unchanged | lead |  |
 | 2026-12-18T02:31-08:00 | Owner 2026-12-18: run the C2 move on nm000105-107 before their PRs merge (stale classic context bids-validation blocks them); revalidation after the merge | owner |  |
 | 2026-12-18T03:40-08:00 | Lead: D8 no longer depends on E1, E4, E6 (dropped or moved at C1); it now waits on S2 too | lead |  |
+| 2026-12-18T04:16-08:00 | D8: zod 4 dropping an unvalidated __proto__ record key accepted (output identical); .int() safe-integers accepted; hand-written invalid_string wire codes stay | lead |  |
+| 2026-12-18T04:27-08:00 | D8: restore zod 3's minute-precision datetime forms with one helper (offset narrowings kept and pinned); the zod 4 accept/reject edges (__proto__ drop, safe .int, absent unknown keys) are pinned by tests and listed | lead |  |
+| 2026-12-18T05:48-08:00 | D8: the datetime helper keeps openapi.json unchanged (one checked string schema with format date-time); +01 stays refused. S1 access was lost 04:28-owner fix; round 1 re-sent | lead |  |
 
 ## Log
 
