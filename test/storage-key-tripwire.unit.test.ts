@@ -5,18 +5,32 @@
  * one module that turns it into a key. A key built anywhere else as `<id>/objects/...` names the
  * public root whatever the row says, so for an unpublished dataset it reads nothing, or writes private
  * data where the bucket policy does not hold it. This test reads the syntax tree of every TypeScript
- * file under `backend/src`, `src` and `shared` and fails on:
+ * file under `backend/src`, `src`, `shared` and `scripts`. It flattens each expression that builds text
+ * (a template, `+`, `.concat()`, `[...].join()`, `join(a, b)`), and fails on:
  *
- * - a template that puts a storage family right after an interpolated value (`${id}/objects/${key}`);
- * - the same thing concatenated, in TypeScript (`id + "/objects/"`) or in SQL (`dataset_id || '/zarr/'`);
- * - the same thing joined (`[id, "objects", key].join("/")`);
+ * - a storage family right after a value, whichever side the slash is on (`${id}/objects/${key}`,
+ *   `${root}objects/`, `join(id, "objects", key)`);
+ * - the bare segment as a literal of its own (`"/objects/"`), and a key with the dataset spelled out
+ *   (`"nm000132/zarr/index.json"`);
+ * - the same in SQL (`dataset_id || '/zarr/'`);
  * - the `prepublish/` segment spelled out.
  *
  * When it fails on yours: take the root from the dataset's row (`storageRootOf` in
  * `backend/src/services/storage-root.ts`), or `publicStorageRoot(id)` for code that is about the public
- * root by definition, and use the module's builder for the family. {@link ALLOWED} is for text that is
- * not a dataset storage key at all. It cannot see a key whose parts arrive in variables; the branded
- * `StorageRoot` type covers those.
+ * root by definition, and use the module's builder for the family. {@link ALLOWED} is for an expression
+ * that is not a dataset storage key at all.
+ *
+ * What it does NOT catch, and nothing else does either:
+ *
+ * - a family that is not in the same expression as the value before it: one held in a variable
+ *   (`` `${id}/${family}/` ``), passed to a helper (`under(id, "objects")`), or added by a later
+ *   statement (`key += "objects/"`). A bare `"objects"` or `"version"` is an ordinary word, so
+ *   refusing it everywhere would be mostly false alarms;
+ * - text built by `replace`, or by `join` with a separator that is not a literal;
+ * - other languages: workflow files, shell and SQL migrations.
+ *
+ * The branded `StorageRoot` type narrows this only where a function asks for a root. A function that
+ * takes a finished key takes any string.
  *
  * CI TIER: unit-pure. Reads the checkout's own source files.
  */
@@ -27,86 +41,173 @@ import { join, resolve } from "node:path";
 import ts from "typescript";
 
 const REPO = resolve(import.meta.dir, "..");
-const TREES = ["backend/src", "src", "shared"];
+const TREES = ["backend/src", "src", "shared", "scripts"];
 const MODULE = "shared/storage-location.ts";
 
 const FAMILY = "(?:objects|version|archives|zarr|qa|nemar-derivatives)";
-/** A family that follows a value: `/objects/...`, or `/objects` at the end. */
-const AFTER_VALUE = new RegExp(`^/${FAMILY}(?:/|$)`);
-const FAMILY_WORD = new RegExp(`^/?${FAMILY}/?$`);
-const IN_SQL = new RegExp(`\\|\\|\\s*'/${FAMILY}/`);
-const STAGED = /(?:^|[/'"])prepublish\//;
+/** Stands for a value in the flattened text of an expression. */
+const VALUE = "\u0000";
 
-/**
- * Files that build zarr data-plane URLs (`https://zarr.nemar.org/<id>/zarr/...`) or cut one out of a
- * request path. Such a URL names a dataset, not where it is stored; the Worker behind it reads the
- * location. Only the zarr family is allowed there.
- */
-const ZARR_URL_FILES: readonly string[] = [
-  "backend/src/mcp/index-reader.ts",
-  "backend/src/routes/datasets/catalog.ts",
-  "backend/src/routes/zarr-data.ts",
-  "backend/src/services/anonymity-sweep.ts",
-  "backend/src/services/cloudflare.ts",
-  "backend/src/services/serving-index-staging.ts",
-  "backend/src/services/zarr-catalog.ts",
-  "backend/src/services/zarr-source-check.ts",
-  "src/lib/zarr-engine/source.ts",
+const HAND_BUILT: readonly RegExp[] = [
+  new RegExp(`${VALUE}/?${FAMILY}(?:/|$)`),
+  new RegExp(`^/${FAMILY}/?$`),
+  new RegExp(`(?:^|[/'"])[a-z]{2}[0-9]{6}/${FAMILY}(?:/|$)`),
+  new RegExp(`\\|\\|\\s*'/${FAMILY}(?:/|')`),
+  new RegExp(`(?:^|[/'"${VALUE}])prepublish/`),
 ];
 
-/** Single expressions that match and are no dataset storage key. */
+const DATA_PLANE = "a zarr.nemar.org URL, which names a dataset and not where it is stored";
+
+/** The expressions that match and are no dataset storage key, each spelled exactly. */
 const ALLOWED: ReadonlyArray<{ file: string; expression: string; why: string }> = [
   {
     file: "backend/src/services/s3.ts",
     expression: "`staging/pr-${prNumber}/${datasetId}/objects`",
     why: "a pull request's staging area, a sibling of the dataset roots",
   },
+  {
+    file: "backend/src/mcp/index-reader.ts",
+    expression: "`${zarrBase}/${datasetId}/zarr/index.json`",
+    why: DATA_PLANE,
+  },
+  {
+    file: "backend/src/mcp/index-reader.ts",
+    expression:
+      "`dataset \"${datasetId}\"'s index.json is ${declaredBytes} bytes, over this server's ${MAX_INDEX_BYTES}-byte inline-parse limit. It is public at ${zarrBase}/${datasetId}/zarr/index.json -- read it directly.`",
+    why: DATA_PLANE,
+  },
+  {
+    file: "backend/src/mcp/index-reader.ts",
+    expression:
+      "`dataset \"${datasetId}\"'s index.json is ${raw.length} bytes, over this server's ${MAX_INDEX_BYTES}-byte inline-parse limit. It is public at ${zarrBase}/${datasetId}/zarr/index.json -- read it directly.`",
+    why: DATA_PLANE,
+  },
+  {
+    file: "backend/src/routes/datasets/catalog.ts",
+    expression: "`${base}/${datasetId}/zarr/index.json`",
+    why: DATA_PLANE,
+  },
+  {
+    file: "backend/src/routes/zarr-data.ts",
+    expression: "`/${datasetId}/zarr/`",
+    why: "cut out of the data plane's request path",
+  },
+  {
+    file: "backend/src/services/cloudflare.ts",
+    expression: "`${base}/${datasetId}/zarr/${name}`",
+    why: DATA_PLANE,
+  },
+  {
+    file: "backend/src/services/cloudflare.ts",
+    expression: "`${base}/${datasetId}/zarr/${clean}/zarr.json`",
+    why: DATA_PLANE,
+  },
+  {
+    file: "backend/src/services/serving-index-staging.ts",
+    expression: '`${seam.replace(/\\/+$/, "")}/${encodeURIComponent(datasetId)}/zarr/index.json`',
+    why: DATA_PLANE,
+  },
+  {
+    file: "backend/src/services/zarr-catalog.ts",
+    expression: "`${base}${row.dataset_id}/zarr/index.json`",
+    why: DATA_PLANE,
+  },
+  {
+    file: "backend/src/services/zarr-source-check.ts",
+    expression: '`${base.replace(/\\/+$/, "")}/${encodeURIComponent(datasetId)}/zarr/index.json`',
+    why: DATA_PLANE,
+  },
+  {
+    file: "src/lib/zarr-engine/source.ts",
+    expression: "`${bases.zarrBase}/${datasetId}/zarr/index.json`",
+    why: DATA_PLANE,
+  },
 ];
 
-const HAND_BUILT_OTHER = new RegExp(`/${FAMILY.replace("|zarr", "")}(?:/|\\W|$)|prepublish/`);
+/** Whole files with keys still to be moved, each owned by a later phase of #3318. */
+const PENDING: ReadonlyArray<{ file: string; why: string }> = [
+  {
+    file: "scripts/identifier-screen-ci-lib.ts",
+    why: "phase 2: the screen's CI job is not told where the dataset is stored yet",
+  },
+];
 
 function isAllowed(found: { file: string; expression: string }): boolean {
-  if (ALLOWED.some((a) => a.file === found.file && a.expression === found.expression)) return true;
-  return ZARR_URL_FILES.includes(found.file) && !HAND_BUILT_OTHER.test(found.expression);
+  return (
+    PENDING.some((p) => p.file === found.file) ||
+    ALLOWED.some((a) => a.file === found.file && a.expression === found.expression)
+  );
+}
+
+interface Flat {
+  text: string;
+  values: ts.Node[];
+}
+
+/**
+ * A string-building expression as one text with {@link VALUE} for each part that is not a literal,
+ * and those parts; null for any other expression.
+ */
+function flatten(node: ts.Expression): Flat | null {
+  if (ts.isStringLiteralLike(node)) return { text: node.text, values: [] };
+  if (ts.isParenthesizedExpression(node)) return flatten(node.expression);
+  if (ts.isTemplateExpression(node)) {
+    const parts = [node.head.text];
+    const values: ts.Node[] = [];
+    for (const span of node.templateSpans) {
+      const inner = flattenOrValue(span.expression);
+      parts.push(inner.text, span.literal.text);
+      values.push(...inner.values);
+    }
+    return { text: parts.join(""), values };
+  }
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    return joined([node.left, node.right], "");
+  }
+  if (!ts.isCallExpression(node)) return null;
+  const callee = node.expression;
+  const args = [...node.arguments];
+  if (ts.isPropertyAccessExpression(callee)) {
+    const on = callee.expression;
+    if (callee.name.text === "concat") return joined([on, ...args], "");
+    if (callee.name.text === "join" && ts.isArrayLiteralExpression(on)) {
+      const separator = args[0] === undefined ? "," : args[0];
+      if (typeof separator !== "string" && !ts.isStringLiteralLike(separator)) return null;
+      return joined([...on.elements], typeof separator === "string" ? separator : separator.text);
+    }
+  }
+  // `join(a, b)`, `path.join(a, b)`, `posix.join(a, b)`.
+  const name = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
+  if (ts.isIdentifier(name) && name.text === "join" && args.length > 1) return joined(args, "/");
+  return null;
+}
+
+function flattenOrValue(node: ts.Expression): Flat {
+  return flatten(node) ?? { text: VALUE, values: [node] };
+}
+
+/** The parts in a row, or null when none of them is text (a sum of numbers, an array concat). */
+function joined(nodes: ts.Expression[], separator: string): Flat | null {
+  const parts = nodes.map(flattenOrValue);
+  if (parts.every((p) => p.text === VALUE)) return null;
+  return { text: parts.map((p) => p.text).join(separator), values: parts.flatMap((p) => p.values) };
 }
 
 /** Every hand-built key in one source text, as the source of the expression that builds it. */
 function handBuiltKeys(file: string, text: string): string[] {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const found: string[] = [];
-  const textOf = (node: ts.Node) => node.getText(source).replace(/\s+/g, " ");
   const visit = (node: ts.Node): void => {
-    if (ts.isTemplateExpression(node)) {
-      const literals = [node.head.text, ...node.templateSpans.map((s) => s.literal.text)];
-      if (
-        literals.slice(1).some((t) => AFTER_VALUE.test(t)) ||
-        literals.some((t) => IN_SQL.test(t) || STAGED.test(t))
-      ) {
-        found.push(textOf(node));
-      }
-    } else if (ts.isStringLiteralLike(node)) {
-      const plus = ts.isBinaryExpression(node.parent) && node.parent.right === node;
-      const concatenated =
-        plus && (node.parent as ts.BinaryExpression).operatorToken.kind === ts.SyntaxKind.PlusToken;
-      if (
-        IN_SQL.test(node.text) ||
-        STAGED.test(node.text) ||
-        (concatenated && AFTER_VALUE.test(node.text))
-      ) {
-        found.push(textOf(concatenated ? node.parent : node));
-      }
-    } else if (
-      ts.isCallExpression(node) &&
-      ts.isPropertyAccessExpression(node.expression) &&
-      node.expression.name.text === "join" &&
-      ts.isArrayLiteralExpression(node.expression.expression) &&
-      node.expression.expression.elements
-        .slice(1)
-        .some((e) => ts.isStringLiteralLike(e) && FAMILY_WORD.test(e.text))
-    ) {
-      found.push(textOf(node));
+    const flat = flatten(node as ts.Expression);
+    if (flat === null) {
+      ts.forEachChild(node, visit);
+      return;
     }
-    ts.forEachChild(node, visit);
+    if (HAND_BUILT.some((re) => re.test(flat.text))) {
+      found.push(node.getText(source).replace(/\s+/g, " "));
+    }
+    // The whole expression is judged once; only its values can hold another one.
+    for (const value of flat.values) visit(value);
   };
   visit(source);
   return found;
@@ -138,6 +239,22 @@ describe("the scan", () => {
     "const sql = \"SELECT dataset_id || '/objects/' || key FROM t\";",
     "const k = `prepublish/${id}/`;",
     'const k = "prepublish/" + id;',
+    // The slash is the value's: `root` ends with one.
+    "const k = `${root}objects/${key}`;",
+    "const k = `${root}version`;",
+    'const k = root + "zarr/index.json";',
+    'const family = "/objects/";',
+    'const parts = key.split("/zarr/");',
+    'const k = join(id, "objects", key);',
+    'const k = path.posix.join(id, "version", file);',
+    'const k = [root + "archives", file].join("/");',
+    'const k = id.concat("/objects/", key);',
+    'const k = root.concat("qa/");',
+    'const k = id + "/" + "objects" + "/" + key;',
+    'const k = "nm000132/objects/" + key;',
+    'const k = "s3://nemar/nm000132/zarr/index.json";',
+    "const k = `${`${id}/objects`}/${key}`;",
+    "const k = f(`${id}/objects/${key}`);",
   ])("catches %s", (text) => {
     expect(handBuiltKeys("planted.ts", text)).toHaveLength(1);
   });
@@ -149,12 +266,27 @@ describe("the scan", () => {
     "const p = `/${datasetId}/${version}/manifest.json`;",
     "const p = `${dir}/versions/${v}`;",
     'const word = location === "prepublish";',
+    "const n = count + offset;",
+    "const said = `${count} objects`;",
+    'const dir = join(gitDir, "annex", "objects");',
+    "const all = rows.concat(more);",
+    'const said = ["objects", "version"].join(", ");',
+    'const path = "../zarr/index.js";',
   ])("leaves %s alone", (text) => {
+    expect(handBuiltKeys("planted.ts", text)).toEqual([]);
+  });
+
+  // Known limits, stated in the header. A form that starts to be caught moves to the list above.
+  test.each([
+    "const k = `${id}/${family}/${key}`;",
+    'const k = under(id, "objects");',
+    'k += "objects/";',
+  ])("does not see %s", (text) => {
     expect(handBuiltKeys("planted.ts", text)).toEqual([]);
   });
 });
 
-describe("backend/src, src and shared", () => {
+describe("backend/src, src, shared and scripts", () => {
   const found = scanRepository();
 
   test("build no dataset storage key outside shared/storage-location.ts", () => {
@@ -162,17 +294,16 @@ describe("backend/src, src and shared", () => {
   });
 
   test("every allowance is still needed", () => {
-    const files = new Set(found.map((f) => f.file));
-    expect(ZARR_URL_FILES.filter((file) => !files.has(file))).toEqual([]);
+    expect(PENDING.filter((p) => !found.some((f) => f.file === p.file))).toEqual([]);
     expect(
       ALLOWED.filter((a) => !found.some((f) => f.file === a.file && f.expression === a.expression)),
     ).toEqual([]);
   });
 
-  test("an allowed zarr URL file may still not build another family's key", () => {
-    const file = ZARR_URL_FILES[0];
-    expect(isAllowed({ file, expression: "`${base}/${id}/zarr/index.json`" })).toBe(true);
-    expect(isAllowed({ file, expression: "`${id}/objects/${key}`" })).toBe(false);
-    expect(isAllowed({ file, expression: "`prepublish/${id}/zarr/index.json`" })).toBe(false);
+  test("an allowance covers its one expression in its one file", () => {
+    const { file, expression } = ALLOWED[1];
+    expect(isAllowed({ file, expression })).toBe(true);
+    expect(isAllowed({ file, expression: "`${id}/zarr/index.json`" })).toBe(false);
+    expect(isAllowed({ file: "backend/src/services/manifest.ts", expression })).toBe(false);
   });
 });
