@@ -152,6 +152,7 @@ export async function runE2ETest(options: {
         log(ctx, `D1 cleaned: ${result.steps.d1_cleaned}`);
         if (!result.success) {
           const failed = [];
+          if (result.steps.s3_failed) failed.push("S3");
           if (!result.steps.github_recreated) failed.push("GitHub");
           if (!result.steps.d1_cleaned) failed.push("D1");
           throw new Error(`Reset partially failed: ${failed.join(", ")}`);

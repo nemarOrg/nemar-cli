@@ -2839,7 +2839,8 @@ export async function deleteDatasetObjects(
       );
       const { deleted, failed } = await deleteObjects(options, keys, bypassGovernance);
       result.deleted += deleted;
-      result.failed.push(...failed);
+      // Not a spread: a refused delete of a large dataset is more entries than a call takes arguments.
+      for (const failure of failed) result.failed.push(failure);
     } catch (err) {
       result.failed.push({
         key: `${root}*`,

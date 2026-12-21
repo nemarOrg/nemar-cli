@@ -1536,12 +1536,15 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
 
     const steps: {
       s3_deleted: number;
+      /** Objects left behind; a prefix that could not be listed counts as one. */
+      s3_failed: number;
       github_recreated: boolean;
       d1_cleaned: boolean;
       /** The purge of the data plane's cached public answer once the row is private (ADR 0173). */
       gate_purge?: GatePurgeOutcome;
     } = {
       s3_deleted: 0,
+      s3_failed: 0,
       github_recreated: false,
       d1_cleaned: false,
     };
@@ -1558,12 +1561,14 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
       const keep = await publishedDerivativeFolders(db, datasetId);
       const s3Result = await deleteDatasetObjects(s3Options, datasetId, true, keep);
       steps.s3_deleted = s3Result.deleted;
+      steps.s3_failed = s3Result.failed.length;
       for (const { key, error } of s3Result.failed.slice(0, 5)) {
         console.error(
           `[reset] S3 cleanup left ${key} (1 of ${s3Result.failed.length} failures): ${error}`,
         );
       }
     } catch (err) {
+      steps.s3_failed = Math.max(1, steps.s3_failed);
       console.error(
         `[reset] S3 cleanup failed for ${datasetId}:`,
         err instanceof Error ? err.message : err,
@@ -1625,7 +1630,7 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
 
     const githubRepo = `nemarDatasets/${datasetId}`;
     const allOk =
-      steps.s3_deleted >= 0 &&
+      steps.s3_failed === 0 &&
       steps.github_recreated &&
       steps.d1_cleaned &&
       steps.gate_purge?.status !== "failed";
