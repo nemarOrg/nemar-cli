@@ -12,8 +12,11 @@
  * `promoting` is the one location with two roots. A promotion copies `prepublish/<id>/` to `<id>/`,
  * and the source stays complete until it ends, while the destination may hold any part of the
  * copy. So {@link storageRoot} answers the SOURCE for it, which is right for every reader, and
- * {@link promotionRoots} names both for the code that copies. Whoever has to reach everything
- * stored for a dataset (a deletion) asks {@link allStorageRoots}.
+ * {@link promotionRoots} names both for the code that copies.
+ *
+ * The location says where a dataset is read from, not where everything of it is: a promoted dataset
+ * is `public` and its staged copy stays for 14 days. So whoever has to reach everything stored for
+ * a dataset (a deletion) takes both roots from {@link allStorageRoots}, whatever the row says.
  *
  * Not dataset storage, and not built here: data-plane URL paths, `staging/`, and the records,
  * logs and job results of compute.
@@ -109,11 +112,12 @@ export function promotionRoots(datasetId: string): {
   };
 }
 
-/** Every root that may hold something of the dataset at this location: both while `promoting`. */
-export function allStorageRoots(datasetId: string, location: StorageLocation): StorageRoot[] {
-  if (parseStorageLocation(location) !== "promoting") return [storageRoot(datasetId, location)];
-  const { source, destination } = promotionRoots(datasetId);
-  return [source, destination];
+/**
+ * Every root that may hold something of the dataset. It takes no location on purpose: a dataset's
+ * row can say `public` while its staged copy is still there (see the module comment).
+ */
+export function allStorageRoots(datasetId: string): StorageRoot[] {
+  return [prepublishStorageRoot(datasetId), publicStorageRoot(datasetId)];
 }
 
 /** The dataset a root belongs to. */

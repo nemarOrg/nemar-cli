@@ -6,7 +6,6 @@
  * admin DELETE endpoint and the scheduled cleanup cron.
  */
 
-import { parseStorageLocation } from "../../../shared/storage-location.js";
 import { SYSTEM_USER_ID } from "../lib/constants.js";
 import type { Bindings } from "../types/bindings.js";
 import { purgeQualityCache } from "./cloudflare.js";
@@ -169,9 +168,9 @@ export async function deleteDatasetCascade(
   // ownerRow is null when the dataset doesn't exist: optional-chaining lets it
   // fall through to the cascade, which no-ops correctly on a missing row.
   const ownerRow = await db
-    .prepare("SELECT owner_user_id, storage_location FROM datasets WHERE dataset_id = ?")
+    .prepare("SELECT owner_user_id FROM datasets WHERE dataset_id = ?")
     .bind(datasetId)
-    .first<{ owner_user_id: number; storage_location: string }>();
+    .first<{ owner_user_id: number }>();
   if (ownerRow?.owner_user_id === SYSTEM_USER_ID) {
     throw new Error(
       `Refusing to delete system catalog dataset "${datasetId}" (owner=nemar-system); it is managed by the nemar.org catalog sync.`,
@@ -234,14 +233,19 @@ export async function deleteDatasetCascade(
       const s3Result = await deleteDatasetObjects(
         s3Options,
         datasetId,
-        ownerRow ? parseStorageLocation(ownerRow.storage_location) : null,
         options.bypassGovernance ?? false,
         keep,
       );
       steps.s3.deleted = s3Result.deleted;
       steps.s3.failed = s3Result.failed;
       if (s3Result.failed.length > 0) {
-        warnings.push(`${s3Result.failed.length} S3 objects failed to delete`);
+        // A root that could not be listed is one entry, `<root>*`, that stands for unknown objects.
+        const unlisted = s3Result.failed.filter((f) => f.key.endsWith("/*"));
+        for (const { key, error } of unlisted) {
+          warnings.push(`S3 deletion failed under ${key}: ${error}`);
+        }
+        const objects = s3Result.failed.length - unlisted.length;
+        if (objects > 0) warnings.push(`${objects} S3 objects failed to delete`);
       }
     } catch (err) {
       if (published !== null) {

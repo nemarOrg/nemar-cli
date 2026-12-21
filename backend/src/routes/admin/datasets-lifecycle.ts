@@ -11,7 +11,6 @@
 
 import { z } from "zod";
 import { toVersionTag } from "../../../../shared/contract/version.js";
-import { parseStorageLocation } from "../../../../shared/storage-location.js";
 import { zValidator } from "../../middleware/validator";
 import { type StorageLocationRow, storageRootOf } from "../../services/storage-root.js";
 
@@ -1522,7 +1521,6 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
       .first<{
         id: number;
         dataset_id: string;
-        storage_location: string;
         name: string;
         github_repo: string | null;
       }>();
@@ -1558,14 +1556,13 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
       };
       // A published derivative's folder is never deleted (ADR 0175 decision 8), a reset included.
       const keep = await publishedDerivativeFolders(db, datasetId);
-      const s3Result = await deleteDatasetObjects(
-        s3Options,
-        datasetId,
-        dataset ? parseStorageLocation(dataset.storage_location) : null,
-        true,
-        keep,
-      );
+      const s3Result = await deleteDatasetObjects(s3Options, datasetId, true, keep);
       steps.s3_deleted = s3Result.deleted;
+      for (const { key, error } of s3Result.failed.slice(0, 5)) {
+        console.error(
+          `[reset] S3 cleanup left ${key} (1 of ${s3Result.failed.length} failures): ${error}`,
+        );
+      }
     } catch (err) {
       console.error(
         `[reset] S3 cleanup failed for ${datasetId}:`,

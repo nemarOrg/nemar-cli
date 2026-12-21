@@ -1123,10 +1123,22 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
     ]);
     expect(deleted.warnings.join(" ")).toContain("carve-out kept");
     expect(standin.log.some((e) => e.op === "GetBucketPolicy")).toBe(false);
+    // One root that cannot be listed is named in the warnings, and the other is still cleared.
+    await pub().put(`${devId}/objects/blob`, "x");
+    standin.failWith({
+      op: "ListObjectsV2",
+      bucket: PUBLIC_BUCKET,
+      status: 403,
+      code: "AccessDenied",
+    });
+    const again = await deleteDatasetCascade(env.DB, env, devId);
+    expect(again.steps.s3.failed.map((f) => f.key)).toEqual([`prepublish/${devId}/*`]);
+    expect(again.warnings.join("\n")).toContain(`S3 deletion failed under prepublish/${devId}/*: `);
+    expect(await keysOf(pub(), `${devId}/objects/`)).toEqual([]);
     // deleteDatasetObjects refuses a kept prefix that is not the dataset's own derivative folder.
     await expect(
       deleteDatasetObjects(s3OptionsFromEnv(env), devId, false, [`${devId}/objects/`]),
-    ).rejects.toThrow();
+    ).rejects.toThrow("a kept prefix is not one of the dataset's derivative folders");
   });
 
   test("(n') CHECKSUM_RUNNER_VERSION is null until NP3's release: a launcher of any version is offered no checksum", async () => {

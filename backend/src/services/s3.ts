@@ -12,7 +12,6 @@ import { DERIVATIVE_FOLDER_RE } from "../../../shared/contract/derivatives.js";
 import { type VersionTag, toVersionTag } from "../../../shared/contract/version.js";
 import {
   DERIVATIVES_SEGMENT,
-  type StorageLocation,
   type StorageRoot,
   allStorageRoots,
   archiveObjectKey,
@@ -23,7 +22,6 @@ import {
   objectKey,
   objectsPrefix,
   objectsWirePrefix,
-  promotionRoots,
   publicStorageRoot,
   storageRootDatasetId,
   versionKey,
@@ -2793,18 +2791,20 @@ export async function deleteObjects(
 /**
  * Delete all S3 objects belonging to a dataset.
  *
- * Scans the dataset's entire root rather than enumerating known
- * sub-paths, ensuring nothing is missed if the prefix structure evolves:
- * `{datasetId}/`, `prepublish/{datasetId}/`, or both while a promotion runs
- * (`allStorageRoots`). `location` is null only when no dataset row records
- * one; both roots are then cleared, so nothing is left behind on a guess.
+ * Scans the dataset's entire roots rather than enumerating known
+ * sub-paths, ensuring nothing is missed if the prefix structure evolves.
+ * Always both, `prepublish/{datasetId}/` and `{datasetId}/`, whatever the row
+ * records: a promoted dataset is `public` and its staged copy is still there
+ * (`allStorageRoots`). One root failing does not stop the other: a root that
+ * could not be listed is a `failed` entry with the key `{root}*`.
  *
  * THE ONE EXCEPTION (ADR 0175 decision 8; card D2 decision 10): `keep` names
  * the derivative folders of the dataset's `published` derivatives
  * (`{id}/nemar-derivatives/{folder}/`, `publishedDerivativeFolders` in
  * deletion.ts), which code never deletes; every key under one of them is
- * left. It is required, so no caller deletes a published folder by default. A `keep` entry that is not one of this dataset's
- * derivative folders is refused, so it can never spare anything else.
+ * left, and so is the same folder under the other root. It is required, so no caller deletes a published folder by
+ * default. A `keep` entry that is not one of this dataset's derivative folders is refused, so it can never spare
+ * anything else.
  *
  * A delete here is plain, so in the versioned `nemar` bucket it leaves each object's versions behind a delete marker.
  * Under `{id}/nemar-derivatives/` that is deliberate: the delete makes the current objects unreadable at once, before
@@ -2818,7 +2818,6 @@ export async function deleteObjects(
 export async function deleteDatasetObjects(
   options: PresignedUrlOptions,
   datasetId: string,
-  location: StorageLocation | null,
   bypassGovernance: boolean,
   keep: readonly string[],
 ): Promise<DeleteResult> {
@@ -2831,21 +2830,24 @@ export async function deleteDatasetObjects(
     }
   }
 
-  const keys: string[] = [];
-  const roots =
-    location === null
-      ? Object.values(promotionRoots(datasetId))
-      : allStorageRoots(datasetId, location);
-  for (const root of roots) {
-    for (const key of await listObjectKeys(options, root)) {
-      if (!keep.some((prefix) => key.startsWith(prefix))) keys.push(key);
+  const keptFolders = keep.map((prefix) => prefix.slice(publicStorageRoot(datasetId).length));
+  const result: DeleteResult = { deleted: 0, failed: [] };
+  for (const root of allStorageRoots(datasetId)) {
+    try {
+      const keys = (await listObjectKeys(options, root)).filter(
+        (key) => !keptFolders.some((folder) => key.startsWith(`${root}${folder}`)),
+      );
+      const { deleted, failed } = await deleteObjects(options, keys, bypassGovernance);
+      result.deleted += deleted;
+      result.failed.push(...failed);
+    } catch (err) {
+      result.failed.push({
+        key: `${root}*`,
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
   }
-  if (keys.length === 0) {
-    return { deleted: 0, failed: [] };
-  }
-
-  return deleteObjects(options, keys, bypassGovernance);
+  return result;
 }
 
 /**

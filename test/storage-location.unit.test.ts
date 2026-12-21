@@ -81,16 +81,14 @@ describe("the key of each family", () => {
 });
 
 describe("a dataset being promoted", () => {
-  test("names both ends, and everything stored for it is at both", () => {
+  test("names both ends", () => {
     const { source, destination } = promotionRoots(ID);
     expect(text(source)).toBe("prepublish/nm000132/");
     expect(text(destination)).toBe("nm000132/");
-    expect(allStorageRoots(ID, "promoting").map(text)).toEqual([
-      "prepublish/nm000132/",
-      "nm000132/",
-    ]);
-    expect(allStorageRoots(ID, "public").map(text)).toEqual(["nm000132/"]);
-    expect(allStorageRoots(ID, "prepublish").map(text)).toEqual(["prepublish/nm000132/"]);
+  });
+
+  test("everything stored for any dataset is under both roots", () => {
+    expect(allStorageRoots(ID).map(text)).toEqual(["prepublish/nm000132/", "nm000132/"]);
   });
 });
 
@@ -99,7 +97,6 @@ describe("a value that is not a known location throws", () => {
     expect(isStorageLocation(value)).toBe(false);
     expect(() => parseStorageLocation(value)).toThrow(StorageLocationError);
     expect(() => storageRoot(ID, value as StorageLocation)).toThrow(StorageLocationError);
-    expect(() => allStorageRoots(ID, value as StorageLocation)).toThrow(StorageLocationError);
   });
 
   test("and every known one parses to itself", () => {
