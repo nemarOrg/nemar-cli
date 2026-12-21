@@ -214,7 +214,8 @@ describe("plan", () => {
       expect(plan.keys.map((k) => k.oldKey).sort()).toEqual([a.oldKey, b.oldKey, d.oldKey].sort());
       // Naming tags skips discovery: version/ is never listed; objects/ is listed, versions and
       // markers included (a recording masked by a delete marker still holds its bytes).
-      expect(standin.calls("ListObjectsV2")).toEqual([]);
+      // The one listing is the check that no staged copy exists.
+      expect(standin.calls("ListObjectsV2").map((c) => c.key)).toEqual([`prepublish/${DATASET}/`]);
       expect(
         standin.calls("ListObjectVersions").filter((c) => c.key === `${DATASET}/objects/`).length,
       ).toBe(1);
