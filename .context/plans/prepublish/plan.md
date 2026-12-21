@@ -7,7 +7,8 @@ Phase PRs squash into the epic branch; the owner approves the merge into `dev`.
 ## Goal
 
 The bucket policy stops growing with private datasets, so neither a deposit nor a publication is refused by the 20,480-byte cap.
-Done means: a new deposit adds 0 bytes to the policy, a publication writes no policy, and the live policy is under 5 KB after the migration.
+Done means: a new deposit adds 0 bytes to the policy, a publication of a staged dataset writes no policy, and every dataset in `prepublish/` has an end date its depositor can see.
+The live policy shrinks as existing private datasets are migrated, published or moved to NEMAR private.
 
 ## Phases
 
@@ -17,9 +18,10 @@ Done means: a new deposit adds 0 bytes to the policy, a publication writes no po
 | 2 | Readers outside the Worker: identifier screen, manifest, records, archive, validation, in this repository's scripts and `nemarDatasets/.github` | No | Each reads the location from the backend; an unknown location stops the job, never falls back to `<id>/` |
 | 3 | New deposits go to `prepublish/<id>/`, behind an owner switch that is off; credentials scoped to it; minimum CLI version (#941 and #3313 ride along) | Off | With the switch on in a test Worker: no policy write on create, an anonymous read is 403, an old CLI is refused |
 | 4 | Promotion: `s3_promote` before `repo_public`, resumable, verified, locked, git-annex re-pointed | Only for `prepublish` rows | On the stand-in and on Amazon with a test dataset: an interrupted run resumes; a corrupted copy is refused; a fresh and an old clone both `git annex get` |
-| 5 | Migration of existing private datasets, plus the grace-period delete | By command, dry run by default | One dataset end to end first; the carve-out is dropped only after the old prefix lists nothing |
+| 5 | Migration of existing private datasets that are meant to be published, plus the grace-period delete | By command, dry run by default | One dataset end to end first; the carve-out is dropped only after the old prefix lists nothing |
+| 6 | The clock: intention to publish at creation, a recorded start, 60 days and 50 GB, warnings, an upload freeze at the end, extensions | Warns and freezes; never deletes | An upload does not reset the clock; an open request pauses it; a failed read never freezes a dataset; mail is production-only |
 
-Order of release: 1 to 5 ship together in 0.10.80 with the switch off.
+Order of release: 1 to 6 ship together in 0.10.80 with the switch off.
 The owner turns the switch on after the Amazon test of phase 4 passes in production.
 
 ## Rules every phase keeps
@@ -29,6 +31,12 @@ The owner turns the switch on after the Amazon test of phase 4 passes in product
 3. A private key is never written under `<id>/` for a `prepublish` row. That includes `version/`, `archives/` and `zarr/`: a manifest names every file.
 4. `prepublish/*` must be in the live policy, and an anonymous read of a probe object must answer 403, before the first object is written there.
 5. No agent runs a production write. The lead prepares the command and the check that proves it, and the owner approves.
+
+## Which existing datasets migrate
+
+A dataset with an open publication request is meant to be published.
+For the others the depositor is asked, and the clock starts with that notice.
+A dataset whose depositor says no, or does not answer, is not migrated: it stays at `<id>/` with its policy entry and is listed for NEMAR private.
 
 ## Migration order (phase 5)
 
@@ -41,6 +49,7 @@ A rollback puts the carve-out back before it removes a delete marker.
 
 ## Not in this epic
 
-- The time and size limits on unpublished data; the owner has not set the numbers yet.
+- Moving data to NEMAR private, and any automatic removal at the end of the window; both wait for NEMAR private to open.
+  0.11.0 is the deadline: by then no dataset outside its window remains in the bucket. Phase 5 delivers the list of what is left.
 - Staged data of dataset updates (#2938); it can reuse phase 4's promotion.
 - Other storage providers.

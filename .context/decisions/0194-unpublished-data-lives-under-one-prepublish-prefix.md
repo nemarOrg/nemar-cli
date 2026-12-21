@@ -45,12 +45,27 @@ Compaction has bought time twice and cannot fix this, because the policy still g
 7. **Older clients fail closed.**
    A CLI that builds `<id>/objects` itself receives credentials that cannot write there.
    Creating a dataset and requesting upload credentials require a CLI that uses the server's prefix.
+8. **`prepublish/` is for data on its way to publication, and it has a clock.**
+   This is not private hosting (owner, 2026-12-21).
+   The depositor states the intention to publish when the dataset is created.
+   Data that is not meant to be published belongs in NEMAR private, not here.
+   - The clock is a recorded start date, set when the dataset enters `prepublish/`; an upload never resets it.
+   - The window is 60 days and 50 GB, the numbers the owner already accepted for pre-publication data; an administrator can record an extension with a reason and an end date.
+   - An open publication request pauses the clock.
+   - A dataset that is private today starts its clock when its depositor is told, not at its creation date.
+9. **Enforcement comes in two steps.**
+   Now: the depositor sees the date, gets warnings, and at the end of the window can no longer upload; downloads still work, and nothing is deleted automatically (#662).
+   Once NEMAR private is open: a dataset at the end of its window is published, moved to NEMAR private, or removed after notice.
+   Until then the bucket does not fully conform: it still holds private datasets that are not meant to be published or are past the window.
+   The owner accepts that gap until 0.11.0, by which every unpublished dataset in the bucket has to be inside its window.
 
 ## Consequences
 
 - The policy size no longer depends on how many private datasets exist, so neither creation nor publication can be refused by the cap.
 - A publication takes longer, because it copies the data once, and it stores the data twice during the grace period.
 - Every reader of a private dataset's storage, the CI workflows in `nemarDatasets/.github` included, has to ask for the location.
+- An existing private dataset moves to `prepublish/` only when its depositor intends to publish it.
+  The others keep their policy entry at `<id>/` until NEMAR private can take them, so the policy stops growing at once but shrinks only as they leave.
 - New deposits may not go to `prepublish/` until promotion is released, or they could not be published; a switch enforces that order.
 
 ## Alternatives considered
