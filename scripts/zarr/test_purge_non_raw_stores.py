@@ -35,6 +35,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import purge_non_raw_stores  # type: ignore[import-not-found]
+from catalog_standin import base_url, serve_catalog  # type: ignore[import-not-found]
 from purge_non_raw_stores import (  # type: ignore[import-not-found]
     INDEX_FORMAT,
     IndexPreconditionFailed,
@@ -1070,6 +1071,9 @@ if args[:2] == ["s3api", "list-objects-v2"]:
     if os.environ.get("PURGE_TEST_LIST_FAIL"):
         sys.stderr.write("An error occurred (AccessDenied) when calling ListObjectsV2\\n")
         sys.exit(1)
+    if os.environ.get("PURGE_TEST_LIST_PREFIXES"):
+        print("\\t".join(os.environ["PURGE_TEST_LIST_PREFIXES"].split()))
+        sys.exit(0)
     if os.environ.get("PURGE_TEST_LIST_EMPTY"):
         print("None")
         sys.exit(0)
@@ -1291,6 +1295,48 @@ class ConditionalIndexWriteTests(unittest.TestCase):
         self.addCleanup(os.environ.pop, "PURGE_TEST_LIST_FAIL", None)
         with self.assertRaises(RuntimeError):
             list_dataset_ids(BUCKET)
+
+    def test_all_takes_dataset_prefixes_only(self):
+        """`prepublish/` holds unpublished datasets and `staging/` pull requests; neither
+        is a dataset id, and a purge of either would look under the wrong prefix."""
+        os.environ["PURGE_TEST_LIST_PREFIXES"] = "nm000002/ prepublish/ staging/ on000001/ logs/"
+        self.addCleanup(os.environ.pop, "PURGE_TEST_LIST_PREFIXES", None)
+        self.assertEqual(list_dataset_ids(BUCKET), ["nm000002", "on000001"])
+
+    def run_execute(self, answer) -> tuple[int, dict]:
+        server, _ = serve_catalog(answer)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        audit = os.path.join(self.dir, "audit.json")
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = main(
+                ["--dataset", DATASET, "--bucket", BUCKET, "--audit-log", audit]
+                + ["--execute", "--skip-extra-check", "--api-base", base_url(server)]
+            )
+        with open(audit) as fh:
+            return rc, json.load(fh)["datasets"][0]
+
+    def test_a_dataset_that_is_not_public_is_refused_and_untouched(self):
+        before = {name: Path(self.s3, name).read_bytes() for name in os.listdir(self.s3)}
+        for answer in (
+            (200, {"dataset": {"dataset_id": DATASET, "visibility": "private"}}),
+            (404, {"error": "Dataset not found"}),
+        ):
+            with self.subTest(answer):
+                rc, result = self.run_execute(lambda _id, a=answer: a)
+                self.assertEqual(rc, 1)
+                self.assertEqual(result["status"], "error")
+                self.assertIn("refused, nothing was read or deleted", result["error"])
+                after = {name: Path(self.s3, name).read_bytes() for name in os.listdir(self.s3)}
+                self.assertEqual(after, before)
+
+    def test_a_public_dataset_is_still_purged(self):
+        rc, result = self.run_execute(
+            lambda _id: (200, {"dataset": {"dataset_id": DATASET, "visibility": "public"}})
+        )
+        self.assertEqual((rc, result["status"]), (0, "ok"), result)
+        self.assertEqual(len(result["purged"]), 1)
+        self.assertTrue(result["index_rewritten"])
 
     def test_all_exits_non_zero_when_the_listing_returns_nothing(self):
         """The bucket holds ~800 dataset prefixes, so an empty `--all` means the

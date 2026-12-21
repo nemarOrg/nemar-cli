@@ -40,6 +40,11 @@ from typing import Any, ClassVar, cast
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import generate_zarr
+from catalog_standin import (  # type: ignore[import-not-found]  # noqa: E402
+    base_url,
+    public_catalog,
+    serve_catalog,
+)
 from generate_zarr import (  # type: ignore[import-not-found]  # noqa: E402  (sibling module via sys.path)
     _AWS_OP_TIMEOUT,
     _AWS_RM_TIMEOUT,
@@ -7249,6 +7254,96 @@ class TestScratchSettings(unittest.TestCase):
         self.assertIn("::error::invalid scratch setting", done.stdout)
 
 
+class TestPublicDatasetsOnly(unittest.TestCase):
+    """The converter reads and writes `<id>/`, where an unpublished dataset is not stored
+    (ADR 0194), so a run for one is refused before the first call to S3, and says why."""
+
+    ID = "on000001"
+
+    def setUp(self):
+        self.addCleanup(
+            setattr,
+            generate_zarr,
+            "PUBLIC_CHECK_BACKOFF_SECONDS",
+            generate_zarr.PUBLIC_CHECK_BACKOFF_SECONDS,
+        )
+        generate_zarr.PUBLIC_CHECK_BACKOFF_SECONDS = 0.01
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        # Any `aws` call is recorded; a refused run must make none.
+        self.aws_log = os.path.join(self.dir, "aws.log")
+        aws = os.path.join(self.dir, "aws")
+        with open(aws, "w") as fh:
+            fh.write(f'#!/bin/sh\necho "$@" >> "{self.aws_log}"\nexit 1\n')
+        os.chmod(aws, 0o755)
+        path = os.environ["PATH"]
+        os.environ["PATH"] = self.dir + os.pathsep + path
+        self.addCleanup(os.environ.__setitem__, "PATH", path)
+
+    def catalog(self, answer) -> tuple[str, list[str]]:
+        server, asked = serve_catalog(answer)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return base_url(server), asked
+
+    def row(self, **over) -> dict:
+        return {"dataset": {"dataset_id": self.ID, "visibility": "public", **over}}
+
+    def run_main(self, api: str) -> tuple[int, str, dict]:
+        callback = os.path.join(self.dir, "cb.json")
+        argv = ["generate_zarr.py", "--dataset-id", self.ID, "--api-base", api]
+        # No repository there: a run that got past the check would raise.
+        argv += ["--repo-dir", os.path.join(self.dir, "no-repo"), "--callback-out", callback]
+        saved, sys.argv = sys.argv, argv
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = generate_zarr.main()
+        finally:
+            sys.argv = saved
+        with open(callback) as fh:
+            return rc, out.getvalue(), json.load(fh)
+
+    def assert_refused(self, api: str, code: str) -> None:
+        rc, log, body = self.run_main(api)
+        self.assertEqual(rc, 1)
+        self.assertIn("::error::refusing to convert", log)
+        self.assertEqual((body["dataset_id"], body["status"]), (self.ID, "failed"))
+        self.assertEqual(body["error"], code)
+        self.assertFalse(body["deterministic"], "publishing it, or a retry, clears this")
+        self.assertFalse(os.path.exists(self.aws_log), "S3 was called")
+
+    def test_a_dataset_that_is_not_public_is_refused_without_a_retry(self):
+        for name, answer in {
+            "private row": (200, self.row(visibility="private")),
+            "no visibility": (200, {"dataset": {"dataset_id": self.ID}}),
+            "not listed": (404, {"error": "Dataset not found"}),
+            "forbidden": (403, {"error": "Forbidden"}),
+        }.items():
+            with self.subTest(name):
+                api, asked = self.catalog(lambda _id, a=answer: a)
+                self.assert_refused(api, generate_zarr.DATASET_NOT_PUBLIC)
+                self.assertEqual(asked, [f"/datasets/{self.ID}"])
+
+    def test_no_usable_answer_is_a_refusal_and_never_a_yes(self):
+        for name, answer in {
+            "server error": (500, {}),
+            "another dataset": (200, self.row(dataset_id="on000002")),
+            "no row": (200, {}),
+            "not an object": (200, []),
+        }.items():
+            with self.subTest(name):
+                api, asked = self.catalog(lambda _id, a=answer: a)
+                self.assert_refused(api, generate_zarr.PUBLIC_CHECK_FAILED)
+                self.assertEqual(len(asked), generate_zarr.PUBLIC_CHECK_ATTEMPTS)
+        with self.subTest("nothing listening"):
+            self.assert_refused("http://127.0.0.1:9", generate_zarr.PUBLIC_CHECK_FAILED)
+
+    def test_a_public_dataset_passes_also_after_a_server_error(self):
+        api, asked = self.catalog(lambda _id: (200, self.row()) if len(asked) > 1 else (502, {}))
+        self.assertIsNone(generate_zarr.public_dataset_refusal(api, self.ID))
+        self.assertEqual(len(asked), 2)
+
+
 class TestCheckEnv(unittest.TestCase):
     """`--check-env`: the scratch settings, validated once, with no dataset."""
 
@@ -11631,6 +11726,8 @@ class TestMainRefusesToPublish(unittest.TestCase):
     def run_main(self) -> int:
         argv = [
             "generate_zarr.py",
+            "--api-base",
+            public_catalog(),
             "--dataset-id",
             "on008083",
             "--repo-dir",
@@ -11938,6 +12035,8 @@ class TestMainCleanRunAgainstPriorIndexes(unittest.TestCase):
     def run_main(self, *extra):
         argv = [
             "generate_zarr.py",
+            "--api-base",
+            public_catalog(),
             "--dataset-id",
             "on008083",
             "--repo-dir",
@@ -12422,10 +12521,9 @@ class TestMainPublishesEventsParquet(unittest.TestCase):
             "--callback-out",
             self.callback,
             "--local",
-            # Nothing is listening there, so the catalog read fails fast instead
-            # of reaching the real api.nemar.org from a unit test.
+            # A local catalog, so a unit test never reaches the real api.nemar.org.
             "--api-base",
-            "http://127.0.0.1:1",
+            public_catalog(),
             *extra,
         ]
         saved, sys.argv = sys.argv, argv
@@ -14538,10 +14636,9 @@ class TestMainRoutesSingleRecordingsThroughThePool(unittest.TestCase):
             "--clean",
             "--jobs",
             str(jobs),
-            # Closed port: the catalog read fails fast instead of reaching the
-            # real API; provenance is best-effort and not under test here.
+            # A local catalog, never the real API; provenance is not under test here.
             "--api-base",
-            "http://127.0.0.1:9",
+            public_catalog(),
         ]
         saved, sys.argv = sys.argv, argv
         try:
@@ -14722,7 +14819,12 @@ class TestMainRetryPendingRound(unittest.TestCase):
         os.environ["ZARR_TEST_S3_ROOT"] = self.s3
         self.addCleanup(self._restore_env, saved)
 
-        self.row = {"dataset_id": "on008083", "license": "CC0", "concept_doi": "10.5281/zenodo.1"}
+        self.row = {
+            "dataset_id": "on008083",
+            "visibility": "public",
+            "license": "CC0",
+            "concept_doi": "10.5281/zenodo.1",
+        }
         self.api = self._serve_catalog()
         self.callback = os.path.join(self.dir, "cb.json")
 
@@ -14737,28 +14839,10 @@ class TestMainRetryPendingRound(unittest.TestCase):
     def _serve_catalog(self) -> str:
         """A local catalog answering GET /datasets/<id> with `self.row`, read
         per request so a test can change the dataset between runs."""
-        import threading
-        from http.server import BaseHTTPRequestHandler, HTTPServer
-
-        test = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler API
-                body = json.dumps(test.row).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-            def log_message(self, *_args):
-                pass
-
-        server = HTTPServer(("127.0.0.1", 0), Handler)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        server, _ = serve_catalog(lambda _id: (200, {"dataset": self.row}))
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
-        return f"http://127.0.0.1:{server.server_port}"
+        return base_url(server)
 
     def materialize_b(self):
         """`git annex get` for B: the content becomes readable, HEAD does not move."""
@@ -15149,8 +15233,15 @@ class TestMainRetryPendingRound(unittest.TestCase):
         # serving it, and a rebuild would have given A null provenance.
         self.first_round()
         self._no_scratch()
-        rc, log, body = self.run_main("--api-base", "http://127.0.0.1:9")
+        # It answers the public check and then goes down, so only the comparison misses.
+        server, asked = serve_catalog(
+            lambda _id: (200, {"dataset": self.row}) if len(asked) == 1 else (503, {})
+        )
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        rc, log, body = self.run_main("--api-base", base_url(server))
         self.assertEqual(rc, 0, log)
+        self.assertGreater(len(asked), 1)
         self.assertIn("deferred ", log)
         index = self.published_index()
         self.assertEqual([s["path"] for s in index["stores"]], [self.A], "A is still served")
@@ -16397,11 +16488,11 @@ class TestDeclaredFdtConvertOne(unittest.TestCase):
                 self.assertEqual(result["code"], expected, result["error"])
                 self.assertIn(str(injected), result["error"])
 
-    def test_the_remote_path_requires_bucket_and_dataset_id(self):
+    def test_the_remote_path_requires_bucket_and_storage_root(self):
         head = self.commit()
-        for missing in ("bucket", "dataset_id"):
+        for missing in ("bucket", "storage_root"):
             with self.subTest(missing), tempfile.TemporaryDirectory() as work:
-                kwargs = {"bucket": "nemar-test", "dataset_id": "on000001", missing: None}
+                kwargs = {"bucket": "nemar-test", "storage_root": "on000001/", missing: None}
                 with self.assertRaises(ValueError):
                     generate_zarr.stage_declared_fdt(
                         cast("generate_zarr.FdtDeclaration", self.decl()),
@@ -16747,7 +16838,7 @@ class TestMainConvertsADeclaredFdt(unittest.TestCase):
             "--jobs",
             str(jobs),
             "--api-base",
-            "http://127.0.0.1:9",
+            public_catalog(),
         ]
         saved, sys.argv = sys.argv, argv
         try:
@@ -17044,7 +17135,7 @@ class TestChunkedAnnexFetch(unittest.TestCase):
 
     def fetch(self, key: str, name: str = "out") -> str:
         dst = os.path.join(self.scratch, name)
-        generate_zarr.fetch_annex_object(self.s3.BUCKET, self.s3.DATASET, key, dst)
+        generate_zarr.fetch_annex_object(self.s3.BUCKET, f"{self.s3.DATASET}/", key, dst)
         return dst
 
     def assert_bytes(self, path: str, data: bytes) -> None:
@@ -17205,7 +17296,7 @@ class TestChunkedAnnexFetch(unittest.TestCase):
         self.assertIn("AccessDenied", str(cm.exception))
         self.assertEqual(len(self.s3.calls("s3api list-objects-v2")), 2, "retried")
         self.assertEqual(len(self.s3.calls("s3 cp")), 1, "the plain 404 only; no chunk fetched")
-        self.assertNotIn(("nemar", "nm000276"), generate_zarr._ANNEX_CHUNK_SIZE)
+        self.assertNotIn(("nemar", "nm000276/"), generate_zarr._ANNEX_CHUNK_SIZE)
 
     def test_the_chunk_size_is_discovered_once_per_dataset(self):
         blobs = [os.urandom(n) for n in (3000, 982, 2500)]
@@ -17215,7 +17306,7 @@ class TestChunkedAnnexFetch(unittest.TestCase):
         for i, (key, data) in enumerate(zip(keys, blobs, strict=True)):
             self.assert_bytes(self.fetch(key, f"f{i}"), data)
         self.assertEqual(len(self.s3.calls("s3api list-objects-v2")), 1)
-        self.assertEqual(generate_zarr._ANNEX_CHUNK_SIZE[("nemar", "nm000276")], self.CHUNK)
+        self.assertEqual(generate_zarr._ANNEX_CHUNK_SIZE[("nemar", "nm000276/")], self.CHUNK)
 
     def test_a_key_stored_under_another_chunk_size_is_still_found(self):
         a, b = os.urandom(3000), os.urandom(3000)
@@ -17544,7 +17635,7 @@ class TestMainAnnexMissingVerdict(unittest.TestCase):
             "--jobs",
             "1",
             "--api-base",
-            "http://127.0.0.1:9",
+            public_catalog(),
         ]
         saved, sys.argv = sys.argv, argv
         try:
@@ -20065,6 +20156,8 @@ class TestLocalRunPublishesAnnexObjectMissing(unittest.TestCase):
     def run_main(self, *extra: str) -> tuple[int, str]:
         argv = [
             "generate_zarr.py",
+            "--api-base",
+            public_catalog(),
             "--dataset-id",
             "on008083",
             "--repo-dir",
@@ -20721,7 +20814,12 @@ class TestMainOverAGappedAndAGoodEdfPlusD(unittest.TestCase):
         os.environ["ZARR_TEST_S3_ROOT"] = self.s3
         self.addCleanup(self._restore_env, saved)
 
-        self.row = {"dataset_id": "on008083", "license": "CC0", "concept_doi": "10.5281/zenodo.1"}
+        self.row = {
+            "dataset_id": "on008083",
+            "visibility": "public",
+            "license": "CC0",
+            "concept_doi": "10.5281/zenodo.1",
+        }
         self.api = self._serve_catalog()
         self.callback = os.path.join(self.dir, "cb.json")
 
@@ -22344,7 +22442,7 @@ class TestMainRefusesWithoutSubjectInfoExclusion(unittest.TestCase):
                 "--local",
                 "--clean",
                 "--api-base",
-                "http://127.0.0.1:9",
+                public_catalog(),
                 *extra,
             ],
             env={**self.env, "PYTHONPATH": standin},
@@ -22441,7 +22539,17 @@ class TestMainRefusesWithoutSubjectInfoExclusion(unittest.TestCase):
         # The control. The stand-in cannot convert, so the run still fails, but
         # in the conversion and with the ordinary exit, not with the refusal.
         self.commit(with_recording=True)
-        rc, log = self.run_main(self.standin())
+        # The catalog answers the public check, then goes down.
+        server, asked = serve_catalog(
+            lambda did: (
+                (200, {"dataset": {"dataset_id": did, "visibility": "public"}})
+                if len(asked) == 1
+                else (503, {})
+            )
+        )
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        rc, log = self.run_main(self.standin(), "--api-base", base_url(server))
         self.assertEqual(rc, 1, log)
         self.assertNotIn("does not meet the converter's floor", log)
         self.assertIn(f"conversion failed for {self.PRIMARY}", log)
@@ -22449,7 +22557,7 @@ class TestMainRefusesWithoutSubjectInfoExclusion(unittest.TestCase):
         self.assertNotIn("error", body)
         # The total failure's callback carries what the run measured: one
         # uncoded failure, pending and retryable, and the catalog read failed
-        # (the closed port above).
+        # (it went down after the public check).
         self.assertEqual((body["errors"], body["failed"]), (1, [self.PRIMARY]))
         self.assertEqual(body["pending_count"], 1)
         self.assertFalse(body["deterministic"])
@@ -22976,7 +23084,7 @@ class TestMainKeepsTheServingCopy(unittest.TestCase):
                 "--jobs",
                 "1",
                 "--api-base",
-                "http://127.0.0.1:9",
+                public_catalog(),
                 *(["--clean"] if clean else []),
                 *extra,
             ],
@@ -23029,6 +23137,8 @@ class TestMainKeepsTheServingCopy(unittest.TestCase):
         refuses every document (a producer bug is otherwise not reachable)."""
         argv = [
             "generate_zarr.py",
+            "--api-base",
+            public_catalog(),
             "--dataset-id",
             self.DATASET,
             "--repo-dir",
@@ -23385,6 +23495,8 @@ class TestMainKeepsTheServingCopy(unittest.TestCase):
         self.addCleanup(setattr, generate_zarr, "read_index_with_etag", original)
         argv = [
             "generate_zarr.py",
+            "--api-base",
+            public_catalog(),
             "--dataset-id",
             self.DATASET,
             "--repo-dir",
@@ -23436,6 +23548,8 @@ class TestMainKeepsTheServingCopy(unittest.TestCase):
         self.addCleanup(setattr, generate_zarr, "read_index_with_etag", original)
         argv = [
             "generate_zarr.py",
+            "--api-base",
+            public_catalog(),
             "--dataset-id",
             self.DATASET,
             "--repo-dir",

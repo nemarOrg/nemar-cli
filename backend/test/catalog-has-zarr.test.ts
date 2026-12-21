@@ -897,6 +897,8 @@ describe("the zarr summary survives callback -> D1 -> GET /datasets/:id -> the c
     "index_publish_conflict",
     "index_publish_failed",
     "invalid_scratch_setting",
+    "dataset_not_public",
+    "public_check_failed",
   ]) {
     test(`a coded refusal ${code} is stored as itself, and its detail is not stored`, async () => {
       expect(

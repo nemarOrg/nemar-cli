@@ -28,6 +28,9 @@ and sent back or the condition protecting them from each other is decorative.
 Safety design
 -------------
 * Dry-run by default. Nothing is deleted or rewritten without `--execute`.
+* Public datasets only. Each dataset is checked against the public catalog
+  first (`public_dataset_refusal`); one that is not public, or that cannot be
+  checked, is reported as an error and neither read nor written.
 * Targets are DERIVED from the published `index.json`, never from a path
   pattern alone (`select_purge_candidates`), then CONFIRMED against S3 --
   object count and total bytes -- before anything is deleted (`stat_prefix`).
@@ -111,12 +114,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from generate_zarr import (  # type: ignore[import-not-found]  (sibling module via sys.path)
     _AWS_OP_TIMEOUT,
     _AWS_TIMEOUTS,
+    DEFAULT_API_BASE,
     EXCLUDED_TREES,
     IndexPreconditionFailed,
     _aws_env,
     _rm_recursive,
     _s3_child_prefixes,
     is_excluded_from_discovery,
+    public_dataset_refusal,
     read_index_with_etag,
     s3_read_json,
     safe_store_prefix,
@@ -131,6 +136,8 @@ AUDIT_FORMAT_VERSION = 1
 # when loading a snapshot so `--from-index-snapshot` cannot be pointed at some
 # other JSON file that happens to have a `stores` list.
 INDEX_FORMAT = "nemar-zarr-index"
+
+DATASET_ID_RE = re.compile(r"[a-z]{2}[0-9]{6}")
 
 
 # --- Pure: candidate selection -------------------------------------------
@@ -654,15 +661,14 @@ def write_audit_log(path: str, report: dict) -> None:
 
 
 def list_dataset_ids(bucket: str) -> list[str]:
-    """Every top-level `<id>/` prefix in the bucket, excluding `staging/`
-    (the PR staging area, described on the validated workflows page,
-    https://docs.nemar.org/admin/operations/validated-workflows/, which is
-    never a dataset).
+    """Every top-level `<id>/` prefix in the bucket. The bucket's other prefixes
+    (`staging/`, `prepublish/`) do not have the shape of a dataset id, and
+    unpublished datasets live under the second one (ADR 0194).
     """
     ids = []
     for child in _s3_child_prefixes(f"s3://{bucket}/"):
         rel = child[len(f"s3://{bucket}/") :].rstrip("/")
-        if rel and rel != "staging":
+        if DATASET_ID_RE.fullmatch(rel):
             ids.append(rel)
     return sorted(ids)
 
@@ -949,6 +955,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--bucket", default=DEFAULT_BUCKET)
     ap.add_argument(
+        "--api-base",
+        default=DEFAULT_API_BASE,
+        help="the catalog each dataset must be public in; one that is not, or that "
+        "cannot be checked, is refused and untouched (default %(default)s)",
+    )
+    ap.add_argument(
         "--execute",
         action="store_true",
         help="actually delete stores and rewrite index.json; omit for a dry run",
@@ -1026,13 +1038,23 @@ def main(argv: list[str] | None = None) -> int:
             flush=True,
         )
         try:
-            result = purge_dataset(
-                args.bucket,
-                dataset_id,
-                execute=args.execute,
-                check_extra=not args.skip_extra_check,
-                snapshot_dir=snapshot_dir,
-            )
+            refusal = public_dataset_refusal(args.api_base, dataset_id)
+            if refusal is not None:
+                result = {
+                    "dataset_id": dataset_id,
+                    "bucket": args.bucket,
+                    "execute": args.execute,
+                    "status": "error",
+                    "error": f"refused, nothing was read or deleted: {refusal[1]}",
+                }
+            else:
+                result = purge_dataset(
+                    args.bucket,
+                    dataset_id,
+                    execute=args.execute,
+                    check_extra=not args.skip_extra_check,
+                    snapshot_dir=snapshot_dir,
+                )
         except Exception as exc:  # noqa: BLE001 - one dataset must never abort the batch
             result = {
                 "dataset_id": dataset_id,

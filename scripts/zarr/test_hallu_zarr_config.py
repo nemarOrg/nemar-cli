@@ -73,6 +73,14 @@ from threading import Thread
 
 import pytest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from catalog_standin import (  # type: ignore[import-not-found]  # noqa: E402
+    base_url,
+    serve_catalog,
+)
+from catalog_standin import public_catalog as public_api  # noqa: E402
+
 SCRIPT = Path(__file__).resolve().parent / "hallu-zarr.sh"
 
 
@@ -1463,15 +1471,43 @@ def test_a_one_off_run_reports_the_refusal_and_keeps_its_exit(ack_run) -> None:
 
     proc = run(
         args=["--dataset", "nm000901"],
-        # A closed port, so the version lookup fails fast instead of reaching
-        # the real API; the driver stand-in does not read it.
-        extra_env={"FAKE_DRIVER_RC": "78", "API_BASE": "http://127.0.0.1:9"},
+        # A local catalog, never the real API.
+        extra_env={"FAKE_DRIVER_RC": "78", "API_BASE": public_api()},
     )
 
     assert proc.returncode == 78, proc.stdout + proc.stderr
     assert "FATAL" in proc.stderr
     assert "does not meet the converter's floor" in proc.stderr
     assert _calls_for(qpy_calls, "fail") == []
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        (200, {"dataset": {"dataset_id": "nm000901", "visibility": "private"}}),
+        (200, {"dataset": {"dataset_id": "nm000901"}}),
+        (404, {"error": "Dataset not found"}),
+        (500, {}),
+        None,
+    ],
+    ids=["private", "no-visibility", "not-listed", "server-error", "nothing-listening"],
+)
+def test_a_one_off_run_refuses_a_dataset_not_known_to_be_public(ack_run, answer) -> None:
+    run, qpy_calls, _ack_file, _log = ack_run
+    if answer is None:
+        api = "http://127.0.0.1:9"
+    else:
+        server, _ = serve_catalog(lambda _id: answer)
+        api = base_url(server)
+
+    proc = run(args=["--dataset", "nm000901"], extra_env={"API_BASE": api})
+
+    if answer is not None:
+        server.shutdown()
+        server.server_close()
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "does not list it as public" in proc.stderr
+    assert [c for c in qpy_calls() if c.startswith("DRIVER")] == []
 
 
 def test_the_refusal_exit_is_the_drivers() -> None:
@@ -2272,7 +2308,7 @@ def test_a_one_off_dataset_takes_the_first_free_slot(ack_run, holders) -> None:
     holders.append(_hold(state / ".nm-zarr.lock"))
     proc = run(
         args=["--dataset", "nm000276"],
-        extra_env={"ZARR_SLOTS": "3", "API_BASE": "http://127.0.0.1:9"},
+        extra_env={"ZARR_SLOTS": "3", "API_BASE": public_api()},
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     driver = [c for c in qpy_calls() if c.startswith("DRIVER")]
@@ -2288,7 +2324,7 @@ def test_a_one_off_dataset_with_every_slot_busy_says_so_and_runs_nothing(ack_run
     holders.append(_hold(state / ".nm-zarr.slot1.lock"))
     proc = run(
         args=["--dataset", "nm000276"],
-        extra_env={"ZARR_SLOTS": "2", "API_BASE": "http://127.0.0.1:9"},
+        extra_env={"ZARR_SLOTS": "2", "API_BASE": public_api()},
     )
     assert proc.returncode == 3
     assert "all 2 slot(s) are busy; not starting nm000276" in proc.stderr
@@ -2539,7 +2575,7 @@ def test_a_one_off_run_sends_no_heartbeat(ack_run) -> None:
     proc = run(
         args=["--dataset", "nm000276"],
         extra_env={
-            "API_BASE": "http://127.0.0.1:9",
+            "API_BASE": public_api(),
             "ZARR_HEARTBEAT_SECONDS": "1",
             "FAKE_DRIVER_SLEEP": "2.5",
         },
@@ -2555,14 +2591,14 @@ def test_a_dataset_is_converted_by_one_run_at_a_time(ack_run, holders) -> None:
     holders.append(_hold(state / "dataset-locks" / "nm000276.lock"))
     refused = run(
         args=["--dataset", "nm000276"],
-        extra_env={"ZARR_SLOTS": "2", "API_BASE": "http://127.0.0.1:9"},
+        extra_env={"ZARR_SLOTS": "2", "API_BASE": public_api()},
     )
     assert refused.returncode == 3
     assert "is being converted by another slot or run" in refused.stderr
     assert [c for c in qpy_calls() if c.startswith("DRIVER")] == []
     other = run(
         args=["--dataset", "nm000277"],
-        extra_env={"ZARR_SLOTS": "2", "API_BASE": "http://127.0.0.1:9"},
+        extra_env={"ZARR_SLOTS": "2", "API_BASE": public_api()},
     )
     assert other.returncode == 0, other.stdout + other.stderr
     assert len([c for c in qpy_calls() if c.startswith("DRIVER")]) == 1
@@ -2723,7 +2759,7 @@ def test_a_driver_outlives_a_killed_script_and_keeps_its_dataset_locked(
     stays locked for as long as the driver converts, and not a moment longer (the
     heartbeat that outlives the script must not hold it)."""
     run, _, _, qpy_log = ack_run
-    common = {"ZARR_SLOTS": "2", "API_BASE": "http://127.0.0.1:9"}
+    common = {"ZARR_SLOTS": "2", "API_BASE": public_api()}
     proc = run(
         extra_env={
             **common,
@@ -2961,7 +2997,7 @@ def test_a_dataset_lock_that_cannot_be_opened_is_reported_as_that(ack_run) -> No
     (state / "dataset-locks").write_text("not a directory")
     proc = run(
         args=["--dataset", "nm000276"],
-        extra_env={"ZARR_SLOTS": "2", "API_BASE": "http://127.0.0.1:9"},
+        extra_env={"ZARR_SLOTS": "2", "API_BASE": public_api()},
     )
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert "cannot open its dataset lock" in proc.stderr

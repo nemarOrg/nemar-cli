@@ -31,6 +31,7 @@ Usage:
   python3 patch_power_line_frequency.py --dataset on007139 [--dataset nm000132] --apply
   python3 patch_power_line_frequency.py --all --apply          # every converted dataset
   (omit --apply for a dry run; nothing is written.)
+Public datasets only: one the public catalog does not list as public is refused.
 """
 
 from __future__ import annotations
@@ -52,6 +53,7 @@ from generate_zarr import (  # type: ignore[import-not-found]  # noqa: E402  (si
     event_descriptions_for,
     git_ls_files,
     power_line_frequency_for,
+    public_dataset_refusal,
 )
 
 DATASET_ID_RE = re.compile(r"^(nm|on)[0-9]{6}$")
@@ -361,8 +363,14 @@ def main() -> int:
     mode = "APPLY" if args.apply else "DRY-RUN"
     print(f"[{mode}] patching {len(datasets)} dataset(s) on bucket {args.bucket}")
     totals = {"datasets": 0, "plf": 0, "desc": 0, "elec": 0}
+    refused = 0
     with tempfile.TemporaryDirectory() as tmp:
         for did in datasets:
+            refusal = public_dataset_refusal(args.api_base, did)
+            if refusal is not None:
+                print(f"  {did}: REFUSED {refusal[1]}")
+                refused += 1
+                continue
             try:
                 res = patch_dataset(did, args.bucket, args.purge_base, args.apply, tmp)
             except subprocess.CalledProcessError as exc:
@@ -376,9 +384,10 @@ def main() -> int:
                 totals["elec"] += res.get("elec_patched", 0)
     print(
         f"[{mode}] done: {totals['plf']} PLF + {totals['desc']} description + "
-        f"{totals['elec']} electrode patch(es) across {totals['datasets']} dataset(s)"
+        f"{totals['elec']} electrode patch(es) across {totals['datasets']} dataset(s), "
+        f"{refused} refused"
     )
-    return 0
+    return 1 if refused else 0
 
 
 if __name__ == "__main__":

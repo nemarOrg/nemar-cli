@@ -83,6 +83,7 @@ import tempfile
 import threading
 import time
 import unicodedata
+import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, MutableMapping
 from concurrent.futures import (
@@ -197,6 +198,10 @@ MANIFEST_REFUSED = "manifest_refused"
 INDEX_PUBLISH_CONFLICT = "index_publish_conflict"
 INDEX_PUBLISH_FAILED = "index_publish_failed"
 INVALID_SCRATCH_SETTING = "invalid_scratch_setting"
+# The converter reads and writes `<id>/`, so it runs for a public dataset only
+# (`public_dataset_refusal`).
+DATASET_NOT_PUBLIC = "dataset_not_public"
+PUBLIC_CHECK_FAILED = "public_check_failed"
 # Every `error` a failed callback body can carry.
 FAILED_RUN_ERRORS = (
     NO_RAW_RECORDINGS,
@@ -209,6 +214,8 @@ FAILED_RUN_ERRORS = (
     INDEX_PUBLISH_CONFLICT,
     INDEX_PUBLISH_FAILED,
     INVALID_SCRATCH_SETTING,
+    DATASET_NOT_PUBLIC,
+    PUBLIC_CHECK_FAILED,
 )
 MANIFEST_FORMAT = "nemar-zarr-manifest"
 MANIFEST_FORMAT_VERSION = 1
@@ -1282,10 +1289,10 @@ def failed_callback_body(
     convert on a biosigIO that cannot leave subject information out, which
     happens before any recording is attempted (or deferred). Every field is
     required and has no default, so a caller that leaves one out fails loudly
-    instead of reporting a zero it never measured. The one failed body that
-    does not come from here is the refusal of an invalid scratch setting at the
-    top of `main`: it runs before the repository is read, so it has none of
-    these numbers to report and reports none.
+    instead of reporting a zero it never measured. The failed bodies that do
+    not come from here are the two refusals at the top of `main` (an invalid
+    scratch setting, a dataset that is not public): they run before the
+    repository is read, so they have none of these numbers and report none.
 
     `deferred` maps each recording the scratch gate would not admit to the
     `last_error` the index carries for it. Those recordings are pending and
@@ -6731,16 +6738,16 @@ def annex_chunk_key(key: str, chunk_size: int, number: int) -> str:
     return f"{fields}-S{chunk_size}-C{number}--{name}"
 
 
-def _list_annex_chunks(bucket: str, dataset_id: str, key: str) -> dict[int, dict[int, int]]:
+def _list_annex_chunks(bucket: str, storage_root: str, key: str) -> dict[int, dict[int, int]]:
     """Every chunked copy of `key` in the bucket, as ``{chunk_size: {chunk_number:
     stored_bytes}}``; ``{}`` when there is none.
 
-    One LIST of ``<id>/objects/<fields>-S``: it can also return chunks of other
+    One LIST of ``<storage root>objects/<fields>-S``: it can also return chunks of other
     keys with the same backend and size, which the exact-name match drops. A
     failed listing RAISES (after retries) rather than returning ``{}``: an
     empty answer means "not stored", and an error is not that answer."""
     fields, _, name = key.partition("--")
-    prefix = f"{dataset_id}/objects/{fields}-S"
+    prefix = f"{storage_root}objects/{fields}-S"
     pattern = re.compile(rf"{re.escape(prefix)}(\d+)-C(\d+)--{re.escape(name)}")
     last = ""
     for attempt in range(1, _AWS_RETRIES + 1):
@@ -6864,10 +6871,10 @@ def _download_chunks(base: str, key: str, size: int, chunk_size: int, dst: str) 
                     os.remove(path)
 
 
-def fetch_annex_object(bucket: str, dataset_id: str, key: str, dst: str) -> None:
-    """Download annex `key` of `dataset_id` to `dst`, plain or chunked.
+def fetch_annex_object(bucket: str, storage_root: str, key: str, dst: str) -> None:
+    """Download annex `key`, stored under `storage_root`, to `dst`, plain or chunked.
 
-    The plain object ``s3://<bucket>/<id>/objects/<key>`` is tried first, so a
+    The plain object ``s3://<bucket>/<storage root>objects/<key>`` is tried first, so a
     dataset stored without chunking costs exactly what it did before: one
     request. Only when that answers 404 is a chunked copy looked for: with the
     dataset's cached chunk size directly, otherwise (or when chunk 1 is not
@@ -6876,7 +6883,7 @@ def fetch_annex_object(bucket: str, dataset_id: str, key: str, dst: str) -> None
 
     Raises `AnnexObjectMissing` (typed, not retried) when the bucket definitely
     holds no complete copy; any other failure propagates as-is."""
-    base = f"s3://{bucket}/{dataset_id}/objects/"
+    base = f"s3://{bucket}/{storage_root}objects/"
     size = annex_key_size(key)
     try:
         download_blob(base + key, dst, size)
@@ -6886,7 +6893,7 @@ def fetch_annex_object(bucket: str, dataset_id: str, key: str, dst: str) -> None
             # Without a declared size the chunk names cannot be derived, so the
             # plain object was the only place this content could be.
             raise AnnexObjectMissing(key, f"no object at the plain key ({exc})") from exc
-    cache = (bucket, dataset_id)
+    cache = (bucket, storage_root)
     cached = _ANNEX_CHUNK_SIZE.get(cache)
     if cached is not None:
         try:
@@ -6907,7 +6914,7 @@ def fetch_annex_object(bucket: str, dataset_id: str, key: str, dst: str) -> None
             # was merely short is fetched again below.
             pass
     chunk_size, problem = _complete_chunk_size(
-        _list_annex_chunks(bucket, dataset_id, key), size, cached
+        _list_annex_chunks(bucket, storage_root, key), size, cached
     )
     if chunk_size is None:
         raise AnnexObjectMissing(key, problem)
@@ -7273,7 +7280,7 @@ def publish_events_parquet(
 
 
 def _fetch_blob(
-    repo_dir: str, bucket: str, dataset_id: str, path: str, head: str, local: str
+    repo_dir: str, bucket: str, storage_root: str, path: str, head: str, local: str
 ) -> tuple[bool, str | None]:
     """Materialize one tracked path to `local`. Returns (found, annex_key).
 
@@ -7293,7 +7300,7 @@ def _fetch_blob(
         key = parse_annex_key(blob.decode("utf-8", "replace"))
     os.makedirs(os.path.dirname(local) or ".", exist_ok=True)
     if key:
-        fetch_annex_object(bucket, dataset_id, key, local)
+        fetch_annex_object(bucket, storage_root, key, local)
     else:
         with open(local, "wb") as fh:
             fh.write(blob)
@@ -7303,7 +7310,7 @@ def _fetch_blob(
 def _materialize_dir_members(
     repo_dir: str,
     bucket: str,
-    dataset_id: str,
+    storage_root: str,
     dir_path: str,
     inner: list[str],
     head_files: set[str],
@@ -7327,7 +7334,7 @@ def _materialize_dir_members(
     for path in inner:
         rel = path[len(dir_path) + 1 :]  # path relative to the recording dir
         found, _ = _fetch_blob(
-            repo_dir, bucket, dataset_id, path, head, os.path.join(local_dir, rel)
+            repo_dir, bucket, storage_root, path, head, os.path.join(local_dir, rel)
         )
         if not found:
             # Every inner file came from `ls-tree head`; a missing one means a real
@@ -7343,7 +7350,7 @@ def _materialize_dir_members(
     events_local = None
     if events_path in head_files:
         events_local = os.path.join(work_dir, os.path.basename(events_path))
-        found, _ = _fetch_blob(repo_dir, bucket, dataset_id, events_path, head, events_local)
+        found, _ = _fetch_blob(repo_dir, bucket, storage_root, events_path, head, events_local)
         if not found:
             # Sidecar tracked at HEAD but unfetchable -> don't claim a phantom path
             # (downstream would silently embed no events); warn and drop it.
@@ -7358,7 +7365,7 @@ def _materialize_dir_members(
 def _materialize_dir_recording(
     repo_dir: str,
     bucket: str,
-    dataset_id: str,
+    storage_root: str,
     dir_path: str,
     head_files: set[str],
     head: str,
@@ -7369,14 +7376,14 @@ def _materialize_dir_recording(
     inner = sorted(p for p in head_files if dir_recording_of(p) == dir_path)
     kind = "MEF3" if is_mefd(dir_path) else "CTF"
     return _materialize_dir_members(
-        repo_dir, bucket, dataset_id, dir_path, inner, head_files, head, work_dir, kind
+        repo_dir, bucket, storage_root, dir_path, inner, head_files, head, work_dir, kind
     )
 
 
 def _materialize_bti(
     repo_dir: str,
     bucket: str,
-    dataset_id: str,
+    storage_root: str,
     bti_dir: str,
     head_files: set[str],
     head: str,
@@ -7399,20 +7406,23 @@ def _materialize_bti(
             flush=True,
         )
     return _materialize_dir_members(
-        repo_dir, bucket, dataset_id, bti_dir, inner, head_files, head, work_dir, "4D/BTi"
+        repo_dir, bucket, storage_root, bti_dir, inner, head_files, head, work_dir, "4D/BTi"
     )
 
 
 def materialize_recording(
     repo_dir: str,
     bucket: str,
-    dataset_id: str,
+    storage_root: str,
     primary_path: str,
     head_files: set[str],
     head: str,
     work_dir: str,
 ) -> tuple[str, str | None, str | None]:
     """Reconstruct a recording's file set into `work_dir`.
+
+    `storage_root` is where the dataset is stored, `<id>/` or `prepublish/<id>/`
+    with its trailing slash; the caller says which, and nothing here guesses it.
 
     Downloads the primary + every same-stem companion (annex content via
     authenticated `aws s3 cp`, in-git blobs written directly) and the BIDS
@@ -7423,11 +7433,11 @@ def materialize_recording(
     """
     if is_dir_recording(primary_path):
         return _materialize_dir_recording(
-            repo_dir, bucket, dataset_id, primary_path, head_files, head, work_dir
+            repo_dir, bucket, storage_root, primary_path, head_files, head, work_dir
         )
     if is_bti_dir(primary_path):
         return _materialize_bti(
-            repo_dir, bucket, dataset_id, primary_path, head_files, head, work_dir
+            repo_dir, bucket, storage_root, primary_path, head_files, head, work_dir
         )
 
     d = os.path.dirname(primary_path)
@@ -7447,7 +7457,7 @@ def materialize_recording(
     events_fetched = False
     for path in wanted:
         local = os.path.join(work_dir, os.path.basename(path))
-        found, key = _fetch_blob(repo_dir, bucket, dataset_id, path, head, local)
+        found, key = _fetch_blob(repo_dir, bucket, storage_root, path, head, local)
         if not found:
             if path == primary_path:
                 raise RuntimeError(
@@ -7971,18 +7981,18 @@ def stage_declared_fdt(
     head: str,
     local: bool,
     bucket: str | None = None,
-    dataset_id: str | None = None,
+    storage_root: str | None = None,
 ) -> str:
     """Put the declared `.fdt` beside the `.set` under the sibling name the
     EEGLAB reader looks for first (``<set stem>.fdt``) and return the `.set` path
     the converter should read. Refuses (``FdtDeclarationRefused``) instead of
     guessing whenever the declaration and the data disagree.
 
-    ``bucket`` and ``dataset_id`` name where the remote path fetches the `.fdt`
+    ``bucket`` and ``storage_root`` name where the remote path fetches the `.fdt`
     from, so they are required unless ``local``; a missing one is a caller bug
     (ValueError), never an empty S3 path."""
-    if not local and not (bucket and dataset_id):
-        raise ValueError("stage_declared_fdt needs bucket and dataset_id unless local")
+    if not local and not (bucket and storage_root):
+        raise ValueError("stage_declared_fdt needs bucket and storage_root unless local")
     fdt = decl["fdt"]
     if fdt not in head_files:
         raise FdtDeclarationRefused(f"declared .fdt {fdt!r} is not tracked at {head[:8]}")
@@ -8058,8 +8068,8 @@ def stage_declared_fdt(
             os.symlink(os.path.abspath(primary_local), set_local)
         os.symlink(os.path.abspath(src), staged)
     else:
-        assert bucket and dataset_id  # checked on entry; narrows for the type checker
-        found, _ = _fetch_blob(repo, bucket, dataset_id, fdt, head, staged)
+        assert bucket and storage_root  # checked on entry; narrows for the type checker
+        found, _ = _fetch_blob(repo, bucket, storage_root, fdt, head, staged)
         if not found:
             raise FdtDeclarationRefused(f"declared .fdt {fdt!r} could not be fetched at {head[:8]}")
     # No cleanup on refusal: `staged` is inside `work`, which convert_one's
@@ -8537,6 +8547,64 @@ def nemar_store_attrs(
         # an absence is meaningful is back where it started.
         "provenance_fetch_failed": provenance_fetch_failed,
     }
+
+
+def public_storage_root(dataset_id: str) -> str:
+    """`<id>/`, where a PUBLIC dataset is stored. Only for a tool that has made sure of
+    that with `public_dataset_refusal`."""
+    return f"{dataset_id}/"
+
+
+# Attempts at the public check, and the first wait between them (doubled each time).
+PUBLIC_CHECK_ATTEMPTS = 3
+PUBLIC_CHECK_BACKOFF_SECONDS = 2.0
+
+
+def public_dataset_refusal(api_base: str, dataset_id: str) -> tuple[str, str] | None:
+    """None when the public catalog lists `dataset_id` as public, else `(code, reason)`
+    why a tool that works under `<id>/` must not touch it.
+
+    Every tool here reads and writes `<id>/zarr/`. An unpublished dataset is stored under
+    `prepublish/<id>/`, and what is written under `<id>/` is public (ADR 0194). A dataset
+    is made public only after its data is at `<id>/`, so "public in the catalog" is proof
+    enough; one that is being promoted is not public yet and is refused.
+
+    The request carries no key, so the catalog answers 404 for a dataset it does not list.
+    Unlike `fetch_dataset_row` this fails CLOSED: no answer is a refusal, never a yes.
+    """
+    url = f"{api_base.rstrip('/')}/datasets/{dataset_id}"
+    last = ""
+    for attempt in range(PUBLIC_CHECK_ATTEMPTS):
+        if attempt:
+            time.sleep(PUBLIC_CHECK_BACKOFF_SECONDS * 2 ** (attempt - 1))
+        try:
+            req = urllib.request.Request(
+                url, headers={"Accept": "application/json", "User-Agent": USER_AGENT}
+            )
+            with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310 - fixed https base
+                body = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403, 404):
+                return DATASET_NOT_PUBLIC, (
+                    f"{dataset_id} is not in the public catalog (HTTP {exc.code}), and this "
+                    "tool works on public datasets only"
+                )
+            last = str(exc)
+            continue
+        except Exception as exc:  # noqa: BLE001 - any failure to read is a refusal
+            last = str(exc)
+            continue
+        row = body.get("dataset") if isinstance(body, dict) else None
+        if not isinstance(row, dict) or row.get("dataset_id") != dataset_id:
+            last = "the answer is not this dataset's row"
+            continue
+        if row.get("visibility") != "public":
+            return DATASET_NOT_PUBLIC, (
+                f"{dataset_id} is {row.get('visibility')!r} in the catalog, and this tool "
+                "works on public datasets only"
+            )
+        return None
+    return PUBLIC_CHECK_FAILED, f"could not read {url} to check that it is public ({last})"
 
 
 def fetch_dataset_row(api_base: str, dataset_id: str) -> tuple[dict | None, bool]:
@@ -9608,7 +9676,13 @@ def convert_one(primary: str, peak_bytes: int | None = None) -> dict:
             )
         else:
             primary_local, events_local, primary_key = materialize_recording(
-                c["repo"], c["bucket"], c["dataset_id"], primary, c["head_files"], c["head"], work
+                c["repo"],
+                c["bucket"],
+                public_storage_root(c["dataset_id"]),
+                primary,
+                c["head_files"],
+                c["head"],
+                work,
             )
         fdt_decl = (c.get("fdt_declarations") or {}).get(primary)
         if fdt_decl is not None:
@@ -9622,7 +9696,9 @@ def convert_one(primary: str, peak_bytes: int | None = None) -> dict:
                 head=c["head"],
                 local=c["local"],
                 bucket=c.get("bucket"),
-                dataset_id=c.get("dataset_id"),
+                storage_root=(
+                    public_storage_root(c["dataset_id"]) if c.get("dataset_id") else None
+                ),
             )
         # A header that names a data file the tree does not hold has nothing to
         # convert: refuse it typed, by the missing file's name, before a reader's
@@ -9681,7 +9757,12 @@ def convert_one(primary: str, peak_bytes: int | None = None) -> dict:
             else:
                 for rel, dest in ((cal_rel, cal_local), (ctc_rel, ctc_local)):
                     found, _ = _fetch_blob(
-                        c["repo"], c["bucket"], c["dataset_id"], rel, c["head"], dest
+                        c["repo"],
+                        c["bucket"],
+                        public_storage_root(c["dataset_id"]),
+                        rel,
+                        c["head"],
+                        dest,
                     )
                     if not found:
                         # Tracked at HEAD but unfetchable. Falling through to serve
@@ -10906,10 +10987,10 @@ def main() -> int:
     ap.add_argument(
         "--api-base",
         default=DEFAULT_API_BASE,
-        help="catalog to read this dataset's DOI / license / HED version from, "
-        "once per run, for the stores' structured `nemar` provenance attribute "
-        f"(#1064). Default {DEFAULT_API_BASE}. Best-effort: an unreachable catalog "
-        "warns and leaves those fields null.",
+        help="catalog this dataset must be public in, checked before anything is read "
+        "or written (no answer refuses the run), and the source of its DOI / license / "
+        "HED version, read once per run for the stores' structured `nemar` provenance "
+        f"attribute (#1064; best-effort, null when unread). Default {DEFAULT_API_BASE}.",
     )
     ap.add_argument("--callback-out", required=True, help="write the zarr-ready body here")
     ap.add_argument(
@@ -10948,6 +11029,25 @@ def main() -> int:
                     "deterministic": False,
                     "error": INVALID_SCRATCH_SETTING,
                     "error_detail": message,
+                },
+                fh,
+            )
+        return 1
+
+    refusal = public_dataset_refusal(args.api_base, args.dataset_id)
+    if refusal is not None:
+        error, reason = refusal
+        print(f"::error::refusing to convert: {reason}", flush=True)
+        with open(args.callback_out, "w") as fh:
+            json.dump(
+                {
+                    "dataset_id": args.dataset_id,
+                    "status": "failed",
+                    "errors": 1,
+                    "failed": [],
+                    "deterministic": False,
+                    "error": error,
+                    "error_detail": reason,
                 },
                 fh,
             )

@@ -2166,8 +2166,15 @@ fi
 
 # Targeted single-dataset run bypasses the queue (manual rebuild / test).
 if [[ -n "$ONLY_DATASET" ]]; then
-  v="$(curl -sS --max-time 30 "${API_BASE}/datasets/${ONLY_DATASET}" 2>/dev/null \
-        | jq -r '.dataset.latest_version // ""' 2>/dev/null)"
+  row="$(curl -sS --max-time 30 "${API_BASE}/datasets/${ONLY_DATASET}" 2>/dev/null)"
+  # Public datasets only, as reconcile enqueues: this node reads and writes <id>/, and an
+  # unpublished dataset is stored under prepublish/<id>/ (ADR 0194). Refused before the
+  # `converting` callback; the driver checks again before it touches S3.
+  if [[ "$(jq -r '.dataset.visibility // ""' <<<"$row" 2>/dev/null)" != "public" ]]; then
+    err "[$ONLY_DATASET] not converted: ${API_BASE} does not list it as public (or did not answer)"
+    exit 1
+  fi
+  v="$(jq -r '.dataset.latest_version // ""' <<<"$row" 2>/dev/null)"
   only_rc=0
   convert_dataset_exclusive "$ONLY_DATASET" "$v" || only_rc=$?
   if [[ -n "$STOP_REQUESTED" && "$only_rc" -ne 0 ]]; then
