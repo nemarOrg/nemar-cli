@@ -1,3 +1,10 @@
+import type { Bindings } from "../types/bindings.js";
+import { missingManifestCheck } from "./doctor/checks/missing-manifest.js";
+import type { CheckContext, Finding } from "./doctor/types.js";
+import { isNonProductionEnv } from "./environment.js";
+import { getDatasetsToken } from "./github-auth.js";
+import { errorMessage } from "./repo-metadata.js";
+import { headManifestObject } from "./s3.js";
 /**
  * Daily backstop for published versions whose S3 manifest never landed (#1130).
  *
@@ -25,13 +32,7 @@
  * zero-credential probe in nemar-observability; historical backfill is
  * `nemar admin dataset doctor fix missing-manifest --apply`.
  */
-import type { Bindings } from "../types/bindings.js";
-import { missingManifestCheck } from "./doctor/checks/missing-manifest.js";
-import type { CheckContext, Finding } from "./doctor/types.js";
-import { isNonProductionEnv } from "./environment.js";
-import { getDatasetsToken } from "./github-auth.js";
-import { errorMessage } from "./repo-metadata.js";
-import { headManifestObject } from "./s3.js";
+import { storageRootOf } from "./storage-root.js";
 
 /**
  * How far back the sweep looks. A publish-time failure is at most one day
@@ -49,7 +50,7 @@ export const MANIFEST_SWEEP_WINDOW = "-30 days";
  */
 export const MANIFEST_SWEEP_LIMIT = 50;
 
-export const MANIFEST_SWEEP_QUERY = `SELECT d.dataset_id, dv.version, dv.doi, d.github_repo, d.concept_doi
+export const MANIFEST_SWEEP_QUERY = `SELECT d.dataset_id, d.storage_location, dv.version, dv.doi, d.github_repo, d.concept_doi
    FROM datasets d
    JOIN dataset_versions dv ON dv.dataset_id = d.dataset_id
   WHERE d.status = 'active'
@@ -61,6 +62,7 @@ export const MANIFEST_SWEEP_QUERY = `SELECT d.dataset_id, dv.version, dv.doi, d.
 
 interface SweepRow {
   dataset_id: string;
+  storage_location: string;
   version: string;
   doi: string;
   github_repo: string;
@@ -129,7 +131,7 @@ export async function manifestIntegritySweep(env: Bindings): Promise<void> {
     // (#3300). `unavailable` (the signed retry refused or failed) is a failed check, as a GET's
     // throw was: not proof that the manifest is missing.
     try {
-      const head = await headManifestObject(s3, row.dataset_id, row.version);
+      const head = await headManifestObject(s3, storageRootOf(row), row.version);
       if (head.kind === "found") continue;
       if (head.kind === "unavailable") {
         throw new Error(

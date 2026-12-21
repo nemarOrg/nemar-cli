@@ -80,6 +80,11 @@
 
 import { AwsClient } from "aws4fetch";
 import { zarrChannelsTsvCountMismatchSchema } from "../../../shared/contract/zarr-index.js";
+import {
+  type StorageRoot,
+  storageRootDatasetId,
+  zarrKey,
+} from "../../../shared/storage-location.js";
 import { auditLogStatement } from "../db/audit-log.js";
 import type { Bindings } from "../types/bindings.js";
 import {
@@ -90,6 +95,7 @@ import {
 import { sampleEvenly } from "./github.js";
 import { GITHUB_RAW_ORIGIN, rawContentUrl } from "./github/shared.js";
 import type { PresignedUrlOptions } from "./s3.js";
+import { type StorageLocationRow, storageRootOf } from "./storage-root.js";
 import {
   ZARR_VERIFIED_AT_PATH,
   ZARR_VERIFIED_COMMIT_PATH,
@@ -235,7 +241,7 @@ export interface ZarrFidelityMismatchExample {
  * literal predicate (not a change to it): a row with no repo has nothing
  * this sweep could ever fetch a sidecar from.
  */
-export const ZARR_FIDELITY_SWEEP_CANDIDATE_SQL = `SELECT dataset_id, github_repo FROM datasets
+export const ZARR_FIDELITY_SWEEP_CANDIDATE_SQL = `SELECT dataset_id, storage_location, github_repo FROM datasets
    WHERE status = 'active'
      AND visibility = 'public'
      AND anonymous = 0
@@ -503,11 +509,11 @@ export function zarrFidelityStoreDuration(groups: readonly ZarrFidelityGroupJson
   return max;
 }
 
-function indexObjectUrl(options: ZarrFidelityS3Options, datasetId: string): string {
+function indexObjectUrl(options: ZarrFidelityS3Options, root: StorageRoot): string {
   const origin = (
     options.endpointUrl ?? `https://${options.bucket}.s3.${options.region}.amazonaws.com`
   ).replace(/\/+$/, "");
-  const key = `${datasetId}/zarr/index.json`;
+  const key = zarrKey(root, "index.json");
   const encodedKey = key
     .split("/")
     .map((seg) => encodeURIComponent(seg))
@@ -523,17 +529,18 @@ function indexObjectUrl(options: ZarrFidelityS3Options, datasetId: string): stri
  */
 async function fetchFidelityIndex(
   options: ZarrFidelityS3Options,
-  datasetId: string,
+  root: StorageRoot,
   fetchImpl: typeof fetch,
   timeoutMs: number,
 ): Promise<ZarrFidelityIndexJson | null> {
+  const datasetId = storageRootDatasetId(root);
   const aws = new AwsClient({
     accessKeyId: options.accessKeyId,
     secretAccessKey: options.secretAccessKey,
     region: options.region,
     service: "s3",
   });
-  const signed = await aws.sign(indexObjectUrl(options, datasetId), { method: "GET" });
+  const signed = await aws.sign(indexObjectUrl(options, root), { method: "GET" });
   // One signal for the request and the body read below, so a body that stalls is bounded too.
   const response = await fetchImpl(signed, { signal: AbortSignal.timeout(timeoutMs) });
   if (response.status === 404) return null;
@@ -885,7 +892,7 @@ interface DatasetVerificationOutcome {
 }
 
 async function verifyDataset(
-  datasetId: string,
+  dataset: StorageLocationRow,
   repo: string,
   s3Options: ZarrFidelityS3Options,
   githubRawBase: string,
@@ -894,6 +901,7 @@ async function verifyDataset(
   sweepBudget: { remaining: number },
   fetchTimeoutMs: number,
 ): Promise<DatasetVerificationOutcome> {
+  const datasetId = dataset.dataset_id;
   const empty = {
     commit: "",
     sampled: 0,
@@ -914,7 +922,12 @@ async function verifyDataset(
 
   let index: ZarrFidelityIndexJson | null;
   try {
-    index = await fetchFidelityIndex(s3Options, datasetId, fetchIndexImpl, fetchTimeoutMs);
+    index = await fetchFidelityIndex(
+      s3Options,
+      storageRootOf(dataset),
+      fetchIndexImpl,
+      fetchTimeoutMs,
+    );
   } catch (err) {
     return {
       status: null,
@@ -1066,7 +1079,7 @@ export async function runZarrFidelitySweep(
 
   const rows = await env.DB.prepare(ZARR_FIDELITY_SWEEP_CANDIDATE_SQL)
     .bind(limit)
-    .all<{ dataset_id: string; github_repo: string }>();
+    .all<StorageLocationRow & { github_repo: string }>();
   const candidates = rows.results ?? [];
 
   const s3Options: ZarrFidelityS3Options = {
@@ -1089,7 +1102,8 @@ export async function runZarrFidelitySweep(
   const results: ZarrFidelityDatasetResult[] = [];
   const errors: { dataset_id: string; error: string }[] = [];
 
-  for (const { dataset_id, github_repo } of candidates) {
+  for (const candidate of candidates) {
+    const { dataset_id, github_repo } = candidate;
     if (sweepBudget.remaining <= 0) {
       // Sweep-wide budget already spent by an earlier candidate: this and
       // every remaining candidate are left completely untouched (PR #1203
@@ -1118,7 +1132,7 @@ export async function runZarrFidelitySweep(
     }
 
     const outcome = await verifyDataset(
-      dataset_id,
+      candidate,
       repo,
       s3Options,
       githubRawBase,

@@ -34,6 +34,7 @@ import { findTreeBlob, getBidsTreeStats, getBlobContent, getTreeAtRef } from "./
 import { verifyDatasetVersionS3 } from "./import-integrity.js";
 import { errorMessage } from "./repo-metadata.js";
 import { getDatasetS3Stats } from "./s3.js";
+import { type StorageLocationRow, storageRootOf } from "./storage-root.js";
 
 export interface RefreshMetadataResult {
   metadata_columns_written: boolean;
@@ -87,9 +88,11 @@ export async function refreshDatasetMetadata(
   const db = env.DB;
 
   const dataset = await db
-    .prepare("SELECT dataset_id, github_repo, is_exemplar FROM datasets WHERE dataset_id = ?")
+    .prepare(
+      "SELECT dataset_id, storage_location, github_repo, is_exemplar FROM datasets WHERE dataset_id = ?",
+    )
     .bind(datasetId)
-    .first<{ dataset_id: string; github_repo: string | null; is_exemplar: number | null }>();
+    .first<StorageLocationRow & { github_repo: string | null; is_exemplar: number | null }>();
 
   if (!dataset) {
     throw new DatasetReindexError(`Dataset not found: ${datasetId}`, 404);
@@ -170,7 +173,7 @@ export async function refreshDatasetMetadata(
   // valid values with zeros.
   let s3StatsForColumns: { totalSize: number; objectCount: number | undefined } | null = null;
   try {
-    s3StatsForColumns = await getDatasetS3Stats(s3, datasetId);
+    s3StatsForColumns = await getDatasetS3Stats(s3, storageRootOf(dataset));
   } catch (err) {
     console.warn(`[reindex] S3 stats failed for ${datasetId}: ${err}`);
   }

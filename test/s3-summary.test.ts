@@ -2,6 +2,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { loadSummary } from "../backend/src/services/s3";
+import { publicStorageRoot } from "../shared/storage-location";
 import { type S3Standin, startS3Standin } from "./scrub/helpers/s3-standin";
 
 const TEST_DATASET = "xx000001";
@@ -37,7 +38,7 @@ describe("S3 loadSummary - loopback bucket", () => {
 
   test("returns JSON body verbatim for an existing summary key", async () => {
     const opts = s3Options();
-    const raw = await loadSummary(opts, TEST_DATASET, TEST_VERSION);
+    const raw = await loadSummary(opts, publicStorageRoot(TEST_DATASET), TEST_VERSION);
     expect(raw).not.toBeNull();
     expect(raw).toBe(FIXTURE_BODY);
     // Round-trip parse to confirm the bytes are valid JSON, not e.g. an
@@ -52,13 +53,13 @@ describe("S3 loadSummary - loopback bucket", () => {
     // Caller passes `v1.0.0`; loadSummary should not double-prefix the
     // key to `vv1.0.0-summary.json`. Both `1.0.0` and `v1.0.0` must
     // resolve to the same S3 key.
-    const raw = await loadSummary(opts, TEST_DATASET, `v${TEST_VERSION}`);
+    const raw = await loadSummary(opts, publicStorageRoot(TEST_DATASET), `v${TEST_VERSION}`);
     expect(raw).toBe(FIXTURE_BODY);
   });
 
   test("returns null for an absent version (404 contract)", async () => {
     const opts = s3Options();
-    const raw = await loadSummary(opts, TEST_DATASET, "v9.9.9");
+    const raw = await loadSummary(opts, publicStorageRoot(TEST_DATASET), "v9.9.9");
     expect(raw).toBeNull();
   });
 });

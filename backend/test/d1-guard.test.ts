@@ -559,7 +559,9 @@ describe("a request through the entry point (worker.fetch)", () => {
     expect(res.headers.get("vary")).toBe("Origin");
     // The one gate read, attempted three times on the request schedule.
     expect(faults.attempts).toEqual(
-      Array(3).fill("SELECT visibility FROM datasets WHERE dataset_id = ?"),
+      Array(3).fill(
+        "SELECT dataset_id, storage_location, visibility FROM datasets WHERE dataset_id = ?",
+      ),
     );
     expect(sleeps).toEqual([250, 1000]);
     expect(points.map((p) => p.blobs?.at(-1))).toEqual(["d1-export"]);

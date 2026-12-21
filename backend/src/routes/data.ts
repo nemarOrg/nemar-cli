@@ -18,6 +18,7 @@ import {
   PUBLISHED_FILE_MISSING_ERROR,
   fullManifestPath,
 } from "../../../shared/contract/data-plane";
+import { type StorageRoot, storageRootDatasetId } from "../../../shared/storage-location";
 import { checkDataMissBudget } from "../middleware/rateLimit";
 import { withErrorReason } from "../middleware/server-errors";
 import { recordAccess } from "../services/access-metrics";
@@ -270,13 +271,14 @@ function applyServerTiming(headers: Headers, t: FileTiming): void {
 async function queryManifest<T>(
   env: Bindings,
   request: Request,
-  datasetId: string,
+  root: StorageRoot,
   version: string,
   makeQuery: () => ManifestQuery<T>,
   queryDescriptor: string,
   defer: Defer | undefined,
   lookup?: PathAnswerLookup<T>,
 ): Promise<ManifestQueryResult<T>> {
+  const datasetId = storageRootDatasetId(root);
   const source: ManifestSource = {
     s3: s3OptionsFromEnv(env),
     cache: edgeCache(),
@@ -285,7 +287,7 @@ async function queryManifest<T>(
   };
   let read: ManifestRead<T>;
   try {
-    read = await readManifest(source, datasetId, version, makeQuery, queryDescriptor, lookup);
+    read = await readManifest(source, root, version, makeQuery, queryDescriptor, lookup);
   } catch (err) {
     // A 5xx or a network error: S3 could not say, which is not absence.
     console.error(
@@ -417,16 +419,17 @@ export function manifestUnavailable(): Response {
 async function loadManifestDigest(
   env: Bindings,
   request: Request,
-  datasetId: string,
+  root: StorageRoot,
   version: string,
   defer: Defer | undefined,
 ): Promise<
   Exclude<ManifestQueryResult<unknown>, { kind: "ok" }> | { kind: "ok"; digest: ManifestDigest }
 > {
+  const datasetId = storageRootDatasetId(root);
   const read = await queryManifest(
     env,
     request,
-    datasetId,
+    root,
     version,
     () => new DigestQuery(),
     "digest",
@@ -742,7 +745,7 @@ async function manifestJsonHandler(
   const counted = await queryManifest(
     env,
     request,
-    datasetId,
+    dataset.root,
     resolved.version,
     () => new EntryCountQuery(),
     "count",
@@ -766,7 +769,7 @@ async function manifestJsonHandler(
   const read = await queryManifest(
     env,
     request,
-    datasetId,
+    dataset.root,
     resolved.version,
     () => new EntriesQuery(bound),
     `entries:${bound}`,
@@ -1502,7 +1505,7 @@ async function fileOrIndexHandler(
   const read = await queryManifest(
     env,
     request,
-    datasetId,
+    dataset.root,
     resolved.version,
     resolveRead.makeQuery,
     `resolve:${rawPath}`,
@@ -1581,7 +1584,7 @@ async function fileOrIndexHandler(
         const found = await queryManifest(
           env,
           request,
-          datasetId,
+          dataset.root,
           v,
           () => new ContainsPathQuery(tombstonePath),
           `contains:${tombstonePath}`,
@@ -1626,7 +1629,7 @@ async function fileOrIndexHandler(
     const lastModified = toHttpDate(createdIso);
     const delivery = await resolveAnnexDelivery({
       options: s3OptionsFromEnv(env),
-      datasetId: dataset.dataset_id,
+      root: dataset.root,
       file: result.file,
       rangeHeader: request.headers.get("range"),
       ifRange: request.headers.get("if-range"),
@@ -1663,7 +1666,7 @@ async function fileOrIndexHandler(
 
     if (delivery.kind === "plain") {
       const url = await buildRedirectUrl({
-        datasetId: dataset.dataset_id,
+        root: dataset.root,
         version: resolved.version,
         bidsPath: result.path,
         file: result.file,
@@ -1768,7 +1771,7 @@ async function fileOrIndexHandler(
       const prior = await queryManifest(
         env,
         request,
-        datasetId,
+        dataset.root,
         priorVersion,
         priorRead.makeQuery,
         `resolve:${result.path}`,
@@ -1883,7 +1886,7 @@ async function fullManifestHandler(
   const tally: ChecksumTally = { repaired: 0, malformed: 0, firstMalformed: null };
   const outcome = await ensureFullList({
     s3,
-    datasetId,
+    root: dataset.root,
     version: resolved.version,
     dataOrigin: resolveDataBaseOrigin(env),
     entryOf: publicManifestEntryBuilder(env, datasetId, resolved.version, tally),
@@ -1966,7 +1969,7 @@ async function summaryJsonHandler(
 
   let raw: string | null;
   try {
-    raw = await loadSummary(s3OptionsFromEnv(env), datasetId, resolved.version);
+    raw = await loadSummary(s3OptionsFromEnv(env), dataset.root, resolved.version);
   } catch (err) {
     console.error(
       `[data] summary fetch failed dataset=${datasetId} version=${resolved.version}:`,
@@ -2038,8 +2041,8 @@ async function recordsJsonHandler(
 ): Promise<Response> {
   // "The data plane's public gate answer is cached, and purged when a dataset stops being public"
   // requires the public gate before any response cache lookup.
-  if (!(await loadPublicGate(env, datasetId)))
-    return notFound("Dataset not found", undefined, true);
+  const gate = await loadPublicGate(env, datasetId);
+  if (!gate) return notFound("Dataset not found", undefined, true);
 
   const resolved = await resolveVersion(env.DB, datasetId, versionParam);
   if (!resolved.ok) return notFound("Version not found", undefined, true);
@@ -2055,7 +2058,7 @@ async function recordsJsonHandler(
   if (!response) {
     let records: Awaited<ReturnType<typeof loadRecordsWithEtag>>;
     try {
-      records = await loadRecordsWithEtag(s3OptionsFromEnv(env), datasetId, resolved.version);
+      records = await loadRecordsWithEtag(s3OptionsFromEnv(env), gate.root, resolved.version);
     } catch (err) {
       console.error(
         `[data] records fetch failed dataset=${datasetId} version=${resolved.version}:`,
@@ -2200,7 +2203,7 @@ async function metadataJsonHandler(
   if (versions.length > 0) {
     const latest = versions[0];
     const versionTag = toVersionTag(latest.version);
-    const loaded = await loadManifestDigest(env, request, datasetId, versionTag, defer);
+    const loaded = await loadManifestDigest(env, request, gate.root, versionTag, defer);
     if (loaded.kind === "ok") manifestDigest = loaded.digest;
     else digestUnavailable = loaded.kind === "unavailable";
     if (!manifestDigest) {
@@ -2384,7 +2387,7 @@ async function qaHandler(
   const s3 = s3OptionsFromEnv(env);
   let resolved: Awaited<ReturnType<typeof resolveQaPath>>;
   try {
-    resolved = await resolveQaPath({ s3Options: s3, datasetId, rawPath });
+    resolved = await resolveQaPath({ s3Options: s3, root: dataset.root, rawPath });
   } catch (err) {
     console.error(
       `[data] QA resolve crashed dataset=${datasetId} path=${rawPath}:`,
@@ -2683,7 +2686,7 @@ dataRoutes.get("/:datasetId/:version", async (c) => {
     // halves that to at most two.
     let archiveKeyResolved: string | null;
     try {
-      archiveKeyResolved = await resolveArchiveKey(s3, datasetId, resolved.version);
+      archiveKeyResolved = await resolveArchiveKey(s3, dataset.root, resolved.version);
     } catch (err) {
       console.error(`[data] archive HEAD failed for ${datasetId} ${resolved.version}:`, err);
       return c.json({ error: ARCHIVE_CHECK_FAILED_MESSAGE }, 503, S3_UNAVAILABLE_HEADERS);

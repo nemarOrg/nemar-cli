@@ -11,6 +11,12 @@ import { ATTESTATION_UPSTREAM_MAX } from "../../../../shared/attestation-upstrea
 import { accountCopy } from "../../../../shared/contract/account-copy.js";
 import type { AccountKind } from "../../../../shared/contract/user.js";
 import type { UploaderPreflight } from "../../../../shared/identifier-screen-report.js";
+import {
+  type StorageRoot,
+  objectsWirePrefix,
+  storageRootDatasetId,
+  storageRootWirePrefix,
+} from "../../../../shared/storage-location.js";
 import { authMiddleware } from "../../middleware/auth";
 import { cliVersionGuard } from "../../middleware/cliVersion";
 import { zValidator } from "../../middleware/validator";
@@ -43,6 +49,7 @@ import {
   notifyStoragePolicyAlert,
   policyWriteContext,
 } from "../../services/storage-policy-alert";
+import { type StorageLocationRow, storageRootOf } from "../../services/storage-root.js";
 import {
   generateDownloadPolicy,
   generateUploadPolicy,
@@ -253,7 +260,7 @@ const SANDBOX_MAX_TOTAL_SIZE_NONPROD = 500 * 1024 * 1024;
  */
 async function generateUploadUrlsForFiles(
   env: Bindings,
-  datasetId: string,
+  root: StorageRoot,
   files?: Array<{ path: string; size: number; type: string }>,
 ): Promise<{
   urls: Record<string, string>;
@@ -262,6 +269,7 @@ async function generateUploadUrlsForFiles(
     body: { error: string; details?: string; dataset_id?: string; note?: string };
   };
 }> {
+  const datasetId = storageRootDatasetId(root);
   if (!files || files.length === 0) return { urls: {} };
   const dataFiles = files.filter((f) => f.type === "data").map((f) => f.path);
   if (dataFiles.length === 0) return { urls: {} };
@@ -274,7 +282,7 @@ async function generateUploadUrlsForFiles(
         accessKeyId: env.AWS_ACCESS_KEY_ID,
         secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
       },
-      datasetId,
+      root,
       dataFiles,
     );
     return { urls };
@@ -529,7 +537,7 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
           ? null
           : await db
               .prepare(
-                `SELECT d.dataset_id, d.github_repo
+                `SELECT d.dataset_id, d.storage_location, d.github_repo
            FROM datasets d
            WHERE d.owner_user_id = ?
              AND trim(d.name, ' ' || char(9, 10, 11, 12, 13, 160, 65279)) = ?
@@ -544,7 +552,7 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
            LIMIT 1`,
               )
               .bind(user.id, name, sandbox ? 1 : 0)
-              .first<{ dataset_id: string; github_repo: string }>();
+              .first<StorageLocationRow & { github_repo: string }>();
 
       if (existingIncomplete) {
         console.log(
@@ -552,6 +560,7 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
         );
 
         const datasetId = existingIncomplete.dataset_id;
+        const root = storageRootOf(existingIncomplete);
         const githubRepo = existingIncomplete.github_repo;
 
         // A resumed create is the same depositor re-affirming: record the
@@ -625,7 +634,7 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
         // Generate fresh presigned URLs for the resumed upload
         const { urls: uploadUrls, error: urlError } = await generateUploadUrlsForFiles(
           c.env,
-          datasetId,
+          root,
           files,
         );
         if (urlError) {
@@ -645,7 +654,7 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
               github_repo: githubRepo,
               github_url: `https://github.com/${githubRepo}`,
               ssh_url: `git@github.com:${githubRepo}.git`,
-              s3_prefix: datasetId,
+              s3_prefix: storageRootWirePrefix(root),
             },
             upload_urls: uploadUrls,
             s3_config: {
@@ -735,6 +744,7 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
       const sandboxIdCeiling = parseRangeBound(c.env.SANDBOX_ID_CEILING, "SANDBOX_ID_CEILING");
 
       let datasetId: string;
+      let root: StorageRoot;
       const MAX_ID_RETRIES = 3;
       for (let attempt = 0; ; attempt++) {
         // A named id is not allocated and must not be retried: the retry loop
@@ -759,11 +769,12 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
           // declared file list, so the dashboard card is populated from the
           // first render; enrichment overwrites with authoritative values.
           const seed = manifestSeedStats(files);
-          await db
+          const claimed = await db
             .prepare(
               `INSERT INTO datasets (dataset_id, name, description, owner_user_id, github_repo, is_sandbox, visibility,
                 subject_count, file_size, attestation)
-             VALUES (?, ?, ?, ?, '', ?, 'private', ?, ?, ?)`,
+             VALUES (?, ?, ?, ?, '', ?, 'private', ?, ?, ?)
+             RETURNING dataset_id, storage_location`,
             )
             .bind(
               datasetId,
@@ -775,7 +786,9 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
               seed.bytes,
               attestationColumn,
             )
-            .run();
+            .first<StorageLocationRow>();
+          if (!claimed) throw new Error("the claim returned no row");
+          root = storageRootOf(claimed);
           break; // ID claimed successfully
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -918,7 +931,7 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
       // (#2497); the carve-out may stay, which is harmless (ADR 0145).
       let uploadUrls: Record<string, string>;
       try {
-        const generated = await generateUploadUrlsForFiles(c.env, datasetId, files);
+        const generated = await generateUploadUrlsForFiles(c.env, root, files);
         if (generated.error) {
           const leftovers = await rollBackNewDataset(
             c.env,
@@ -995,7 +1008,7 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
             github_repo: githubRepo.full_name,
             github_url: githubRepo.html_url,
             ssh_url: githubRepo.ssh_url,
-            s3_prefix: datasetId,
+            s3_prefix: storageRootWirePrefix(root),
           },
           upload_urls: uploadUrls,
           s3_config: {
@@ -1093,9 +1106,11 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
 
       // Verify dataset exists and user is owner or collaborator
       const dataset = await db
-        .prepare("SELECT owner_user_id, is_sandbox FROM datasets WHERE dataset_id = ?")
+        .prepare(
+          "SELECT dataset_id, storage_location, owner_user_id, is_sandbox FROM datasets WHERE dataset_id = ?",
+        )
         .bind(datasetId)
-        .first<{ owner_user_id: number; is_sandbox: number }>();
+        .first<StorageLocationRow & { owner_user_id: number; is_sandbox: number }>();
 
       if (!dataset) {
         return c.json({ error: "Dataset not found" }, 404);
@@ -1142,7 +1157,7 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
             accessKeyId: c.env.AWS_ACCESS_KEY_ID,
             secretAccessKey: c.env.AWS_SECRET_ACCESS_KEY,
           },
-          datasetId,
+          storageRootOf(dataset),
           files,
         );
       } catch (error) {
@@ -1186,9 +1201,11 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
 
       // Verify dataset exists and user is owner or collaborator
       const dataset = await db
-        .prepare("SELECT owner_user_id, is_sandbox FROM datasets WHERE dataset_id = ?")
+        .prepare(
+          "SELECT dataset_id, storage_location, owner_user_id, is_sandbox FROM datasets WHERE dataset_id = ?",
+        )
         .bind(datasetId)
-        .first<{ owner_user_id: number; is_sandbox: number }>();
+        .first<StorageLocationRow & { owner_user_id: number; is_sandbox: number }>();
 
       if (!dataset) {
         return c.json({ error: "Dataset not found" }, 404);
@@ -1229,7 +1246,8 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
         .bind(datasetId)
         .run();
 
-      const policy = generateUploadPolicy(c.env.S3_BUCKET, datasetId);
+      const root = storageRootOf(dataset);
+      const policy = generateUploadPolicy(c.env.S3_BUCKET, root);
 
       // Sanitize federation token name ([\w+=,.@-]{2,32})
       const tokenName = `upload-${datasetId}`.replace(/[^\w=,.@-]/g, "").slice(0, 32);
@@ -1261,7 +1279,7 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
           s3: {
             bucket: c.env.S3_BUCKET,
             region: c.env.AWS_REGION,
-            prefix: `${datasetId}/objects`,
+            prefix: objectsWirePrefix(root),
           },
         });
       } catch (error) {
@@ -1298,9 +1316,11 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
       }
 
       const dataset = await db
-        .prepare("SELECT owner_user_id, visibility FROM datasets WHERE dataset_id = ?")
+        .prepare(
+          "SELECT dataset_id, storage_location, owner_user_id, visibility FROM datasets WHERE dataset_id = ?",
+        )
         .bind(datasetId)
-        .first<{ owner_user_id: number; visibility: string }>();
+        .first<StorageLocationRow & { owner_user_id: number; visibility: string }>();
 
       if (!dataset) {
         return c.json({ error: "Dataset not found" }, 404);
@@ -1322,7 +1342,8 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
         }
       }
 
-      const policy = generateDownloadPolicy(c.env.S3_BUCKET, datasetId);
+      const root = storageRootOf(dataset);
+      const policy = generateDownloadPolicy(c.env.S3_BUCKET, root);
 
       const tokenName = `dl-${datasetId}`.replace(/[^\w=,.@-]/g, "").slice(0, 32);
       if (tokenName.length < 2) {
@@ -1353,7 +1374,7 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
           s3: {
             bucket: c.env.S3_BUCKET,
             region: c.env.AWS_REGION,
-            prefix: `${datasetId}/objects`,
+            prefix: objectsWirePrefix(root),
           },
         });
       } catch (error) {

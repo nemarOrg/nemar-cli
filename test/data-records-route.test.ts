@@ -10,6 +10,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { publicStorageRoot } from "../shared/storage-location";
 import "./setup";
 
 import { dataRoutes } from "../backend/src/routes/data";
@@ -79,23 +80,25 @@ describe("data records route (#615)", () => {
 
 describe("versionArtifactKey (#615)", () => {
   test("records suffix -> <id>/version/v<X>-records.json", () => {
-    expect(versionArtifactKey("nm099999", "1.0.0", "-records")).toBe(
+    expect(versionArtifactKey(publicStorageRoot("nm099999"), "1.0.0", "-records")).toBe(
       "nm099999/version/v1.0.0-records.json",
     );
   });
 
   test("normalizes an already-v-prefixed version (no double v)", () => {
-    expect(versionArtifactKey("nm099999", "v2.1.0", "-records")).toBe(
+    expect(versionArtifactKey(publicStorageRoot("nm099999"), "v2.1.0", "-records")).toBe(
       "nm099999/version/v2.1.0-records.json",
     );
   });
 
   test("suffix selects the sibling artifact (records vs summary vs manifest)", () => {
-    expect(versionArtifactKey("on007139", "1.0.0", "")).toBe("on007139/version/v1.0.0.json");
-    expect(versionArtifactKey("on007139", "1.0.0", "-summary")).toBe(
+    expect(versionArtifactKey(publicStorageRoot("on007139"), "1.0.0", "")).toBe(
+      "on007139/version/v1.0.0.json",
+    );
+    expect(versionArtifactKey(publicStorageRoot("on007139"), "1.0.0", "-summary")).toBe(
       "on007139/version/v1.0.0-summary.json",
     );
-    expect(versionArtifactKey("on007139", "1.0.0", "-records")).toBe(
+    expect(versionArtifactKey(publicStorageRoot("on007139"), "1.0.0", "-records")).toBe(
       "on007139/version/v1.0.0-records.json",
     );
   });

@@ -92,6 +92,7 @@ import {
   derivativeFolder,
 } from "../../../shared/contract/derivatives.js";
 import { qualityCacheTag } from "../../../shared/contract/quality-route.js";
+import { derivativesPrefix, publicStorageRoot } from "../../../shared/storage-location.js";
 import { rateLimiter } from "../middleware/rateLimit.js";
 import { exceptionReason, withErrorReason } from "../middleware/server-errors.js";
 import { DERIVATIVE_DESCRIPTION_FILE } from "../services/compute-derivatives.js";
@@ -213,7 +214,7 @@ export function isDerivativeRedirect(
 
 /** The public bucket's key of a file, by the store's grammar (ADR 0175 decision 2), for the redirect only. */
 function publicKeyOf(dataset: string, folder: string, path: string): string {
-  return `${dataset}/${DERIVATIVE_PUBLIC_PREFIX}/${folder}/${path}`;
+  return `${derivativesPrefix(publicStorageRoot(dataset))}${folder}/${path}`;
 }
 
 // --- The answers ------------------------------------------------------------------------------------------

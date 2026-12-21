@@ -18,6 +18,7 @@ import {
   type PublicationStep,
   publishingStanding,
 } from "../../../shared/publication-steps.js";
+import { storageRootOf } from "./storage-root.js";
 
 import { cliUpdateCommand } from "../../../shared/cli-update.js";
 import {
@@ -367,6 +368,7 @@ export type ApproveBody = z.infer<typeof approveSchema>;
 export interface ApproveDataset {
   id: number;
   dataset_id: string;
+  storage_location: string;
   name: string;
   description: string | null;
   github_repo: string | null;
@@ -737,7 +739,10 @@ async function stepS3PublicRead(c: ApproveStepContext): Promise<RespondOutcome |
       c.executionCtx.waitUntil(
         (async () => {
           try {
-            const propagation = await waitForPublicPropagation(getS3Config(c.env), datasetId);
+            const propagation = await waitForPublicPropagation(
+              getS3Config(c.env),
+              storageRootOf(c.dataset),
+            );
             if (propagation.checked && !propagation.propagated) {
               console.warn(
                 `[publish] s3_public_read: public access not yet propagated for ${datasetId} after ${propagation.attempts} probes (key=${propagation.key})`,
@@ -1908,6 +1913,7 @@ async function stepVersionDoi(c: ApproveStepContext): Promise<RespondOutcome | u
           : await db.prepare("SELECT * FROM datasets WHERE dataset_id = ?").bind(datasetId).first<{
               id: number;
               dataset_id: string;
+              storage_location: string;
               name: string;
               github_repo: string | null;
               concept_doi: string | null;
@@ -2079,7 +2085,7 @@ async function stepVersionDoi(c: ApproveStepContext): Promise<RespondOutcome | u
                   accessKeyId: c.env.AWS_ACCESS_KEY_ID,
                   secretAccessKey: c.env.AWS_SECRET_ACCESS_KEY,
                 },
-                datasetId,
+                storageRootOf(freshDataset),
                 toVersionTag(version),
                 JSON.stringify(manifest, null, 2),
               );
@@ -2142,6 +2148,7 @@ async function stepS3Lock(c: ApproveStepContext): Promise<RespondOutcome | undef
   if (stepsToRun.includes("s3_lock")) {
     try {
       await startStep("s3_lock");
+      const root = storageRootOf(c.dataset);
 
       // Count total objects once at the start of the s3_lock stream so the
       // CLI can render a real progress bar instead of just a running count
@@ -2160,7 +2167,7 @@ async function stepS3Lock(c: ApproveStepContext): Promise<RespondOutcome | undef
       const MAX_COUNT_LISTS = 20;
       let s3LockTotal = body.s3_lock_total;
       if (s3LockTotal === undefined && body.s3_lock_continuation_token === undefined) {
-        const stats = await getDatasetS3Stats(getS3Config(c.env), datasetId, MAX_COUNT_LISTS);
+        const stats = await getDatasetS3Stats(getS3Config(c.env), root, MAX_COUNT_LISTS);
         // stats.objectCount is undefined when the cap was hit; leave
         // s3LockTotal as undefined so the CLI shows "N locked" without a
         // denominator rather than an incorrect percentage.
@@ -2171,7 +2178,7 @@ async function stepS3Lock(c: ApproveStepContext): Promise<RespondOutcome | undef
 
       const lockResult = await applyObjectLockBatch(
         getS3Config(c.env),
-        datasetId,
+        root,
         body.s3_lock_continuation_token,
       );
 
@@ -3439,6 +3446,7 @@ export async function runPublicationApproval(args: ApproveRunArgs): Promise<Resp
     .first<{
       id: number;
       dataset_id: string;
+      storage_location: string;
       name: string;
       description: string | null;
       github_repo: string | null;

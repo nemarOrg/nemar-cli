@@ -90,6 +90,7 @@ import {
 import { mirrorReconcileRemovals, resolveRepoCollaborators } from "../../services/repo-spec";
 import { markDatasetPrivate, markDatasetPublic } from "../../services/s3";
 import { alertIfPolicyFull, policyWriteContext } from "../../services/storage-policy-alert";
+import { storageRootOf } from "../../services/storage-root.js";
 import { checkSubmissionGate } from "../../services/submission-gate";
 import { SUBMISSION_POLICY_URL } from "../../services/submission-minimums";
 import {
@@ -1521,7 +1522,7 @@ export function registerPublicationRoutes(datasetRoutes: DatasetsRouter): void {
     // Fetch dataset with ownership check
     const dataset = await db
       .prepare(`
-        SELECT id, dataset_id, name, owner_user_id, github_repo, visibility, is_sandbox, anonymous, source
+        SELECT id, dataset_id, storage_location, name, owner_user_id, github_repo, visibility, is_sandbox, anonymous, source
         FROM datasets
         WHERE dataset_id = ? AND status = 'active'
       `)
@@ -1529,6 +1530,7 @@ export function registerPublicationRoutes(datasetRoutes: DatasetsRouter): void {
       .first<{
         id: number;
         dataset_id: string;
+        storage_location: string;
         name: string;
         owner_user_id: number;
         github_repo: string | null;
@@ -1785,7 +1787,7 @@ export function registerPublicationRoutes(datasetRoutes: DatasetsRouter): void {
       message: "Dataset published successfully",
       dataset_id: datasetId,
       github_url: `https://github.com/${dataset.github_repo}`,
-      s3_url: `https://${c.env.S3_BUCKET}.s3.${c.env.AWS_REGION}.amazonaws.com/${datasetId}/`,
+      s3_url: `https://${c.env.S3_BUCKET}.s3.${c.env.AWS_REGION}.amazonaws.com/${storageRootOf(dataset)}`,
       spec_enforcement: specEnforcement?.steps,
     });
   });

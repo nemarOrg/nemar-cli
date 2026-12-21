@@ -36,6 +36,7 @@
 import type { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
+import { publicStorageRoot } from "../../shared/storage-location";
 import { datasetRoutes } from "../src/routes/datasets";
 import { generateDownloadPolicy, generateUploadPolicy } from "../src/services/sts";
 import { hashApiKey } from "../src/services/token";
@@ -276,7 +277,7 @@ describe("the inline STS policies bound what an issued credential can do", () =>
     statements(policy).map((s) => [s.Resource, actions(s)]);
 
   test("the upload policy grants exactly these actions on exactly these resources", () => {
-    const policy = generateUploadPolicy(BUCKET, DATASET);
+    const policy = generateUploadPolicy(BUCKET, publicStorageRoot(DATASET));
     for (const s of statements(policy)) expect(s.Effect).toBe("Allow");
     // GetObject and HeadObject are deliberate (git-annex checks for content
     // before it pushes); an added action, such as DeleteObject on either
@@ -288,7 +289,7 @@ describe("the inline STS policies bound what an issued credential can do", () =>
   });
 
   test("the download policy grants exactly these actions on exactly these resources", () => {
-    const policy = generateDownloadPolicy(BUCKET, DATASET);
+    const policy = generateDownloadPolicy(BUCKET, publicStorageRoot(DATASET));
     for (const s of statements(policy)) expect(s.Effect).toBe("Allow");
     expect(grants(policy)).toEqual([
       [OBJECTS_ARN, ["s3:GetObject", "s3:HeadObject"]],
@@ -298,8 +299,8 @@ describe("the inline STS policies bound what an issued credential can do", () =>
 
   test("no resource in either policy has a wildcard ahead of the dataset prefix", () => {
     for (const policy of [
-      generateUploadPolicy(BUCKET, DATASET),
-      generateDownloadPolicy(BUCKET, DATASET),
+      generateUploadPolicy(BUCKET, publicStorageRoot(DATASET)),
+      generateDownloadPolicy(BUCKET, publicStorageRoot(DATASET)),
     ]) {
       for (const s of statements(policy)) {
         // Everything ahead of "/objects/" (or the whole ARN, for the bucket

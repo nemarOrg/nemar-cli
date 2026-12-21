@@ -4,6 +4,11 @@ import {
   findCompleteChunkSet,
   parseChunkKey,
 } from "../../../shared/annex-key.js";
+import {
+  type StorageRoot,
+  objectsPrefix,
+  storageRootDatasetId,
+} from "../../../shared/storage-location.js";
 import type { AnnexUnavailableCode } from "../middleware/server-errors.js";
 import type { ManifestFile } from "./manifest.js";
 import { type PresignedUrlOptions, fetchS3Object, listObjectSizesBounded } from "./s3.js";
@@ -58,7 +63,7 @@ type ParsedRange =
  */
 export async function resolveAnnexDelivery(args: {
   options: PresignedUrlOptions;
-  datasetId: string;
+  root: StorageRoot;
   file: ManifestFile;
   rangeHeader: string | null;
   ifRange: string | null;
@@ -67,8 +72,9 @@ export async function resolveAnnexDelivery(args: {
   /** Optional cap shared across several file requests made by one caller. */
   maxChunkGetRequests?: number;
 }): Promise<AnnexDelivery> {
-  const { options, datasetId, file } = args;
-  const objectPrefix = `${datasetId}/objects/`;
+  const { options, root, file } = args;
+  const datasetId = storageRootDatasetId(root);
+  const objectPrefix = objectsPrefix(root);
   const plainKey = `${objectPrefix}${file.key}`;
   const keySize = annexKeyFieldSize(file.key);
   if (keySize === null || keySize !== file.size) {

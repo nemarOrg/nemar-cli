@@ -1922,18 +1922,18 @@ const EEG = (n: number, duration = 120, rate = 250) => ({
  *  order the sweep visits them (dataset_id). */
 const FIXTURES: Record<string, Fixture> = {
   // Every check agrees.
-  on800501_verified: {
+  on800501: {
     store: EEG(19),
     files: { [CHANNELS]: channelsTsv(19), [SIDECAR]: eegJson(250, 120) },
   },
   // The store serves fewer channels than channels.tsv lists, with no disclosure.
-  on800502_channel_shortfall: {
+  on800502: {
     store: EEG(10),
     files: { [CHANNELS]: channelsTsv(19), [SIDECAR]: eegJson(250, 120) },
   },
   // Short of channels.tsv, but the converter disclosed that the sidecar
   // over-declares and the store serves every channel its file header holds.
-  on800503_disclosed_overcount: {
+  on800503: {
     store: {
       ...EEG(75),
       channels_tsv_count_mismatch: { channels_tsv: 404, in_file: 75, in_store: 75 },
@@ -1941,28 +1941,28 @@ const FIXTURES: Record<string, Fixture> = {
     files: { [CHANNELS]: channelsTsv(404), [SIDECAR]: eegJson(250, 120) },
   },
   // The store is 20 s shorter than RecordingDuration.
-  on800504_duration_mismatch: {
+  on800504: {
     store: EEG(19, 100),
     files: { [CHANNELS]: channelsTsv(19), [SIDECAR]: eegJson(250, 120) },
   },
   // The served rate is not the sidecar's rate under the EEG cap.
-  on800505_rate_mismatch: {
+  on800505: {
     store: EEG(19, 120, 500),
     files: { [CHANNELS]: channelsTsv(19), [SIDECAR]: eegJson(250, 120) },
   },
   // Both sidecars are reachable and neither parses.
-  on800506_unreadable_sidecar: {
+  on800506: {
     store: EEG(19),
     files: { [CHANNELS]: "name\ttype", [SIDECAR]: "{not json" },
   },
   // The index names no fetchable commit, so nothing can be checked.
-  on800507_unverifiable_store: {
+  on800507: {
     store: EEG(19),
     files: {},
     sourceCommit: "",
   },
   // A group with no channel count: the store's metadata cannot be trusted.
-  on800508_metadata_invalid: {
+  on800508: {
     store: { groups: [{ modality: "eeg", duration_s: 120, rate: 250 }] },
     files: { [CHANNELS]: channelsTsv(19), [SIDECAR]: eegJson(250, 120) },
   },
@@ -1979,14 +1979,22 @@ const FIXTURES: Record<string, Fixture> = {
 const PINNED = {
   version: 2,
   outcomes: {
-    on800501_verified: { status: "verified", mismatches: 0 },
-    on800502_channel_shortfall: { status: "failed", mismatches: 1 },
-    on800503_disclosed_overcount: { status: "verified", mismatches: 0 },
-    on800504_duration_mismatch: { status: "failed", mismatches: 1 },
-    on800505_rate_mismatch: { status: "failed", mismatches: 1 },
-    on800506_unreadable_sidecar: { status: "unverifiable", mismatches: 0 },
-    on800507_unverifiable_store: { status: "unverifiable", mismatches: 0 },
-    on800508_metadata_invalid: { status: "unverifiable", mismatches: 0 },
+    // verified
+    on800501: { status: "verified", mismatches: 0 },
+    // channel shortfall
+    on800502: { status: "failed", mismatches: 1 },
+    // disclosed overcount
+    on800503: { status: "verified", mismatches: 0 },
+    // duration mismatch
+    on800504: { status: "failed", mismatches: 1 },
+    // rate mismatch
+    on800505: { status: "failed", mismatches: 1 },
+    // unreadable sidecar
+    on800506: { status: "unverifiable", mismatches: 0 },
+    // unverifiable store
+    on800507: { status: "unverifiable", mismatches: 0 },
+    // metadata invalid
+    on800508: { status: "unverifiable", mismatches: 0 },
   },
 };
 

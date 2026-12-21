@@ -10,6 +10,7 @@
 
 import { z } from "zod";
 import { zValidator } from "../../middleware/validator";
+import { storageRootOf } from "../../services/storage-root.js";
 
 import { accountCopy } from "../../../../shared/contract/account-copy.js";
 import {
@@ -1236,9 +1237,11 @@ export function registerDoiRoutes(admin: AdminRouter): void {
     const db = c.env.DB;
 
     const dataset = await db
-      .prepare("SELECT github_repo FROM datasets WHERE dataset_id = ?")
+      .prepare(
+        "SELECT dataset_id, storage_location, github_repo FROM datasets WHERE dataset_id = ?",
+      )
       .bind(datasetId)
-      .first<{ github_repo: string | null }>();
+      .first<{ dataset_id: string; storage_location: string; github_repo: string | null }>();
 
     if (!dataset?.github_repo) {
       return c.json({ error: "Dataset not found or has no GitHub repository" }, 404);
@@ -1265,7 +1268,7 @@ export function registerDoiRoutes(admin: AdminRouter): void {
             accessKeyId: c.env.AWS_ACCESS_KEY_ID,
             secretAccessKey: c.env.AWS_SECRET_ACCESS_KEY,
           },
-          datasetId,
+          storageRootOf(dataset),
         );
         if (s3Stats.totalSize > totalSize) {
           totalSize = s3Stats.totalSize;

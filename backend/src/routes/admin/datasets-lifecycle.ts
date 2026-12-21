@@ -11,7 +11,9 @@
 
 import { z } from "zod";
 import { toVersionTag } from "../../../../shared/contract/version.js";
+import { parseStorageLocation } from "../../../../shared/storage-location.js";
 import { zValidator } from "../../middleware/validator";
+import { type StorageLocationRow, storageRootOf } from "../../services/storage-root.js";
 
 import { cliUpdateCommand } from "../../../../shared/cli-update.js";
 import { auditLogStatement } from "../../db/audit-log";
@@ -213,13 +215,16 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
     // concern and the data-plane download is public-only (loadPublicGate).
     // A bare throw here (e.g. migration 0036 not yet applied) would surface a
     // contextless 500, so handle it explicitly.
-    let candidates: { dataset_id: string; file_size: number | null; total_files: number | null }[];
+    let candidates: (StorageLocationRow & {
+      file_size: number | null;
+      total_files: number | null;
+    })[];
     try {
       const candidateRows = await db
         .prepare(
           // file_size/total_files (migration 0020) let us mark an oversized dataset
           // with no archive as 'skipped' (#752) instead of just 'absent'.
-          `SELECT dataset_id, file_size, total_files FROM datasets
+          `SELECT dataset_id, storage_location, file_size, total_files FROM datasets
          WHERE owner_user_id != ${SYSTEM_USER_ID}
            AND (is_sandbox = 0 OR is_sandbox IS NULL OR ${exemplarOrFragment("")})
            AND visibility = 'public'
@@ -228,7 +233,7 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
          LIMIT ?`,
         )
         .bind(limit)
-        .all<{ dataset_id: string; file_size: number | null; total_files: number | null }>();
+        .all<(typeof candidates)[number]>();
       candidates = candidateRows.results ?? [];
     } catch (err) {
       console.error("[archive-sweep] candidate query failed:", err);
@@ -244,12 +249,13 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
     let skipped = 0;
     const errors: { dataset_id: string; error: string }[] = [];
 
-    for (const { dataset_id, file_size, total_files } of candidates) {
+    for (const candidate of candidates) {
+      const { dataset_id, file_size, total_files } = candidate;
       // Separate try/catch per phase so an error is attributed to the operation
       // that failed (S3 LIST vs D1 write), not lumped together.
       let size: number;
       try {
-        size = await getArchiveSize(s3, dataset_id);
+        size = await getArchiveSize(s3, storageRootOf(candidate));
       } catch (err) {
         errors.push({
           dataset_id,
@@ -360,11 +366,11 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
     // state is still unknown — neither the webhook (zarr_status) nor a prior sweep
     // (zarr_checked_at) has touched them. Public-only because zarr.nemar.org only
     // serves public datasets (zarr-data.ts). Mirrors archive-sweep's candidacy.
-    let candidates: { dataset_id: string }[];
+    let candidates: StorageLocationRow[];
     try {
       const candidateRows = await db
         .prepare(
-          `SELECT dataset_id FROM datasets
+          `SELECT dataset_id, storage_location FROM datasets
          WHERE owner_user_id != ${SYSTEM_USER_ID}
            AND (is_sandbox = 0 OR is_sandbox IS NULL OR ${exemplarOrFragment("")})
            AND visibility = 'public'
@@ -374,7 +380,7 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
          LIMIT ?`,
         )
         .bind(limit)
-        .all<{ dataset_id: string }>();
+        .all<StorageLocationRow>();
       candidates = candidateRows.results ?? [];
     } catch (err) {
       console.error("[zarr-sweep] candidate query failed:", err);
@@ -389,12 +395,13 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
     let absent = 0;
     const errors: { dataset_id: string; error: string }[] = [];
 
-    for (const { dataset_id } of candidates) {
+    for (const candidate of candidates) {
+      const { dataset_id } = candidate;
       // Only a confirmed absence is stamped checked. A refused read is
       // recorded as an error and stays a candidate for the next pass.
       let index: Awaited<ReturnType<typeof getZarrIndex>>;
       try {
-        index = await getZarrIndex(s3, dataset_id);
+        index = await getZarrIndex(s3, storageRootOf(candidate));
       } catch (err) {
         errors.push({
           dataset_id,
@@ -1182,10 +1189,13 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
     const body = await c.req.json<{ doi?: string }>().catch(() => ({}));
 
     const dataset = await db
-      .prepare("SELECT dataset_id, github_repo, concept_doi FROM datasets WHERE dataset_id = ?")
+      .prepare(
+        "SELECT dataset_id, storage_location, github_repo, concept_doi FROM datasets WHERE dataset_id = ?",
+      )
       .bind(datasetId)
       .first<{
         dataset_id: string;
+        storage_location: string;
         github_repo: string | null;
         concept_doi: string | null;
       }>();
@@ -1211,7 +1221,7 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
       const s3Options = getS3Config(c.env);
       let existing: string | null;
       try {
-        existing = await getManifest(s3Options, datasetId, version);
+        existing = await getManifest(s3Options, storageRootOf(dataset), version);
       } catch (err) {
         if (isS3ReadRefusal(err)) return manifestUnavailable();
         throw err;
@@ -1234,7 +1244,7 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
 
       await uploadManifest(
         getS3Config(c.env),
-        datasetId,
+        storageRootOf(dataset),
         toVersionTag(version),
         JSON.stringify(manifest, null, 2),
       );
@@ -1509,7 +1519,13 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
     const dataset = await db
       .prepare("SELECT * FROM datasets WHERE dataset_id = ?")
       .bind(datasetId)
-      .first<{ id: number; dataset_id: string; name: string; github_repo: string | null }>();
+      .first<{
+        id: number;
+        dataset_id: string;
+        storage_location: string;
+        name: string;
+        github_repo: string | null;
+      }>();
 
     if (!dataset) {
       await db
@@ -1542,7 +1558,13 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
       };
       // A published derivative's folder is never deleted (ADR 0175 decision 8), a reset included.
       const keep = await publishedDerivativeFolders(db, datasetId);
-      const s3Result = await deleteDatasetObjects(s3Options, datasetId, true, keep);
+      const s3Result = await deleteDatasetObjects(
+        s3Options,
+        datasetId,
+        dataset ? parseStorageLocation(dataset.storage_location) : null,
+        true,
+        keep,
+      );
       steps.s3_deleted = s3Result.deleted;
     } catch (err) {
       console.error(

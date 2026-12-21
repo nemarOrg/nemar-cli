@@ -86,6 +86,7 @@ import { recordLlmUsage } from "./llm-metrics.js";
 import { ensureParticipantsTsv } from "./participants-tsv.js";
 import { errorMessage, extractRepoName } from "./repo-metadata.js";
 import { extractExtensions, getDatasetS3Stats } from "./s3.js";
+import { loadStorageRoot } from "./storage-root.js";
 import {
   OWNER_NAME_MISSING_REASON,
   refreshWouldStripAttribution,
@@ -820,7 +821,7 @@ export async function enrichDataset(
           accessKeyId: env.AWS_ACCESS_KEY_ID,
           secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
         },
-        datasetId,
+        await loadStorageRoot(env.DB, datasetId),
       );
 
       // formatFileSize returns null for a non-positive total (shared/bytes.ts),

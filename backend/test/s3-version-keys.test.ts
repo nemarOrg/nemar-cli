@@ -12,6 +12,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { toVersionTag } from "../../shared/contract/version";
+import { publicStorageRoot } from "../../shared/storage-location";
 import {
   type PresignedUrlOptions,
   archiveKey,
@@ -27,9 +28,15 @@ describe("versionArtifactKey", () => {
   test("the canonical manifest and its two siblings", () => {
     for (const raw of ["1.0.0", "v1.0.0"]) {
       const tag = toVersionTag(raw);
-      expect(versionArtifactKey(ID, tag, "")).toBe("nm000132/version/v1.0.0.json");
-      expect(versionArtifactKey(ID, tag, "-summary")).toBe("nm000132/version/v1.0.0-summary.json");
-      expect(versionArtifactKey(ID, tag, "-records")).toBe("nm000132/version/v1.0.0-records.json");
+      expect(versionArtifactKey(publicStorageRoot(ID), tag, "")).toBe(
+        "nm000132/version/v1.0.0.json",
+      );
+      expect(versionArtifactKey(publicStorageRoot(ID), tag, "-summary")).toBe(
+        "nm000132/version/v1.0.0-summary.json",
+      );
+      expect(versionArtifactKey(publicStorageRoot(ID), tag, "-records")).toBe(
+        "nm000132/version/v1.0.0-records.json",
+      );
     }
   });
 });
@@ -38,8 +45,8 @@ describe("archiveKey and legacyArchiveKey", () => {
   test("the canonical archive names the dataset in the file name; the legacy one does not", () => {
     for (const raw of ["2.1.0", "v2.1.0"]) {
       const tag = toVersionTag(raw);
-      expect(archiveKey(ID, tag)).toBe("nm000132/archives/nm000132_v2.1.0.zip");
-      expect(legacyArchiveKey(ID, tag)).toBe("nm000132/archives/v2.1.0.zip");
+      expect(archiveKey(publicStorageRoot(ID), tag)).toBe("nm000132/archives/nm000132_v2.1.0.zip");
+      expect(legacyArchiveKey(publicStorageRoot(ID), tag)).toBe("nm000132/archives/v2.1.0.zip");
     }
   });
 });
@@ -57,7 +64,11 @@ describe("fetchManifestObject", () => {
         endpointUrl: s3.url,
       };
       for (const raw of ["1.0.0", "v1.0.0"]) {
-        const fetched = await fetchManifestObject(options, ID, toVersionTag(raw));
+        const fetched = await fetchManifestObject(
+          options,
+          publicStorageRoot(ID),
+          toVersionTag(raw),
+        );
         expect(fetched.kind).toBe("found");
         expect(s3.log.at(-1)?.path).toBe("/nm000132/version/v1.0.0.json");
       }

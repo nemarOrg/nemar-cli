@@ -6,6 +6,7 @@
  * admin DELETE endpoint and the scheduled cleanup cron.
  */
 
+import { parseStorageLocation } from "../../../shared/storage-location.js";
 import { SYSTEM_USER_ID } from "../lib/constants.js";
 import type { Bindings } from "../types/bindings.js";
 import { purgeQualityCache } from "./cloudflare.js";
@@ -168,9 +169,9 @@ export async function deleteDatasetCascade(
   // ownerRow is null when the dataset doesn't exist: optional-chaining lets it
   // fall through to the cascade, which no-ops correctly on a missing row.
   const ownerRow = await db
-    .prepare("SELECT owner_user_id FROM datasets WHERE dataset_id = ?")
+    .prepare("SELECT owner_user_id, storage_location FROM datasets WHERE dataset_id = ?")
     .bind(datasetId)
-    .first<{ owner_user_id: number }>();
+    .first<{ owner_user_id: number; storage_location: string }>();
   if (ownerRow?.owner_user_id === SYSTEM_USER_ID) {
     throw new Error(
       `Refusing to delete system catalog dataset "${datasetId}" (owner=nemar-system); it is managed by the nemar.org catalog sync.`,
@@ -233,6 +234,7 @@ export async function deleteDatasetCascade(
       const s3Result = await deleteDatasetObjects(
         s3Options,
         datasetId,
+        ownerRow ? parseStorageLocation(ownerRow.storage_location) : null,
         options.bypassGovernance ?? false,
         keep,
       );

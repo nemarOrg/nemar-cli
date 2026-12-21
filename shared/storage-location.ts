@@ -38,14 +38,18 @@ export class StorageLocationError extends Error {
   }
 }
 
+/** Whether a value read from somewhere other than the row, such as a cache entry, is a location. */
+export function isStorageLocation(value: unknown): value is StorageLocation {
+  return STORAGE_LOCATIONS.some((location) => location === value);
+}
+
 /** The recorded location, or a throw for anything else: unknown, null and undefined alike. */
 export function parseStorageLocation(value: unknown): StorageLocation {
-  const known = STORAGE_LOCATIONS.find((location) => location === value);
-  if (known === undefined) {
+  if (!isStorageLocation(value)) {
     const shown = typeof value === "string" ? JSON.stringify(value.slice(0, 40)) : String(value);
     throw new StorageLocationError(`unknown dataset storage location: ${shown}`);
   }
-  return known;
+  return value;
 }
 
 declare const storageRootBrand: unique symbol;

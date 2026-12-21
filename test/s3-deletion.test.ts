@@ -81,7 +81,7 @@ describe("S3 deletion - deleteDatasetObjects", () => {
 
   test("deletes objects across all three prefixes", async () => {
     const s3Opts = s3Options();
-    const result = await deleteDatasetObjects(s3Opts, TEST_DATASET, false, []);
+    const result = await deleteDatasetObjects(s3Opts, TEST_DATASET, "public", false, []);
 
     expect(result.deleted).toBeGreaterThanOrEqual(3);
     expect(result.failed).toHaveLength(0);
@@ -95,17 +95,17 @@ describe("S3 deletion - deleteDatasetObjects", () => {
 
   test("returns zero for dataset with no objects", async () => {
     const s3Opts = s3Options();
-    const result = await deleteDatasetObjects(s3Opts, TEST_DATASET, false, []);
+    const result = await deleteDatasetObjects(s3Opts, TEST_DATASET, "public", false, []);
     expect(result.deleted).toBe(0);
     expect(result.failed).toHaveLength(0);
   });
 
   test("throws for invalid dataset ID", async () => {
     const s3Opts = s3Options();
-    await expect(deleteDatasetObjects(s3Opts, "bad-id", false, [])).rejects.toThrow(
+    await expect(deleteDatasetObjects(s3Opts, "bad-id", "public", false, [])).rejects.toThrow(
       'Invalid dataset ID for deletion: "bad-id"',
     );
-    await expect(deleteDatasetObjects(s3Opts, "../escape", false, [])).rejects.toThrow(
+    await expect(deleteDatasetObjects(s3Opts, "../escape", "public", false, [])).rejects.toThrow(
       "Invalid dataset ID for deletion",
     );
   });

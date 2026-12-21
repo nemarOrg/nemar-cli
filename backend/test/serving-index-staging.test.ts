@@ -37,6 +37,7 @@ import {
   decodeLaunchSpecEnv,
   launchStagedBytes,
 } from "../../shared/contract/compute-launch";
+import { publicStorageRoot } from "../../shared/storage-location";
 import { createJob } from "../src/services/compute-jobs";
 import { LAUNCH_DATASET_LIMITS, buildLaunch } from "../src/services/compute-lifecycle";
 import {
@@ -704,15 +705,17 @@ describe("signed serving-index reads distinguish refusal from absence", () => {
     try {
       for (const read of [getZarrIndex, getZarrIndexResponse]) {
         s3.setFixedStatus(path, 403);
-        await expect(read(options, ID)).rejects.toThrow("HTTP 403");
+        await expect(read(options, publicStorageRoot(ID))).rejects.toThrow("HTTP 403");
         s3.setFixedStatus(path, null);
-        expect(await read(options, ID)).toBeNull();
+        expect(await read(options, publicStorageRoot(ID))).toBeNull();
       }
       s3.setFixedStatus(path, 500);
-      await expect(getZarrIndexResponse(options, ID)).rejects.toThrow("HTTP 500");
+      await expect(getZarrIndexResponse(options, publicStorageRoot(ID))).rejects.toThrow(
+        "HTTP 500",
+      );
       s3.setFixedStatus(path, null);
       s3.put(path, "{}");
-      expect((await getZarrIndexResponse(options, ID))?.status).toBe(200);
+      expect((await getZarrIndexResponse(options, publicStorageRoot(ID)))?.status).toBe(200);
     } finally {
       s3.stop();
     }

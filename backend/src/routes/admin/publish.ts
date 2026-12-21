@@ -7,6 +7,7 @@
 
 import { z } from "zod";
 import { zValidator } from "../../middleware/validator";
+import { type StorageLocationRow, storageRootOf } from "../../services/storage-root.js";
 
 import {
   APPROVAL_DISPATCH_TOKEN_HEADER,
@@ -1066,6 +1067,8 @@ export function registerPublishRoutes(admin: AdminRouter): void {
    * (`lockObjectKeys`): an upstream re-pull's release locks what its copy and uploads wrote, not
    * the whole prefix (ADR 0111, decision 8). Either way a 403 counts as locked only when the
    * object's retention, read back, is a lock this route sets.
+   *
+   * A dataset stored under `prepublish/` is refused: nothing there is ever locked.
    */
   admin.post("/datasets/:id/s3-lock", async (c) => {
     const datasetId = c.req.param("id");
@@ -1076,9 +1079,9 @@ export function registerPublishRoutes(admin: AdminRouter): void {
     };
 
     const dataset = await db
-      .prepare("SELECT dataset_id FROM datasets WHERE dataset_id = ?")
+      .prepare("SELECT dataset_id, storage_location FROM datasets WHERE dataset_id = ?")
       .bind(datasetId)
-      .first<{ dataset_id: string }>();
+      .first<StorageLocationRow>();
 
     if (!dataset) {
       return c.json({ error: "Dataset not found" }, 404);
@@ -1101,7 +1104,11 @@ export function registerPublishRoutes(admin: AdminRouter): void {
         );
       }
       try {
-        const result = await lockObjectKeys(getS3Config(c.env), datasetId, objects as string[]);
+        const result = await lockObjectKeys(
+          getS3Config(c.env),
+          storageRootOf(dataset),
+          objects as string[],
+        );
         return c.json({
           message: result.failed.length === 0 ? "Objects locked" : "Some objects failed",
           dataset_id: datasetId,
@@ -1118,7 +1125,7 @@ export function registerPublishRoutes(admin: AdminRouter): void {
     try {
       const result = await applyObjectLockBatch(
         getS3Config(c.env),
-        datasetId,
+        storageRootOf(dataset),
         body.continuation_token,
       );
 

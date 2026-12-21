@@ -47,6 +47,7 @@ import type { Bindings } from "../types/bindings.js";
 import { putServingIndexCopy, sha256Hex } from "./compute-records.js";
 import { isNonProductionEnv } from "./environment.js";
 import { getZarrIndexResponse, isS3ReadRefusal, s3OptionsFromEnv } from "./s3.js";
+import { loadStorageRoot } from "./storage-root.js";
 import {
   ZARR_SOURCE_INDEX_TIMEOUT_MS,
   ZARR_SOURCE_LOCAL_USER_AGENT,
@@ -150,7 +151,8 @@ async function readIndexBytes(env: Bindings, datasetId: string): Promise<IndexRe
       ) {
         return { ok: false, reason: "index_unreadable" };
       }
-      res = await getZarrIndexResponse(s3OptionsFromEnv(env), datasetId, signal);
+      const root = await loadStorageRoot(env.DB, datasetId);
+      res = await getZarrIndexResponse(s3OptionsFromEnv(env), root, signal);
       if (res === null) return { ok: false, reason: "no_index" };
     }
     const bytes = await readBytesBounded(res, COMPUTE_SERVING_INDEX_MAX_BYTES);

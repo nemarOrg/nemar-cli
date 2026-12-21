@@ -7,6 +7,7 @@
  */
 
 import { AwsClient } from "aws4fetch";
+import { type StorageRoot, objectsPrefix } from "../../../shared/storage-location.js";
 
 interface StsConfig {
   accessKeyId: string;
@@ -93,7 +94,7 @@ export async function getFederationToken(
  *   HeadBucket doesn't send a prefix parameter. Read/write are still scoped to the
  *   dataset prefix, so listing only reveals object names, not contents.
  */
-export function generateUploadPolicy(bucket: string, datasetId: string): string {
+export function generateUploadPolicy(bucket: string, root: StorageRoot): string {
   return JSON.stringify({
     Version: "2012-10-17",
     Statement: [
@@ -101,7 +102,7 @@ export function generateUploadPolicy(bucket: string, datasetId: string): string 
         Sid: "AllowDatasetObjects",
         Effect: "Allow",
         Action: ["s3:PutObject", "s3:GetObject", "s3:HeadObject"],
-        Resource: `arn:aws:s3:::${bucket}/${datasetId}/objects/*`,
+        Resource: `arn:aws:s3:::${bucket}/${objectsPrefix(root)}*`,
       },
       {
         // git-annex's `initremote` always calls CreateBucket on the
@@ -132,7 +133,7 @@ export function generateUploadPolicy(bucket: string, datasetId: string): string 
  *   HeadBucket doesn't send a prefix parameter. Read access is still scoped to the
  *   dataset prefix, so listing only reveals object names, not contents.
  */
-export function generateDownloadPolicy(bucket: string, datasetId: string): string {
+export function generateDownloadPolicy(bucket: string, root: StorageRoot): string {
   return JSON.stringify({
     Version: "2012-10-17",
     Statement: [
@@ -140,7 +141,7 @@ export function generateDownloadPolicy(bucket: string, datasetId: string): strin
         Sid: "AllowDatasetRead",
         Effect: "Allow",
         Action: ["s3:GetObject", "s3:HeadObject"],
-        Resource: `arn:aws:s3:::${bucket}/${datasetId}/objects/*`,
+        Resource: `arn:aws:s3:::${bucket}/${objectsPrefix(root)}*`,
       },
       {
         Sid: "AllowBucketAccess",

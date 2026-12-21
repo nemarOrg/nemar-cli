@@ -31,6 +31,7 @@ import {
   INSERT_DATASET_VERSION_SQL,
   columnsFromDescription,
 } from "../../services/source-snapshot.js";
+import { storageRootOf } from "../../services/storage-root.js";
 import * as zenodo from "../../services/zenodo.js";
 import type { Bindings } from "../../types/bindings.js";
 import type { WebhookContext, WebhookRouter } from "../webhooks/shared.js";
@@ -107,6 +108,7 @@ export function registerVersionDoiRoutes(webhooks: WebhookRouter): void {
       .first<{
         id: number;
         dataset_id: string;
+        storage_location: string;
         name: string;
         description: string | null;
         github_repo: string | null;
@@ -385,6 +387,7 @@ async function handleEzidVersionDoi(
   dataset: {
     id: number;
     dataset_id: string;
+    storage_location: string;
     name: string;
     description: string | null;
     github_repo: string | null;
@@ -414,6 +417,7 @@ async function handleEzidVersionDoiAsync(
   dataset: {
     id: number;
     dataset_id: string;
+    storage_location: string;
     name: string;
     description: string | null;
     github_repo: string | null;
@@ -593,6 +597,7 @@ async function handleEzidVersionDoiLegacy(
   dataset: {
     id: number;
     dataset_id: string;
+    storage_location: string;
     name: string;
     description: string | null;
     github_repo: string | null;
@@ -748,7 +753,7 @@ async function handleEzidVersionDoiLegacy(
             accessKeyId: c.env.AWS_ACCESS_KEY_ID,
             secretAccessKey: c.env.AWS_SECRET_ACCESS_KEY,
           },
-          dataset.dataset_id,
+          storageRootOf(dataset),
           toVersionTag(version),
           JSON.stringify(manifest, null, 2),
         );
@@ -830,6 +835,7 @@ async function handleZenodoVersionDoi(
   dataset: {
     id: number;
     dataset_id: string;
+    storage_location: string;
     name: string;
     description: string | null;
     github_repo: string | null;
@@ -1014,7 +1020,7 @@ async function handleZenodoVersionDoi(
             accessKeyId: c.env.AWS_ACCESS_KEY_ID,
             secretAccessKey: c.env.AWS_SECRET_ACCESS_KEY,
           },
-          dataset.dataset_id,
+          storageRootOf(dataset),
           toVersionTag(version),
           JSON.stringify(manifest, null, 2),
         );

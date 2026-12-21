@@ -10,6 +10,26 @@ import { createHash } from "node:crypto";
 import { AwsClient } from "aws4fetch";
 import { DERIVATIVE_FOLDER_RE } from "../../../shared/contract/derivatives.js";
 import { type VersionTag, toVersionTag } from "../../../shared/contract/version.js";
+import {
+  DERIVATIVES_SEGMENT,
+  type StorageLocation,
+  type StorageRoot,
+  allStorageRoots,
+  archiveObjectKey,
+  archivesPrefix,
+  derivativesPrefix,
+  isPrepublishRoot,
+  legacyArchiveObjectKey,
+  objectKey,
+  objectsPrefix,
+  objectsWirePrefix,
+  promotionRoots,
+  publicStorageRoot,
+  storageRootDatasetId,
+  versionKey,
+  versionPrefix,
+  zarrKey,
+} from "../../../shared/storage-location.js";
 import { readCappedText } from "../lib/capped-read.js";
 import { escapeXml, unescapeXml } from "../lib/escape.js";
 import type { Bindings } from "../types/bindings.js";
@@ -275,11 +295,11 @@ export async function generateStagingUrls(
  */
 export async function generateDatasetUploadUrls(
   options: PresignedUrlOptions,
-  datasetId: string,
+  root: StorageRoot,
   files: string[],
 ): Promise<Record<string, string>> {
   return generatePresignedPutUrls(options, {
-    prefix: `${datasetId}/objects`,
+    prefix: objectsWirePrefix(root),
     files,
     expiresIn: 3600,
   });
@@ -366,14 +386,14 @@ async function* listObjectPages(
  */
 export async function getDatasetS3Stats(
   options: PresignedUrlOptions,
-  datasetId: string,
+  root: StorageRoot,
   maxPages?: number,
 ): Promise<{ totalSize: number; objectCount: number | undefined }> {
   let totalSize = 0;
   let objectCount = 0;
   let pageCount = 0;
 
-  for await (const xml of listObjectPages(options, `${datasetId}/objects/`)) {
+  for await (const xml of listObjectPages(options, objectsPrefix(root))) {
     pageCount++;
     if (maxPages !== undefined && pageCount > maxPages) {
       // Cap exceeded: return undefined so the caller knows the count is
@@ -742,13 +762,13 @@ export function extractExtensions(paths: string[]): string[] {
  */
 export async function uploadManifest(
   options: PresignedUrlOptions,
-  datasetId: string,
+  root: StorageRoot,
   version: VersionTag,
   manifestJson: string,
 ): Promise<void> {
   const { bucket, region } = options;
   const aws = createS3Client(options);
-  const key = versionArtifactKey(datasetId, version, "");
+  const key = versionArtifactKey(root, version, "");
   const encodedKey = key.split("/").map(encodeURIComponent).join("/");
   const url = `https://${bucket}.s3.${region}.amazonaws.com/${encodedKey}`;
 
@@ -785,23 +805,23 @@ export async function uploadManifest(
  */
 export async function getManifest(
   options: PresignedUrlOptions,
-  datasetId: string,
+  root: StorageRoot,
   version: string,
 ): Promise<string | null> {
-  const fetched = await fetchManifestOrThrow(options, datasetId, version);
+  const fetched = await fetchManifestOrThrow(options, root, version);
   return fetched.kind === "found" ? fetched.response.text() : null;
 }
 
 /** {@link fetchManifestObject}, with `unavailable` thrown as {@link getManifest} throws it. */
 async function fetchManifestOrThrow(
   options: PresignedUrlOptions,
-  datasetId: string,
+  root: StorageRoot,
   version: string,
   signal?: AbortSignal,
 ): Promise<Exclude<ManifestObjectFetch, ManifestUnavailable>> {
   const fetched = await fetchManifestObject(
     options,
-    datasetId,
+    root,
     toVersionTag(version),
     undefined,
     signal,
@@ -849,12 +869,12 @@ export function declaredBodyLength(headers: Headers): number | null {
  */
 export async function getManifestCapped(
   options: PresignedUrlOptions,
-  datasetId: string,
+  root: StorageRoot,
   version: string,
   maxBytes: number,
   signal?: AbortSignal,
 ): Promise<string | ManifestTooLarge | null> {
-  const fetched = await fetchManifestOrThrow(options, datasetId, version, signal);
+  const fetched = await fetchManifestOrThrow(options, root, version, signal);
   if (fetched.kind !== "found") return null;
   const declared = declaredBodyLength(fetched.response.headers);
   if (declared !== null) {
@@ -909,15 +929,16 @@ export type ManifestObjectFetch =
  */
 export async function fetchManifestObject(
   options: PresignedUrlOptions,
-  datasetId: string,
+  root: StorageRoot,
   version: VersionTag,
   conditional?: { ifNoneMatch: string },
   /** Bounds both requests and the caller's body read (#3300). */
   signal?: AbortSignal,
 ): Promise<ManifestObjectFetch> {
+  const datasetId = storageRootDatasetId(root);
   const { bucket, region, endpointUrl } = options;
   const versionTag = toVersionTag(version);
-  const key = `${datasetId}/version/${versionTag}.json`;
+  const key = versionArtifactKey(root, versionTag, "");
   const encodedKey = key.split("/").map(encodeURIComponent).join("/");
   const origin = (endpointUrl ?? `https://${bucket}.s3.${region}.amazonaws.com`).replace(
     /\/+$/,
@@ -987,11 +1008,12 @@ export type ManifestHead =
  */
 export async function headManifestObject(
   options: PresignedUrlOptions,
-  datasetId: string,
+  root: StorageRoot,
   version: string,
 ): Promise<ManifestHead> {
+  const datasetId = storageRootDatasetId(root);
   const { bucket, region, endpointUrl } = options;
-  const key = versionArtifactKey(datasetId, toVersionTag(version), "");
+  const key = versionArtifactKey(root, toVersionTag(version), "");
   const encodedKey = key.split("/").map(encodeURIComponent).join("/");
   const origin = (endpointUrl ?? `https://${bucket}.s3.${region}.amazonaws.com`).replace(
     /\/+$/,
@@ -1026,12 +1048,12 @@ export async function headManifestObject(
  * (#615). Pure + exported so the key contract is unit-testable without S3.
  */
 export function versionArtifactKey(
-  datasetId: string,
+  root: StorageRoot,
   version: VersionTag,
   suffix: "" | "-summary" | "-records",
 ): string {
   const versionTag = toVersionTag(version);
-  return `${datasetId}/version/${versionTag}${suffix}.json`;
+  return versionKey(root, `${versionTag}${suffix}.json`);
 }
 
 /**
@@ -1076,13 +1098,14 @@ export function isS3ReadRefusal(err: unknown): err is S3ReadError {
  */
 async function fetchVersionJson(
   options: PresignedUrlOptions,
-  datasetId: string,
+  root: StorageRoot,
   version: string,
   suffix: "-summary" | "-records",
   label: string,
 ): Promise<Response | null> {
+  const datasetId = storageRootDatasetId(root);
   const { bucket, region, endpointUrl } = options;
-  const key = versionArtifactKey(datasetId, toVersionTag(version), suffix);
+  const key = versionArtifactKey(root, toVersionTag(version), suffix);
   const encodedKey = key.split("/").map(encodeURIComponent).join("/");
   const origin = (endpointUrl ?? `https://${bucket}.s3.${region}.amazonaws.com`).replace(
     /\/+$/,
@@ -1145,12 +1168,12 @@ async function fetchVersionJson(
 /** The text of fetchVersionJson, or null on 404. */
 async function loadVersionJson(
   options: PresignedUrlOptions,
-  datasetId: string,
+  root: StorageRoot,
   version: string,
   suffix: "-summary" | "-records",
   label: string,
 ): Promise<string | null> {
-  const response = await fetchVersionJson(options, datasetId, version, suffix, label);
+  const response = await fetchVersionJson(options, root, version, suffix, label);
   return response ? response.text() : null;
 }
 
@@ -1163,10 +1186,10 @@ async function loadVersionJson(
  */
 export async function loadSummary(
   options: PresignedUrlOptions,
-  datasetId: string,
+  root: StorageRoot,
   version: string,
 ): Promise<string | null> {
-  return loadVersionJson(options, datasetId, version, "-summary", "loadSummary");
+  return loadVersionJson(options, root, version, "-summary", "loadSummary");
 }
 
 /** Buffer at most this much declared data for hashing and caching to limit Worker memory use. */
@@ -1175,7 +1198,7 @@ const MAX_BUFFERED_RECORDS_BYTES = 32 * 1024 * 1024;
 /** Hash the exact records bytes, or stream a known oversized artifact without a validator. */
 export async function loadRecordsWithEtag(
   options: PresignedUrlOptions,
-  datasetId: string,
+  root: StorageRoot,
   version: string,
 ): Promise<
   | { body: ArrayBuffer; etag: string }
@@ -1192,7 +1215,7 @@ export async function loadRecordsWithEtag(
   };
   const response = await fetchVersionJson(
     options,
-    datasetId,
+    root,
     version,
     "-records",
     "loadRecordsWithEtag",
@@ -1220,13 +1243,13 @@ export async function loadRecordsWithEtag(
  */
 export async function headVersionArtifact(
   options: PresignedUrlOptions,
-  datasetId: string,
+  root: StorageRoot,
   version: string,
   suffix: "" | "-summary" | "-records" = "",
 ): Promise<boolean> {
   const { bucket, region } = options;
   const aws = createS3Client(options);
-  const key = versionArtifactKey(datasetId, toVersionTag(version), suffix);
+  const key = versionArtifactKey(root, toVersionTag(version), suffix);
   const encodedKey = key.split("/").map(encodeURIComponent).join("/");
   const url = `https://${bucket}.s3.${region}.amazonaws.com/${encodedKey}`;
 
@@ -1249,9 +1272,9 @@ export async function headVersionArtifact(
  */
 export async function listManifests(
   options: PresignedUrlOptions,
-  datasetId: string,
+  root: StorageRoot,
 ): Promise<string[]> {
-  const keys = await listObjectKeys(options, `${datasetId}/version/`);
+  const keys = await listObjectKeys(options, versionPrefix(root));
   return keys
     .filter((k) => k.endsWith(".json"))
     .map((k) => {
@@ -1274,10 +1297,10 @@ export async function listManifests(
  */
 export async function getArchiveSize(
   options: PresignedUrlOptions,
-  datasetId: string,
+  root: StorageRoot,
 ): Promise<number> {
   let maxSize = 0;
-  for await (const xml of listObjectPages(options, `${datasetId}/archives/`)) {
+  for await (const xml of listObjectPages(options, archivesPrefix(root))) {
     const matches = xml.matchAll(
       /<Contents>[\s\S]*?<Key>([^<]+)<\/Key>[\s\S]*?<Size>(\d+)<\/Size>[\s\S]*?<\/Contents>/g,
     );
@@ -1570,10 +1593,10 @@ export interface ZarrIndexInfo {
  */
 export async function getZarrIndex(
   options: PresignedUrlOptions,
-  datasetId: string,
+  root: StorageRoot,
 ): Promise<ZarrIndexInfo | null> {
-  const key = `${datasetId}/zarr/index.json`;
-  const response = await getZarrIndexResponse(options, datasetId);
+  const key = zarrKey(root, "index.json");
+  const response = await getZarrIndexResponse(options, root);
   if (response === null) return null;
 
   const etag = response.headers.get("etag");
@@ -1605,11 +1628,11 @@ export async function getZarrIndex(
  */
 export async function getZarrIndexResponse(
   options: PresignedUrlOptions,
-  datasetId: string,
+  root: StorageRoot,
   signal?: AbortSignal,
 ): Promise<Response | null> {
   const { bucket, region, endpointUrl } = options;
-  const key = `${datasetId}/zarr/index.json`;
+  const key = zarrKey(root, "index.json");
   const encodedKey = key.split("/").map(encodeURIComponent).join("/");
   const origin = (endpointUrl ?? `https://${bucket}.s3.${region}.amazonaws.com`).replace(
     /\/+$/,
@@ -1771,9 +1794,22 @@ function bucketOrigin(options: PresignedUrlOptions): string {
 
 const encodeKeyPath = (key: string) => key.split("/").map(encodeURIComponent).join("/");
 
+/**
+ * Nothing under `prepublish/` is ever locked (ADR "Unpublished data lives under one `prepublish/`
+ * prefix and is promoted at publication"): a staged object has to be deletable after its promotion.
+ * A dataset is locked at its public root, so a staged one is refused before any request.
+ */
+function refuseStagedLock(root: StorageRoot): void {
+  if (isPrepublishRoot(root)) {
+    throw new Error(
+      `${storageRootDatasetId(root)} is stored under ${root}, where nothing is ever locked; it has to be promoted first`,
+    );
+  }
+}
+
 export async function applyObjectLockBatch(
   options: PresignedUrlOptions,
-  datasetId: string,
+  root: StorageRoot,
   continuationToken?: string,
   batchSize = OBJECT_LOCK_BATCH_SIZE,
 ): Promise<{
@@ -1782,6 +1818,7 @@ export async function applyObjectLockBatch(
   hasMore: boolean;
   nextContinuationToken?: string;
 }> {
+  refuseStagedLock(root);
   const aws = createS3Client(options);
   const origin = bucketOrigin(options);
 
@@ -1789,7 +1826,7 @@ export async function applyObjectLockBatch(
   // per invocation — no full pagination here.
   const params = new URLSearchParams({
     "list-type": "2",
-    prefix: `${datasetId}/objects/`,
+    prefix: objectsPrefix(root),
     "max-keys": String(batchSize),
     ...(continuationToken ? { "continuation-token": continuationToken } : {}),
   });
@@ -1886,7 +1923,7 @@ export const LOCKABLE_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._+=,~@-]{0,254}$/;
  */
 export async function lockObjectKeys(
   options: PresignedUrlOptions,
-  datasetId: string,
+  root: StorageRoot,
   keys: readonly string[],
 ): Promise<{
   locked: number;
@@ -1901,12 +1938,13 @@ export async function lockObjectKeys(
       throw new Error("an object to lock is named by one annex key, never a path");
     }
   }
+  refuseStagedLock(root);
   const aws = createS3Client(options);
   const origin = bucketOrigin(options);
   const request = await retentionRequest();
   const results = await Promise.all(
     keys.map(async (key) => {
-      const encodedKey = encodeKeyPath(`${datasetId}/objects/${key}`);
+      const encodedKey = encodeKeyPath(objectKey(root, key));
       try {
         // Past Cloudflare's cache: the version id read below must be the current one (#2656).
         const signed = await aws.sign(`${origin}/${encodedKey}`, { method: "HEAD" });
@@ -2398,9 +2436,8 @@ export async function hasPublicRead(
  * instead of the pre-#1491 bare `v1.0.0.zip` -- no
  * `response-content-disposition` header involved, by owner decision (#1491).
  */
-export function archiveKey(datasetId: string, version: VersionTag): string {
-  const versionTag = toVersionTag(version);
-  return `${datasetId}/archives/${datasetId}_${versionTag}.zip`;
+export function archiveKey(root: StorageRoot, version: VersionTag): string {
+  return archiveObjectKey(root, toVersionTag(version));
 }
 
 /**
@@ -2413,9 +2450,8 @@ export function archiveKey(datasetId: string, version: VersionTag): string {
  * and its one call site in `resolveArchiveKey` once the sweep has run
  * against every pre-#1491 archive -- that is the whole removal.
  */
-export function legacyArchiveKey(datasetId: string, version: VersionTag): string {
-  const versionTag = toVersionTag(version);
-  return `${datasetId}/archives/${versionTag}.zip`;
+export function legacyArchiveKey(root: StorageRoot, version: VersionTag): string {
+  return legacyArchiveObjectKey(root, toVersionTag(version));
 }
 
 /**
@@ -2491,14 +2527,14 @@ export async function headArchiveKey(options: PresignedUrlOptions, key: string):
  */
 export async function resolveArchiveKey(
   options: PresignedUrlOptions,
-  datasetId: string,
+  root: StorageRoot,
   version: string,
 ): Promise<string | null> {
-  const newKey = archiveKey(datasetId, toVersionTag(version));
+  const newKey = archiveKey(root, toVersionTag(version));
   if (await headArchiveKey(options, newKey)) return newKey;
   // #1491 TRANSITION FALLBACK: remove this branch (and legacyArchiveKey)
   // once the lead confirms the rename sweep has reached every archive.
-  const oldKey = legacyArchiveKey(datasetId, toVersionTag(version));
+  const oldKey = legacyArchiveKey(root, toVersionTag(version));
   if (await headArchiveKey(options, oldKey)) return oldKey;
   return null;
 }
@@ -2544,7 +2580,7 @@ export interface PublicPropagationResult {
  */
 export async function waitForPublicPropagation(
   options: PresignedUrlOptions,
-  datasetId: string,
+  root: StorageRoot,
   opts?: { maxAttempts?: number; delayMs?: number },
 ): Promise<PublicPropagationResult> {
   const maxAttempts = opts?.maxAttempts ?? 6;
@@ -2554,13 +2590,13 @@ export async function waitForPublicPropagation(
   // Grab any one blob under objects/ to probe (the first page is enough).
   let key: string | null = null;
   try {
-    for await (const xml of listObjectPages(options, `${datasetId}/objects/`)) {
+    for await (const xml of listObjectPages(options, objectsPrefix(root))) {
       key = firstObjectKeyFromListXml(xml);
       break;
     }
   } catch (err) {
     console.warn(
-      `[public-propagation] could not list objects for ${datasetId}: ${
+      `[public-propagation] could not list objects for ${storageRootDatasetId(root)}: ${
         err instanceof Error ? err.message : String(err)
       }`,
     );
@@ -2757,8 +2793,11 @@ export async function deleteObjects(
 /**
  * Delete all S3 objects belonging to a dataset.
  *
- * Scans the entire `{datasetId}/` prefix rather than enumerating known
- * sub-paths, ensuring nothing is missed if the prefix structure evolves.
+ * Scans the dataset's entire root rather than enumerating known
+ * sub-paths, ensuring nothing is missed if the prefix structure evolves:
+ * `{datasetId}/`, `prepublish/{datasetId}/`, or both while a promotion runs
+ * (`allStorageRoots`). `location` is null only when no dataset row records
+ * one; both roots are then cleared, so nothing is left behind on a guess.
  *
  * THE ONE EXCEPTION (ADR 0175 decision 8; card D2 decision 10): `keep` names
  * the derivative folders of the dataset's `published` derivatives
@@ -2779,6 +2818,7 @@ export async function deleteObjects(
 export async function deleteDatasetObjects(
   options: PresignedUrlOptions,
   datasetId: string,
+  location: StorageLocation | null,
   bypassGovernance: boolean,
   keep: readonly string[],
 ): Promise<DeleteResult> {
@@ -2786,14 +2826,21 @@ export async function deleteDatasetObjects(
     throw new Error(`Invalid dataset ID for deletion: "${datasetId}"`);
   }
   for (const prefix of keep) {
-    if (!isDerivativePrefix(prefix) || !prefix.startsWith(`${datasetId}/`)) {
+    if (!isDerivativePrefix(prefix) || !prefix.startsWith(publicStorageRoot(datasetId))) {
       throw new Error("a kept prefix is not one of the dataset's derivative folders");
     }
   }
 
-  const keys = (await listObjectKeys(options, `${datasetId}/`)).filter(
-    (key) => !keep.some((prefix) => key.startsWith(prefix)),
-  );
+  const keys: string[] = [];
+  const roots =
+    location === null
+      ? Object.values(promotionRoots(datasetId))
+      : allStorageRoots(datasetId, location);
+  for (const root of roots) {
+    for (const key of await listObjectKeys(options, root)) {
+      if (!keep.some((prefix) => key.startsWith(prefix))) keys.push(key);
+    }
+  }
   if (keys.length === 0) {
     return { deleted: 0, failed: [] };
   }
@@ -2838,6 +2885,9 @@ export async function deleteStagingObjects(
  * refuses anything else before anything is signed or sent: no address and no delete of this section can reach
  * a dataset's own objects, its Zarr copy or another dataset.
  *
+ * Always the PUBLIC root: only a dataset that is public runs a pipeline (`compute-pipeline-eligibility.ts`), so
+ * a derivative is never stored for a dataset under `prepublish/`, and a key there is refused here.
+ *
  * The bucket keeps object versions (ADR 0012), so a delete here is by version id: `listDerivativeVersions`
  * names every version and delete marker under a folder and `deleteDerivativeVersions` removes each one, so a
  * deleted derivative leaves no noncurrent copy behind (ADR 0175 decision 6).
@@ -2845,8 +2895,6 @@ export async function deleteStagingObjects(
  * Each request honors the test-only `endpointUrl` (see {@link PresignedUrlOptions}), which
  * `s3OptionsFromEnv` drops in production.
  */
-
-const DERIVATIVE_SEGMENT = "nemar-derivatives";
 
 /** The longest key S3 takes, in bytes of UTF-8. */
 export const S3_KEY_MAX_BYTES = 1024;
@@ -2865,9 +2913,14 @@ function derivativeKeyParts(
     string,
     string,
   ];
-  if (!isValidDatasetId(dataset) || segment !== DERIVATIVE_SEGMENT) return null;
+  if (!isValidDatasetId(dataset) || segment !== DERIVATIVES_SEGMENT) return null;
   if (!DERIVATIVE_FOLDER_RE.test(folder)) return null;
-  return { dataset, folder, prefix: `${dataset}/${segment}/${folder}/`, rest };
+  return {
+    dataset,
+    folder,
+    prefix: `${derivativesPrefix(publicStorageRoot(dataset))}${folder}/`,
+    rest,
+  };
 }
 
 /**
@@ -3179,7 +3232,7 @@ export interface DerivativeFolderPage {
 /** `{dataset}/nemar-derivatives/`, for a valid dataset id; anything else throws. */
 function datasetDerivativeRoot(datasetId: string): string {
   if (!isValidDatasetId(datasetId)) throw new Error("not a dataset id");
-  return `${datasetId}/${DERIVATIVE_SEGMENT}/`;
+  return derivativesPrefix(publicStorageRoot(datasetId));
 }
 
 /** The versions and delete markers an S3 version listing names, each with its key and version id. */

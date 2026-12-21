@@ -1651,6 +1651,8 @@ export function registerCatalogRoutes(datasetRoutes: DatasetsRouter): void {
       // `shared/openapi.json`), the flat fields are the declared surface, and
       // an operator who needs the stamps reads them through the admin routes.
       sweep_stamps: undefined,
+      // ADR 0194: where the bytes are is internal, so this route never answers it.
+      storage_location: undefined,
       // ADR 0077: the same `SELECT d.*` trap again. `data_papers` is served
       // parsed, as a key of `data.nemar.org/<id>/metadata.json`; the raw JSON
       // text is not in the contract (`shared/contract/dataset.ts`, zero hits in

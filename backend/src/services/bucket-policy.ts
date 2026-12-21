@@ -130,7 +130,12 @@ function bucketArn(bucket: string, suffix: string): string {
   return `arn:aws:s3:::${bucket}/${suffix}`;
 }
 
-/** ARN pattern matching every object under a dataset (or staging) prefix. */
+/**
+ * ARN pattern matching every object under a dataset (or staging) prefix.
+ *
+ * The carve-outs in this module are about the public root by definition: they list what is private
+ * there. So they build `<id>/` themselves and do not read a dataset's storage location (ADR 0194).
+ */
 export function prefixArn(bucket: string, prefix: string): string {
   return bucketArn(bucket, `${prefix}/*`);
 }

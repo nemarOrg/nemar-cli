@@ -79,6 +79,7 @@ import {
 import { GITHUB_API, ORG_NAME } from "./github/shared.js";
 import { githubFetchWithRetry } from "./github/transport.js";
 import { getZarrIndex, s3OptionsFromEnv } from "./s3.js";
+import { loadStorageRoot } from "./storage-root.js";
 
 /** Each GitHub request (and the wait for an installation token) is abandoned after this. */
 export const ZARR_SOURCE_GITHUB_TIMEOUT_MS = 5_000;
@@ -361,7 +362,7 @@ async function indexCommit(
   let info: Awaited<ReturnType<typeof getZarrIndex>>;
   try {
     info = await withTimeout(
-      getZarrIndex(s3OptionsFromEnv(env), datasetId),
+      loadStorageRoot(env.DB, datasetId).then((root) => getZarrIndex(s3OptionsFromEnv(env), root)),
       ZARR_SOURCE_INDEX_TIMEOUT_MS,
     );
   } catch {

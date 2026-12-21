@@ -6,6 +6,7 @@ import { getDatasetsToken } from "./github-auth";
 import { GITHUB_API, ORG_NAME, errText, ghHeaders } from "./github/shared";
 import { publicationEvidence, readPublicationFacts } from "./publication-evidence";
 import { archiveKey, deleteObjects, headArchiveKey, s3OptionsFromEnv } from "./s3";
+import { loadStorageRoot } from "./storage-root.js";
 
 export const VERSION_TAG = /^v\d+\.\d+\.\d+$/;
 const TAG_REF_PREFIX = "refs/tags/";
@@ -101,8 +102,9 @@ export async function deleteVersionTag(env: Bindings, datasetId: string, options
   let archive: Archive | null = null;
   const s3 = s3OptionsFromEnv(env);
   if (options.tag) {
-    const key = archiveKey(datasetId, toVersionTag(options.tag.slice(1)));
     try {
+      const root = await loadStorageRoot(env.DB, datasetId);
+      const key = archiveKey(root, toVersionTag(options.tag.slice(1)));
       archive = { key, present: await headArchiveKey(s3, key) };
     } catch (error) {
       return { status: 502, body: { error: "s3_unreadable", detail: errText(error) } } as const;

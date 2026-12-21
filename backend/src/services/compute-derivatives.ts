@@ -135,6 +135,7 @@ import {
   inputDigestV3,
   validateDerivativeKeyFields,
 } from "../../../shared/contract/derivatives.js";
+import { derivativesPrefix, publicStorageRoot } from "../../../shared/storage-location.js";
 import {
   AUDIT_IF_PREVIOUS_CHANGED_SQL,
   AUDIT_LOG_INSERT_SQL,
@@ -4299,12 +4300,10 @@ async function orphanTargets(stores: Stores, stamp: OrphanStamp): Promise<Orphan
     if (folder !== null && !folders.some((f) => f.public === folder.public)) folders.push(folder);
   };
   if (declared !== null) {
-    const folder = declared.product_location.slice(
-      `${stamp.dataset_id}/${DERIVATIVE_PUBLIC_PREFIX}/`.length,
-      -1,
-    );
+    const under = derivativesPrefix(publicStorageRoot(stamp.dataset_id));
+    const folder = declared.product_location.slice(under.length, -1);
     if (
-      !declared.product_location.startsWith(`${stamp.dataset_id}/${DERIVATIVE_PUBLIC_PREFIX}/`) ||
+      !declared.product_location.startsWith(under) ||
       !folder.endsWith(`_${stamp.job_id}`) ||
       folder.includes("/")
     ) {
