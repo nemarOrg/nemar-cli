@@ -1,0 +1,217 @@
+/**
+ * Where a dataset's data lives in the bucket, and the one place that turns it into a key
+ * (ADR "Unpublished data lives under one `prepublish/` prefix and is promoted at publication").
+ *
+ * The location is a recorded fact, `datasets.storage_location`, and is never inferred: not from
+ * `visibility` (a legacy private dataset is private and still at `<id>/`), and not from a missing
+ * value, which throws. No code builds a dataset storage key any other way;
+ * `test/storage-key-tripwire.unit.test.ts` fails on a new hand-built one.
+ *
+ * Pure: no I/O and no dependency, so the Worker, the CLI and the scripts share it.
+ *
+ * `promoting` is the one location with two roots. A promotion copies `prepublish/<id>/` to `<id>/`,
+ * and the source stays complete until it ends, while the destination may hold any part of the
+ * copy. So {@link storageRoot} answers the SOURCE for it, which is right for every reader, and
+ * {@link promotionRoots} names both for the code that copies. Whoever has to reach everything
+ * stored for a dataset (a deletion) asks {@link allStorageRoots}.
+ *
+ * Not dataset storage, and not built here: data-plane URL paths, `staging/`, and the records,
+ * logs and job results of compute.
+ */
+
+export const STORAGE_LOCATIONS = ["public", "prepublish", "promoting"] as const;
+
+/** What `datasets.storage_location` holds. About where the bytes are, never about visibility. */
+export type StorageLocation = (typeof STORAGE_LOCATIONS)[number];
+
+/** The bucket's one private segment for datasets that have not been published. */
+export const PREPUBLISH_SEGMENT = "prepublish";
+
+/** The folder of a dataset's stored derivatives, under its root. */
+export const DERIVATIVES_SEGMENT = "nemar-derivatives";
+
+/** A storage location or a storage root that is not one this code knows. Never defaulted. */
+export class StorageLocationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "StorageLocationError";
+  }
+}
+
+/** The recorded location, or a throw for anything else: unknown, null and undefined alike. */
+export function parseStorageLocation(value: unknown): StorageLocation {
+  const known = STORAGE_LOCATIONS.find((location) => location === value);
+  if (known === undefined) {
+    const shown = typeof value === "string" ? JSON.stringify(value.slice(0, 40)) : String(value);
+    throw new StorageLocationError(`unknown dataset storage location: ${shown}`);
+  }
+  return known;
+}
+
+declare const storageRootBrand: unique symbol;
+
+/**
+ * A dataset's root prefix, `<id>/` or `prepublish/<id>/`, with its trailing slash. Only this module
+ * produces one, so a bare dataset id where a root is expected is a type error. A cast to it
+ * anywhere else is a review finding.
+ */
+export type StorageRoot = string & { readonly [storageRootBrand]: true };
+
+/** One path segment that cannot be read as another prefix of the bucket. */
+const DATASET_ID_SHAPE = /^[a-z]{2}[0-9]{6}$/;
+
+const ROOT_SHAPE = new RegExp(`^(?:${PREPUBLISH_SEGMENT}/)?([a-z]{2}[0-9]{6})/$`);
+
+function checkedId(datasetId: string): string {
+  if (typeof datasetId !== "string" || !DATASET_ID_SHAPE.test(datasetId)) {
+    throw new StorageLocationError(
+      `not a dataset id, so it has no storage root: ${JSON.stringify(datasetId)}`,
+    );
+  }
+  return datasetId;
+}
+
+/**
+ * `<id>/`. For code that is about the public root by definition (the bucket policy, a mirror
+ * import, a public redirect). Everything that has a dataset row uses {@link storageRoot}.
+ */
+export function publicStorageRoot(datasetId: string): StorageRoot {
+  return `${checkedId(datasetId)}/` as StorageRoot;
+}
+
+function prepublishStorageRoot(datasetId: string): StorageRoot {
+  return `${PREPUBLISH_SEGMENT}/${checkedId(datasetId)}/` as StorageRoot;
+}
+
+/** The root a dataset is read from. For `promoting`, the source (see the module comment). */
+export function storageRoot(datasetId: string, location: StorageLocation): StorageRoot {
+  switch (parseStorageLocation(location)) {
+    case "public":
+      return publicStorageRoot(datasetId);
+    case "prepublish":
+    case "promoting":
+      return prepublishStorageRoot(datasetId);
+  }
+}
+
+/** Both ends of a promotion, named, so the code that copies never has to guess which is which. */
+export function promotionRoots(datasetId: string): {
+  source: StorageRoot;
+  destination: StorageRoot;
+} {
+  return {
+    source: prepublishStorageRoot(datasetId),
+    destination: publicStorageRoot(datasetId),
+  };
+}
+
+/** Every root that may hold something of the dataset at this location: both while `promoting`. */
+export function allStorageRoots(datasetId: string, location: StorageLocation): StorageRoot[] {
+  if (parseStorageLocation(location) !== "promoting") return [storageRoot(datasetId, location)];
+  const { source, destination } = promotionRoots(datasetId);
+  return [source, destination];
+}
+
+/** The dataset a root belongs to. */
+export function storageRootDatasetId(root: StorageRoot): string {
+  const id = ROOT_SHAPE.exec(root)?.[1];
+  if (id === undefined) {
+    throw new StorageLocationError(`not a dataset storage root: ${JSON.stringify(root)}`);
+  }
+  return id;
+}
+
+/** Whether the root is under the private `prepublish/` segment. */
+export function isPrepublishRoot(root: StorageRoot): boolean {
+  storageRootDatasetId(root);
+  return root.startsWith(`${PREPUBLISH_SEGMENT}/`);
+}
+
+/** The root without its trailing slash: the wire form of `dataset.s3_prefix`. */
+export function storageRootWirePrefix(root: StorageRoot): string {
+  return root.slice(0, -1);
+}
+
+// --- The artifact families ----------------------------------------------------------------------
+
+/** `<root>objects/`: the annexed content and the `annex-uuid` marker. */
+export function objectsPrefix(root: StorageRoot): string {
+  return `${root}objects/`;
+}
+
+export function objectKey(root: StorageRoot, annexKey: string): string {
+  return `${objectsPrefix(root)}${annexKey}`;
+}
+
+/** The objects prefix without its trailing slash: the wire form of the credentials' `s3.prefix`. */
+export function objectsWirePrefix(root: StorageRoot): string {
+  return `${root}objects`;
+}
+
+/** `<root>version/`: the manifests and their siblings. */
+export function versionPrefix(root: StorageRoot): string {
+  return `${root}version/`;
+}
+
+/** `file` is the artifact's name with its version tag, such as `v1.0.0-summary.json`. */
+export function versionKey(root: StorageRoot, file: string): string {
+  return `${versionPrefix(root)}${file}`;
+}
+
+/** `<root>archives/`: the downloadable zips. */
+export function archivesPrefix(root: StorageRoot): string {
+  return `${root}archives/`;
+}
+
+/** The current archive name, which carries the dataset id (#1491). `versionTag` is `vX.Y.Z`. */
+export function archiveObjectKey(root: StorageRoot, versionTag: string): string {
+  return `${archivesPrefix(root)}${storageRootDatasetId(root)}_${versionTag}.zip`;
+}
+
+/** The archive name from before #1491, without the dataset id. */
+export function legacyArchiveObjectKey(root: StorageRoot, versionTag: string): string {
+  return `${archivesPrefix(root)}${versionTag}.zip`;
+}
+
+/** `<root>zarr/`: the serving copy and its index. */
+export function zarrPrefix(root: StorageRoot): string {
+  return `${root}zarr/`;
+}
+
+export function zarrKey(root: StorageRoot, path: string): string {
+  return `${zarrPrefix(root)}${path}`;
+}
+
+/** `<root>nemar-derivatives/`: one folder per stored derivative. */
+export function derivativesPrefix(root: StorageRoot): string {
+  return `${root}${DERIVATIVES_SEGMENT}/`;
+}
+
+/** `<root>qa/`: the pipeline's QA reports. */
+export function qaPrefix(root: StorageRoot): string {
+  return `${root}qa/`;
+}
+
+// --- What a server answer says ------------------------------------------------------------------
+
+/**
+ * The objects prefix a server answer named for `datasetId`, with its trailing slash, once it is
+ * known to be one of that dataset's own two. A client uses this value and never builds its own.
+ * An answer without a prefix (a server too old to send one) or with another dataset's throws, so
+ * nothing is configured, copied or listed at a guessed place.
+ */
+export function objectsPrefixFromServer(datasetId: string, prefix: unknown): string {
+  if (typeof prefix !== "string" || prefix === "") {
+    throw new StorageLocationError(
+      `the server's answer for ${datasetId} does not say where its objects are stored (no s3.prefix)`,
+    );
+  }
+  const asked = prefix.endsWith("/") ? prefix : `${prefix}/`;
+  const { source, destination } = promotionRoots(datasetId);
+  if (asked !== objectsPrefix(source) && asked !== objectsPrefix(destination)) {
+    throw new StorageLocationError(
+      `the server's answer for ${datasetId} names ${JSON.stringify(prefix)}, which is not this dataset's storage`,
+    );
+  }
+  return asked;
+}
