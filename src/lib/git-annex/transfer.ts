@@ -18,7 +18,12 @@ import { displayName } from "../display-name.js";
 import { annexKeyDeclaredSize } from "../s3-server-copy.js";
 import { chunkAddTargets } from "./init.js";
 import { shouldAnnex } from "./policy.js";
-import { expectedForCopy, vouchForExpectedRemotes, wayForward } from "./remote-verify.js";
+import {
+  expectedForCopy,
+  expectedNemarS3Remote,
+  vouchForExpectedRemotes,
+  wayForward,
+} from "./remote-verify.js";
 import { credentialValues, redactCredentials, runCommand } from "./run-command.js";
 import { type S3Credentials, awsCredentialEnv } from "./s3-remote.js";
 
@@ -346,6 +351,11 @@ export async function getDatasetData(
   datasetPath: string,
   options: {
     jobs?: number;
+    /**
+     * Where the backend says the dataset's objects are, from its download credentials. Without one
+     * (a public dataset, whose get asks for none) `nemar-s3` is expected at the public root.
+     */
+    objectsPrefix?: string;
     paths?: string[]; // Specific paths to get, or all if empty
     /**
      * Extra arguments inserted before the path arguments. Used by callers to
@@ -387,7 +397,10 @@ export async function getDatasetData(
   // (nemar-s3, an on dataset's s3-PUBLIC) until it is verified (#2675). The ones NEMAR expects of
   // this dataset are vouched for here; any other is left as it is, so this never stops a download
   // that would have run without it. A no-op on a git-annex without the gate.
-  await vouchForExpectedRemotes(datasetPath);
+  await vouchForExpectedRemotes(
+    datasetPath,
+    options.objectsPrefix ? { "nemar-s3": expectedNemarS3Remote(options.objectsPrefix) } : {},
+  );
 
   const env = awsCredentialEnv(options.credentials) ?? {};
 

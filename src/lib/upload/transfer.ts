@@ -2443,7 +2443,7 @@ function openS3Remote(
     const config = {
       name: S3_REMOTE_NAME,
       bucket: creds.s3.bucket,
-      prefix: `${datasetInfo.dataset_id}/objects`,
+      prefix: creds.s3.prefix,
       region: creds.s3.region,
       publicUrl: datasetInfo.s3_config.public_url,
       ...(testEndpoint ? { testEndpoint } : {}),
@@ -2516,13 +2516,11 @@ function openS3Remote(
       // never the local config's `s3_config`, which a resumed upload reads from disk.
       expectedRemotes: expectedFromS3Config(creds.s3, awsCredentialEnv(credentials)),
       // Listed where the BACKEND says the dataset's objects are, with the lease current at the
-      // time: never the local config, the environment's AWS keys or an endpoint of its own. A
-      // backend prefix that is not the one the remote was just configured for is refused.
+      // time: never the local config, the environment's AWS keys or an endpoint of its own.
       inventory: s3Inventory({
         bucket: creds.s3.bucket,
         region: creds.s3.region,
         prefix: creds.s3.prefix,
-        expectedPrefix: config.prefix,
         ...(testEndpoint ? { testEndpoint } : {}),
       }),
       // The remote was just configured for this place; the check still reads what its

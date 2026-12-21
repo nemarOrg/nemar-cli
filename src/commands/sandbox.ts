@@ -288,7 +288,6 @@ async function sandboxAction(): Promise<void> {
   let sshUrl: string;
   let githubUrl: string;
   let s3Config: { bucket: string; region: string; public_url: string };
-  let s3Prefix: string;
 
   try {
     const response = await createDataset({
@@ -311,7 +310,6 @@ async function sandboxAction(): Promise<void> {
     sshUrl = response.dataset.ssh_url;
     githubUrl = response.dataset.github_url;
     s3Config = response.s3_config;
-    s3Prefix = response.dataset.s3_prefix;
 
     apiSpinner.succeed(`Sandbox dataset created: ${chalk.cyan(datasetId)}`);
     console.log(chalk.dim(`  GitHub: ${githubUrl}`));
@@ -414,7 +412,7 @@ async function sandboxAction(): Promise<void> {
   const remoteConfig = {
     name: "nemar-s3",
     bucket: credsResponse.s3.bucket,
-    prefix: `${s3Prefix}/objects`,
+    prefix: credsResponse.s3.prefix,
     region: credsResponse.s3.region,
     publicUrl: s3Config.public_url,
   };

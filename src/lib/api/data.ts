@@ -6,6 +6,7 @@
  * verbatim.
  */
 
+import { objectsPrefixFromServer } from "../../../shared/storage-location.js";
 import { request } from "./client.js";
 import { ApiError } from "./errors.js";
 
@@ -31,6 +32,20 @@ export interface UploadCredentialsResponse {
 export type DownloadCredentialsResponse = UploadCredentialsResponse;
 
 /**
+ * A credentials answer, once its `s3.prefix` is known to be one of this dataset's own two. Every
+ * caller configures, copies to and lists the place the server names and builds none itself, so an
+ * answer without one (or with another dataset's) throws here and nothing is transferred.
+ */
+async function withServerPrefix(
+  datasetId: string,
+  answer: Promise<UploadCredentialsResponse>,
+): Promise<UploadCredentialsResponse> {
+  const credentials = await answer;
+  objectsPrefixFromServer(datasetId, credentials.s3?.prefix);
+  return credentials;
+}
+
+/**
  * Request temporary STS credentials for direct S3 upload via AWS CLI.
  * Throws on failure; callers should fall back to presigned URLs.
  */
@@ -38,17 +53,20 @@ export async function requestUploadCredentials(
   datasetId: string,
   durationSeconds?: number,
 ): Promise<UploadCredentialsResponse> {
-  return request<UploadCredentialsResponse>(
-    `/datasets/${datasetId}/upload-credentials`,
-    {
-      method: "POST",
-      // Upload credential renewal owns its retry ladder; do not nest transport retries.
-      retryTransient: false,
-      body: JSON.stringify({
-        duration_seconds: durationSeconds,
-      }),
-    },
-    true,
+  return withServerPrefix(
+    datasetId,
+    request<UploadCredentialsResponse>(
+      `/datasets/${datasetId}/upload-credentials`,
+      {
+        method: "POST",
+        // Upload credential renewal owns its retry ladder; do not nest transport retries.
+        retryTransient: false,
+        body: JSON.stringify({
+          duration_seconds: durationSeconds,
+        }),
+      },
+      true,
+    ),
   );
 }
 
@@ -60,15 +78,18 @@ export async function requestDownloadCredentials(
   datasetId: string,
   durationSeconds?: number,
 ): Promise<DownloadCredentialsResponse> {
-  return request<DownloadCredentialsResponse>(
-    `/datasets/${datasetId}/download-credentials`,
-    {
-      method: "POST",
-      body: JSON.stringify({
-        duration_seconds: durationSeconds,
-      }),
-    },
-    true,
+  return withServerPrefix(
+    datasetId,
+    request<DownloadCredentialsResponse>(
+      `/datasets/${datasetId}/download-credentials`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          duration_seconds: durationSeconds,
+        }),
+      },
+      true,
+    ),
   );
 }
 

@@ -21,6 +21,7 @@
  * remote and the mismatch, and nothing is verified.
  */
 
+import { objectsWirePrefix, publicStorageRoot } from "../../../shared/storage-location.js";
 import { getDatasetIdFromRemote } from "./repo-state.js";
 import { runCommand } from "./run-command.js";
 import {
@@ -293,16 +294,15 @@ export function expectedFromS3Config(
 }
 
 /**
- * What NEMAR expects of the `nemar-s3` remote of dataset `datasetId` (`nm` or `on`) in a user's
- * clone: {@link expectedS3Remote} at `nemar/<id>/objects`, without the bucket marker, which a
- * user's clone has no credentials to read.
+ * What NEMAR expects of the `nemar-s3` remote of an `nm` or `on` dataset in a user's clone:
+ * {@link expectedS3Remote} at `prefix` in the `nemar` bucket, without the bucket marker, which a
+ * user's clone has no credentials to read. `prefix` is what the backend named, or the public root's
+ * `<id>/objects` where no answer names one ({@link defaultExpectedRemotes}).
  */
-export function expectedNemarS3Remote(datasetId: string): ExpectedRemote {
-  return expectedS3Remote(
-    { bucket: NEMAR_BUCKET, prefix: `${datasetId}/objects`, region: NEMAR_REGION },
-    undefined,
-    { marker: false },
-  );
+export function expectedNemarS3Remote(prefix: string): ExpectedRemote {
+  return expectedS3Remote({ bucket: NEMAR_BUCKET, prefix, region: NEMAR_REGION }, undefined, {
+    marker: false,
+  });
 }
 
 /**
@@ -343,12 +343,16 @@ export function expectedOpenNeuroPublicRemote(openneuroId: string): ExpectedRemo
  * (`getDatasetIdFromRemote`): `nemar-s3` for an `nm` or `on` dataset, and for an `on` dataset the
  * `s3-PUBLIC` it inherits from OpenNeuro (`on` and `ds` share the number). Empty for any other
  * origin, so nothing is vouched for by default there.
+ *
+ * `nemar-s3` is expected at the public root: a clone holds no server answer that says otherwise. A
+ * caller that has one passes its own expectation, which replaces this one; without it, a remote at
+ * `prepublish/` is refused, never vouched for.
  */
 export async function defaultExpectedRemotes(path: string): Promise<ExpectedRemotes> {
   const id = await getDatasetIdFromRemote(path);
   if (!id || !/^(nm|on)\d{6}$/.test(id)) return {};
   return {
-    "nemar-s3": expectedNemarS3Remote(id),
+    "nemar-s3": expectedNemarS3Remote(objectsWirePrefix(publicStorageRoot(id))),
     ...(id.startsWith("on")
       ? { "s3-PUBLIC": expectedOpenNeuroPublicRemote(`ds${id.slice(2)}`) }
       : {}),
@@ -579,7 +583,9 @@ export function wayForward(name: string): string {
 /**
  * What a copy with credentials expects: the dataset's `nemar-s3` ({@link expectedS3Remote} at
  * `nemar/<id>/objects`) with its bucket marker read using those credentials, for an `nm` or `on`
- * dataset `origin` names; nothing otherwise (the defaults then apply, without the marker).
+ * dataset `origin` names; nothing otherwise (the defaults then apply, without the marker). It has no
+ * server answer, so it expects the public root; the paths that upload a deposit configure or vouch
+ * for the remote from the backend's answer before they copy.
  */
 export async function expectedForCopy(
   path: string,
@@ -590,7 +596,11 @@ export async function expectedForCopy(
   if (!id || !/^(nm|on)\d{6}$/.test(id)) return {};
   return {
     "nemar-s3": expectedS3Remote(
-      { bucket: NEMAR_BUCKET, prefix: `${id}/objects`, region: NEMAR_REGION },
+      {
+        bucket: NEMAR_BUCKET,
+        prefix: objectsWirePrefix(publicStorageRoot(id)),
+        region: NEMAR_REGION,
+      },
       credentialsEnv,
     ),
   };

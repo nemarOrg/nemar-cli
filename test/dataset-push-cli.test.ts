@@ -11,8 +11,8 @@
  * NEMAR_CONFIG_DIR whose account points at a local stand-in API (test/helpers/isolated-cli.ts);
  * nothing reaches NEMAR, S3 or GitHub.
  *
- * The bare remote is named `standin-push-<n>.git`, so the dataset id the command reads from the
- * origin URL is a name no real dataset has, and the stand-in is the one backend it can ask.
+ * The bare remote is named `zz<n>.git`, so the dataset id the command reads from the
+ * origin URL has a prefix no real dataset has, and the stand-in is the one backend it can ask.
  */
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import {
@@ -52,6 +52,9 @@ let standin: S3Standin;
 /** When set, the stand-in API refuses upload credentials, so the push falls back to the environment's. */
 let refuseCredentials = false;
 
+/** What the stand-in API names as the dataset's prefix, when not `<id>/objects`. */
+let answeredS3: Record<string, string> | null = null;
+
 /** The stand-in API: upload credentials for any dataset; everything else is a 500. */
 function answer(req: RecordedRequest): Response {
   const id = /^\/datasets\/([^/]+)\/upload-credentials$/.exec(req.path)?.[1];
@@ -63,7 +66,7 @@ function answer(req: RecordedRequest): Response {
         session_token: "standin-not-a-token",
         expiration: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
       },
-      s3: { bucket: BUCKET, region: REGION, prefix: `${id}/objects` },
+      s3: { bucket: BUCKET, region: REGION, prefix: `${id}/objects`, ...answeredS3 },
     });
   }
   return Response.json({ error: "not stood in" }, { status: 500 });
@@ -92,7 +95,7 @@ async function must(cmd: string[], cwd?: string): Promise<string> {
 /** A bare origin whose name gives the command a dataset id no real dataset has. */
 async function bareOrigin(): Promise<string> {
   bareCounter += 1;
-  const bare = join(scratch.root, `standin-push-${bareCounter}.git`);
+  const bare = join(scratch.root, `zz${String(bareCounter).padStart(6, "0")}.git`);
   mkdirSync(bare);
   await must(["git", "init", "-q", "--bare", "-b", "main"], bare);
   return bare;
@@ -413,6 +416,28 @@ describe("nemar dataset push (entry point)", () => {
       "this run sent nothing and changed nothing in the location log. Once the cause above is fixed, re-run 'nemar dataset push'.",
     );
     expect(r.output).not.toContain("records copies whose sizes at the remote were not checked");
+    expect(await refOid(bare, "refs/heads/main")).toBeNull();
+  });
+
+  test.each([
+    ["no prefix", { prefix: "" }, "does not say where its objects are stored"],
+    ["another dataset's prefix", { prefix: "zz999999/objects" }, "is not this dataset's storage"],
+  ])("credentials that name %s stop the push, without the environment's", async (_n, s3, says) => {
+    const { repo, bare } = await dataset("bad-prefix", ["sub-01/a.edf"]);
+    await dataRemote(repo, bare);
+    const putsBefore = standin.opCount("PutObject");
+    answeredS3 = s3;
+    let r: Awaited<ReturnType<typeof push>>;
+    try {
+      r = await push(repo);
+    } finally {
+      answeredS3 = null;
+    }
+    expect(r.exitCode).toBe(1);
+    expect(r.output).toContain(says);
+    expect(r.output).toContain("Nothing was copied or pushed.");
+    expect(r.output).not.toContain("Falling back to environment credentials");
+    expect(standin.opCount("PutObject")).toBe(putsBefore);
     expect(await refOid(bare, "refs/heads/main")).toBeNull();
   });
 });

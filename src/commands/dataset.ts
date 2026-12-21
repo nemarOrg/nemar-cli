@@ -94,6 +94,7 @@ import {
   resubmissionNoteFileUnreadable,
   resubmissionPrompt,
 } from "../../shared/resubmission-note.js";
+import { StorageLocationError } from "../../shared/storage-location.js";
 import {
   failMessage,
   isAnswered,
@@ -243,6 +244,7 @@ import {
   resolveUpstreamRef,
 } from "../lib/git-annex/repo-state.js";
 import {
+  type S3Credentials,
   awsCredentialEnv,
   clearAnnexCredentials,
   configureS3Remote,
@@ -367,7 +369,7 @@ import {
   validateBidsStep,
   verifyGhCli,
 } from "../lib/upload/preflight.js";
-import { datasetObjectsPrefix, s3Inventory } from "../lib/upload/remote-inventory.js";
+import { s3Inventory } from "../lib/upload/remote-inventory.js";
 import {
   credentialsReceivedLine,
   leaseFromResponse,
@@ -1123,7 +1125,7 @@ function formatProgressBar(
  */
 /**
  * Fetch read-only S3 download credentials for a private dataset, or undefined
- * for a public one (which needs none). Shared by the download and clone
+ * for a public one (which needs none), with the place the backend says its objects are. Shared by the download and clone
  * commands (#190). On failure it prints the auth-guidance and exits — neither
  * command can proceed without credentials. Spinner text/messages match the
  * prior inline blocks exactly. (The `get` command keeps its own flow: it does
@@ -1132,13 +1134,13 @@ function formatProgressBar(
 async function fetchPrivateDatasetCreds(
   datasetId: string,
   visibility: string,
-): Promise<ReturnType<typeof toS3Credentials> | undefined> {
+): Promise<{ credentials: S3Credentials; objectsPrefix: string } | undefined> {
   if (visibility === "public") return undefined;
   const spinner = ora("Requesting download credentials...").start();
   try {
     const creds = await requestDownloadCredentials(datasetId);
     spinner.succeed(credentialsReceivedLine("Download", creds.credentials.expiration));
-    return toS3Credentials(creds.credentials);
+    return { credentials: toS3Credentials(creds.credentials), objectsPrefix: creds.s3.prefix };
   } catch (error) {
     spinner.fail("Failed to get download credentials");
     console.error(chalk.red(`  ${(error as Error).message}`));
@@ -2001,7 +2003,8 @@ Examples:
       }
 
       // For private datasets, fetch temporary S3 download credentials.
-      const s3Creds = await fetchPrivateDatasetCreds(effectiveId, datasetInfo.visibility);
+      const privateAccess = await fetchPrivateDatasetCreds(effectiveId, datasetInfo.visibility);
+      const s3Creds = privateAccess?.credentials;
 
       // Enable S3 remote if available (new datasets have it; old ones use web URLs)
       const s3Enable = await enableS3Remote(absoluteOutput, "nemar-s3", s3Creds);
@@ -2036,6 +2039,7 @@ Examples:
         const getResult = await getDatasetData(absoluteOutput, {
           jobs: Number.parseInt(options.jobs, 10),
           credentials: s3Creds,
+          objectsPrefix: privateAccess?.objectsPrefix,
           paths: updatePaths,
           extraArgs: matchArgs,
           requireComplete: Boolean(options.requireComplete),
@@ -3762,7 +3766,6 @@ async function copyDataWithLease(args: {
       bucket: creds.s3.bucket,
       region: creds.s3.region,
       prefix: creds.s3.prefix,
-      expectedPrefix: datasetObjectsPrefix(datasetId),
     }),
     // The remote the copy selected must store to the place that is listed, or its location log
     // would be reconciled with a listing of somewhere else.
@@ -4142,7 +4145,7 @@ Examples:
                 {
                   name: "nemar-s3",
                   bucket: updateCreds.s3.bucket,
-                  prefix: `${datasetId}/objects`,
+                  prefix: updateCreds.s3.prefix,
                   region: updateCreds.s3.region,
                   publicUrl: `https://${updateCreds.s3.bucket}.s3.${updateCreds.s3.region}.amazonaws.com`,
                   // A local S3 stand-in, only when a test names one on this machine; unset in
@@ -6158,7 +6161,8 @@ Examples:
     }
 
     // For private datasets, fetch temporary S3 download credentials.
-    const cloneS3Creds = await fetchPrivateDatasetCreds(datasetId, datasetVisibility);
+    const cloneS3Creds = (await fetchPrivateDatasetCreds(datasetId, datasetVisibility))
+      ?.credentials;
 
     spinner = ora("Cloning dataset...").start();
     const result = await cloneDataset(repoUrl, outputPath);
@@ -6460,6 +6464,7 @@ Examples:
       jobs,
       paths,
       credentials: getS3Creds,
+      objectsPrefix: getCreds?.s3.prefix,
       extraArgs: matchArgs,
       requireComplete: Boolean(options.requireComplete),
       all: Boolean(options.all),
@@ -6731,6 +6736,12 @@ Examples:
                 spinner.fail(`Could not request access: ${errorDetail(retryError)}`);
               }
               credPermissionDenied = true;
+            } else if (credError instanceof StorageLocationError) {
+              // The server answered, and not with a place this dataset is stored: copying with other
+              // credentials to whatever the clone records would be a guess.
+              spinner.fail(`Could not get upload credentials: ${errorDetail(credError)}`);
+              console.log("  Nothing was copied or pushed.");
+              process.exit(1);
             } else {
               spinner.warn(
                 `Could not get upload credentials: ${errorDetail(credError)}. Falling back to environment credentials.`,
