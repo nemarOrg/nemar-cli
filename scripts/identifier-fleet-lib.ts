@@ -58,6 +58,7 @@ import type {
   SamplingStat,
 } from "../shared/identifier-screen-report";
 import { keySetDigestWeb } from "../shared/key-set-digest";
+import { publicStorageRoot, versionKey } from "../shared/storage-location";
 
 export type { ClassifyInput, DatasetRecord, DatasetStatus, ManifestSource, SamplingStat };
 // The verdict and the failure class are the shared report builder's; the fleet scan's callers and
@@ -573,11 +574,20 @@ export async function readVersionManifestViaAws(
 ): Promise<string> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const proc = Bun.spawn(["aws", "s3", "cp", `s3://nemar/${id}/version/${version}.json`, "-"], {
-      stdout: "pipe",
-      stderr: "pipe",
-      ...(options.env ? { env: options.env } : {}),
-    });
+    const proc = Bun.spawn(
+      [
+        "aws",
+        "s3",
+        "cp",
+        `s3://nemar/${versionKey(publicStorageRoot(id), `${version}.json`)}`,
+        "-",
+      ],
+      {
+        stdout: "pipe",
+        stderr: "pipe",
+        ...(options.env ? { env: options.env } : {}),
+      },
+    );
     let timedOut = false;
     timer = setTimeout(() => {
       timedOut = true;

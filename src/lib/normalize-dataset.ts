@@ -23,6 +23,11 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  objectsPrefix,
+  objectsWirePrefix,
+  publicStorageRoot,
+} from "../../shared/storage-location.js";
 import { requestUploadCredentials } from "./api/data.js";
 import { headS3Objects, probeS3PrefixAccess } from "./aws-cli.js";
 import { cloneDataset, pushToGitHub } from "./git-annex/clone-push.js";
@@ -380,7 +385,7 @@ export async function normalizeDatasetRepo(
     verify = s3HeadVerifier({
       bucket: "nemar",
       region: "us-east-2",
-      prefix: `${datasetId}/objects`,
+      prefix: objectsWirePrefix(publicStorageRoot(datasetId)),
     });
   } else {
     const creds = await requestUploadCredentials(datasetId);
@@ -710,7 +715,7 @@ export function awsCliUpload(options: {
         }
       }
 
-      const destination = `s3://${options.bucket}/${options.datasetId}/objects/`;
+      const destination = `s3://${options.bucket}/${objectsPrefix(publicStorageRoot(options.datasetId))}`;
       const sync = await runCommand(
         [
           "aws",
@@ -748,7 +753,7 @@ export function awsCliUpload(options: {
       try {
         existing = await listExistingObjects(
           options.bucket,
-          `${options.datasetId}/objects/`,
+          objectsPrefix(publicStorageRoot(options.datasetId)),
           options.region,
         );
       } catch (err) {

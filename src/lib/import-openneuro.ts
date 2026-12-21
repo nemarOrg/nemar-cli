@@ -41,6 +41,12 @@ import {
 } from "../../shared/openneuro-tag.js";
 import { isOwnSourceEntry, sourceSnapshotOf } from "../../shared/source-snapshot.js";
 import { decideReadme, readmeProvenanceStub } from "../../shared/standard-edits/readme.js";
+import {
+  objectKey,
+  objectsPrefix,
+  objectsWirePrefix,
+  publicStorageRoot,
+} from "../../shared/storage-location.js";
 import { COPY_OBJECT_REFUSED } from "../../shared/upstream-refusal.js";
 import { addCi, importDataset, reindexDataset } from "./api/admin.js";
 import { getApiUrl } from "./api/client.js";
@@ -138,7 +144,7 @@ function nemarS3RemoteConfig(nemarId: string, testEndpoint?: string): S3RemoteCo
   return {
     name: "nemar-s3",
     bucket: S3_BUCKET,
-    prefix: `${nemarId}/objects`,
+    prefix: objectsWirePrefix(publicStorageRoot(nemarId)),
     region: S3_REGION,
     ...(testEndpoint ? { testEndpoint } : {}),
   };
@@ -1311,7 +1317,7 @@ export function buildManifestItems(
       key,
       sourceUrl: httpUrl,
       source,
-      destUri: `s3://${S3_BUCKET}/${nemarId}/objects/${key}`,
+      destUri: `s3://${S3_BUCKET}/${objectKey(publicStorageRoot(nemarId), key)}`,
     });
   }
   return { items, skipped };
@@ -1888,7 +1894,7 @@ async function prepareImportSteps(
     const preflight = annexUuidPreflightAction(
       await preflightBucketAnnexUuid(datasetPath, {
         bucket: S3_BUCKET,
-        prefix: `${nemarId}/objects`,
+        prefix: objectsWirePrefix(publicStorageRoot(nemarId)),
         region: S3_REGION,
         originAnnex: originAnnex.state,
         adoptWhenNothingPushed: true,
@@ -2218,7 +2224,11 @@ async function prepareImportSteps(
   const manifest: ImportManifest = { openneuroId, nemarId, nemarUuid, items, privacy };
   if (options.persistStaging) {
     await writeManifestToS3(manifest, S3_BUCKET, S3_REGION);
-    console.log(chalk.dim(`  Wrote import manifest to s3://${S3_BUCKET}/${nemarId}/staging/`));
+    console.log(
+      chalk.dim(
+        `  Wrote import manifest to s3://${S3_BUCKET}/${publicStorageRoot(nemarId)}staging/`,
+      ),
+    );
   }
   const localItems = items.filter((it) => isLocallyUploaded(it)).length;
   const toCopy = items.length - localItems;
@@ -2295,7 +2305,11 @@ export async function copyShard(
   // Resume: skip objects already present at the destination, but only when
   // present at their declared size -- a 0-byte leftover from a prior failed
   // run must be re-copied, not mistaken for done (#967).
-  const existing = await listExistingObjects(S3_BUCKET, `${nemarId}/objects/`, S3_REGION);
+  const existing = await listExistingObjects(
+    S3_BUCKET,
+    objectsPrefix(publicStorageRoot(nemarId)),
+    S3_REGION,
+  );
   const { toCopy, skipped } = filterAlreadyCopied(
     shardItems,
     existing,
@@ -2738,7 +2752,11 @@ export async function finalizeImport(
         process.exit(1);
       }
     }
-    const existing = await listExistingObjects(S3_BUCKET, `${nemarId}/objects/`, S3_REGION);
+    const existing = await listExistingObjects(
+      S3_BUCKET,
+      objectsPrefix(publicStorageRoot(nemarId)),
+      S3_REGION,
+    );
     const verified = verifyManifestObjects(manifest.items, existing, heldByNemar);
     // The dataset's recorded content-recovery report (ADR 0164), read only when something is
     // missing. With one on record, a manifest gap is not decided here: the tree gate below says

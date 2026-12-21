@@ -22,6 +22,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawn } from "bun";
 import { EDF_HEADER_BYTES } from "../../../shared/identifier-scan";
+import { publicStorageRoot, objectKey as storageObjectKey } from "../../../shared/storage-location";
 
 export const MIB = 1024 * 1024;
 export const GIB = 1024 * MIB;
@@ -557,7 +558,8 @@ export function isoOrUndefined(value: unknown): string | undefined {
   return Number.isNaN(t) ? undefined : new Date(t).toISOString();
 }
 
-export const objectKey = (dataset: string, annexKey: string) => `${dataset}/objects/${annexKey}`;
+export const objectKey = (dataset: string, annexKey: string) =>
+  storageObjectKey(publicStorageRoot(dataset), annexKey);
 
 export const DATASET_ID = /^[a-z]{2}\d{6}$/;
 

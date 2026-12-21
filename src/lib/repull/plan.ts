@@ -33,6 +33,7 @@ import { LEDGER_REPO_PATH, TOOL_ACTIONS, parseLedgerText } from "../../../script
 import { isKeyPresentAtDeclaredSize } from "../../../shared/annex-key.js";
 import type { CanonicalJsonValue } from "../../../shared/neurobagel/canonical-json.js";
 import { type SourceVersionRow, openNeuroSourceId } from "../../../shared/source-snapshot.js";
+import { objectsPrefix, publicStorageRoot } from "../../../shared/storage-location.js";
 import { parseRemoteLog } from "../content-recovery.js";
 import { UPSTREAM_BUCKET } from "../fleet-content-recovery.js";
 import { shouldAnnex } from "../git-annex/policy.js";
@@ -876,7 +877,7 @@ export function nemarRemoteOf(remoteLog: string, datasetId: string): NemarRemote
     uuid,
     record,
     region,
-    prefix: record?.fileprefix ?? `${datasetId}/objects/`,
+    prefix: record?.fileprefix ?? objectsPrefix(publicStorageRoot(datasetId)),
     problem: record ? s3RemoteProblem(record.bucket, region) : null,
   };
 }
