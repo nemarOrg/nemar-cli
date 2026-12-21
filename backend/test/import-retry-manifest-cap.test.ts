@@ -287,6 +287,24 @@ describe("sweepImportRetries reads both of its lanes through the claimed read", 
   });
 });
 
+describe("an import job whose dataset row is gone (a rolled-back import keeps its job)", () => {
+  // The default read, with no S3 configured: such a job must be decided without one.
+  test("the retry lane reads it as incomplete, not as a failed read (MUTATION: let the missing row throw)", async () => {
+    db.run("DELETE FROM datasets WHERE dataset_id = ?", [ID]);
+    job("failed", "2026-12-01 00:00:00");
+    const verified = await verifyClaimedRow(prod(), ID, Date.now(), "verify");
+    expect(verified).toMatchObject({ complete: false, version: null, presentCount: 0 });
+    expect(jobRow().next_retry_at).toBe("2026-12-01 00:00:00");
+  });
+
+  test("the reclassify lane settles it as incomplete", async () => {
+    db.run("DELETE FROM datasets WHERE dataset_id = ?", [ID]);
+    job("complete");
+    expect(await reclassifyCompleteRows(prod(), 10)).toEqual({ checked: 1, reclassified: 1 });
+    expect(jobRow().status).toBe("incomplete");
+  });
+});
+
 describe("the import-failure issue sweep", () => {
   test("a manifest over the cap keeps the issue, planned as manifest_too_large with its size", async () => {
     job("failed");

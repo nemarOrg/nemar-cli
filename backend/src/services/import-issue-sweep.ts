@@ -86,7 +86,7 @@ import {
   type DatasetVersionIntegrityResult,
   ManifestTooLargeError,
   SCHEDULED_VERSION_READ,
-  verifyDatasetVersionS3,
+  verifyImportJobS3,
 } from "./import-integrity.js";
 import {
   IMPORT_ROLLUP_ISSUE_LABEL,
@@ -322,7 +322,7 @@ export async function runImportIssueSweep(
   const close = deps.close ?? closeIssue;
   const setLabels = deps.setLabels ?? setIssueLabels;
   const comment = deps.comment ?? addIssueComment;
-  const verify = deps.verify ?? verifyDatasetVersionS3;
+  const verify = deps.verify ?? verifyImportJobS3;
   const token = deps.token ?? getDatasetsToken;
 
   const apply = opts.apply === true;

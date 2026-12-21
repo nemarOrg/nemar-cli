@@ -53,7 +53,7 @@ import {
   ManifestTooLargeError,
   SCHEDULED_VERSION_READ,
   integrityAuditSummary,
-  verifyDatasetVersionS3,
+  verifyImportJobS3,
 } from "./import-integrity.js";
 import {
   ATTEMPT_START_SET_SQL,
@@ -581,7 +581,7 @@ export async function verifyClaimedRow(
   datasetId: string,
   now: number,
   what: string,
-  verify: ScheduledVerify = verifyDatasetVersionS3,
+  verify: ScheduledVerify = verifyImportJobS3,
 ): Promise<DatasetVersionIntegrityResult | null> {
   const claim = nowSqlite(now + VERIFY_CLAIM_DEFER_MS);
   let previous: string | null = null;
@@ -689,7 +689,7 @@ export async function reclassifyCompleteRows(
         err instanceof Error ? err.message : String(err),
       );
     }
-    const outcome = await reclassifyOne(env, row.dataset_id, deps.verify ?? verifyDatasetVersionS3);
+    const outcome = await reclassifyOne(env, row.dataset_id, deps.verify ?? verifyImportJobS3);
     if (outcome === "reclassified") reclassified++;
     else if (outcome === "unsettled") {
       // Left as a candidate, as before the claim: retried next tick.

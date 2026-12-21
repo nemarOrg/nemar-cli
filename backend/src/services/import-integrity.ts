@@ -35,7 +35,7 @@ import {
   getManifestCapped,
   listObjectSizeTally,
 } from "./s3.js";
-import { type StorageLocationRow, storageRootOf } from "./storage-root.js";
+import { DatasetRowMissingError, type StorageLocationRow, storageRootOf } from "./storage-root.js";
 
 export { annexKeyDeclaredSize, isKeyPresentAtDeclaredSize };
 
@@ -288,7 +288,7 @@ export function versionReadS3Options(env: VersionReadS3Env): PresignedUrlOptions
  *
  * `limits` caps the manifest and bounds each read in time; every scheduled caller passes
  * {@link SCHEDULED_VERSION_READ} (#3300), and a manifest over its cap throws
- * {@link ManifestTooLargeError}.
+ * {@link ManifestTooLargeError}. A dataset with no row throws {@link DatasetRowMissingError}.
  */
 export async function verifyDatasetVersionS3(
   env: Pick<Bindings, "DB"> & VersionReadS3Env,
@@ -297,6 +297,26 @@ export async function verifyDatasetVersionS3(
   limits?: VersionReadLimits,
 ): Promise<DatasetVersionIntegrityResult> {
   return (await verifyDatasetVersionS3WithManifest(env, datasetId, version, limits)).integrity;
+}
+
+/**
+ * {@link verifyDatasetVersionS3} for the sweeps that walk `import_jobs`, whose rows outlive their
+ * `datasets` row (a rolled-back import keeps its job). Such a job has no version and no recorded
+ * location, so it reads as incomplete with nothing present, and no request goes to S3. A throw
+ * instead would drop it from the retry lanes, and its import would never be sent again.
+ */
+export async function verifyImportJobS3(
+  env: Pick<Bindings, "DB"> & VersionReadS3Env,
+  datasetId: string,
+  version?: string,
+  limits?: VersionReadLimits,
+): Promise<DatasetVersionIntegrityResult> {
+  try {
+    return await verifyDatasetVersionS3(env, datasetId, version, limits);
+  } catch (err) {
+    if (err instanceof DatasetRowMissingError) return computeVersionIntegrity(null, new Map());
+    throw err;
+  }
 }
 
 /**
@@ -462,7 +482,7 @@ export async function verifyDatasetVersionS3WithManifest(
     .first<
       StorageLocationRow & { latest_version_doi: string | null; recorded_version: string | null }
     >();
-  if (!row) throw new Error(`no dataset row records where ${datasetId} is stored`);
+  if (!row) throw new DatasetRowMissingError(datasetId);
   const root = storageRootOf(row);
 
   let resolvedVersion = version ?? null;

@@ -37,6 +37,7 @@ import {
 import { deferFromContext } from "../../services/public-gate";
 import { backfillSnapshotTimes, computePublishMetrics } from "../../services/publish-metrics";
 import { isS3ReadRefusal } from "../../services/s3";
+import { DatasetRowMissingError } from "../../services/storage-root";
 import { hasRole } from "../../types/bindings";
 import { manifestUnavailable } from "../data";
 import type { AdminRouter } from "./shared";
@@ -586,6 +587,9 @@ export function registerImportRoutes(admin: AdminRouter): void {
    * result: a stamp failure must not 500 the response or skip the
    * `import_verify_forced` audit-log write below, so it's caught and logged
    * rather than left to propagate.
+   *
+   * An import job outlives its dataset row (a rolled-back import). Such a job has nothing to verify:
+   * 404, the job left as it is, and the attempt audited.
    */
   admin.post("/imports/:id/verify", async (c) => {
     const datasetId = c.req.param("id");
@@ -599,6 +603,20 @@ export function registerImportRoutes(admin: AdminRouter): void {
       verified = await verifyDatasetVersionS3(c.env, datasetId);
     } catch (err) {
       if (isS3ReadRefusal(err)) return manifestUnavailable();
+      if (err instanceof DatasetRowMissingError) {
+        await auditLogStatement(c.env.DB, {
+          userId: c.get("user").id,
+          action: "import_verify_forced",
+          resourceId: datasetId,
+          details: JSON.stringify({ outcome: "no_dataset_row" }),
+        }).run();
+        return c.json(
+          {
+            error: `The import job for ${datasetId} has no dataset row, so there is nothing to verify. Import the dataset again to create it.`,
+          },
+          404,
+        );
+      }
       throw err;
     }
 

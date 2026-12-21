@@ -31,6 +31,7 @@ import {
   verifyDatasetVersionS3WithManifest,
 } from "./import-integrity.js";
 import { errorMessage } from "./repo-metadata.js";
+import { DatasetRowMissingError } from "./storage-root.js";
 import {
   AVAILABILITY_REPORT_ATTEMPTED_AT_PATH,
   AVAILABILITY_REPORT_AT_PATH,
@@ -409,6 +410,10 @@ async function readAvailabilityReport(
   } catch (err) {
     if (err instanceof ManifestTooLargeError) {
       throw new AvailabilityReportError(err.message, 413, { cause: err });
+    }
+    // Deleted since the caller loaded its row.
+    if (err instanceof DatasetRowMissingError) {
+      throw new AvailabilityReportError(`Dataset not found: ${datasetId}`, 404, { cause: err });
     }
     throw err;
   }
