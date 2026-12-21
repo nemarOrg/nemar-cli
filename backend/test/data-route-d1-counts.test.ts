@@ -1,4 +1,3 @@
-import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 /**
  * CI TIER: unit-pure. The Worker entry point with local Miniflare D1 and loopback S3.
  *
@@ -6,6 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:te
  * alias come from the edge cache once warm (ADR 0173), so a warm file GET reads no D1 at all; the
  * statements are counted through the real D1 binding by `countD1`.
  */
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import { publicStorageRoot } from "../../shared/storage-location";
 import backend from "../src/index";
 import { countD1, guardD1Env } from "../src/lib/d1-guard";

@@ -1,10 +1,3 @@
-import type { Bindings } from "../types/bindings.js";
-import { missingManifestCheck } from "./doctor/checks/missing-manifest.js";
-import type { CheckContext, Finding } from "./doctor/types.js";
-import { isNonProductionEnv } from "./environment.js";
-import { getDatasetsToken } from "./github-auth.js";
-import { errorMessage } from "./repo-metadata.js";
-import { headManifestObject } from "./s3.js";
 /**
  * Daily backstop for published versions whose S3 manifest never landed (#1130).
  *
@@ -32,6 +25,13 @@ import { headManifestObject } from "./s3.js";
  * zero-credential probe in nemar-observability; historical backfill is
  * `nemar admin dataset doctor fix missing-manifest --apply`.
  */
+import type { Bindings } from "../types/bindings.js";
+import { missingManifestCheck } from "./doctor/checks/missing-manifest.js";
+import type { CheckContext, Finding } from "./doctor/types.js";
+import { isNonProductionEnv } from "./environment.js";
+import { getDatasetsToken } from "./github-auth.js";
+import { errorMessage } from "./repo-metadata.js";
+import { headManifestObject } from "./s3.js";
 import { storageRootOf } from "./storage-root.js";
 
 /**

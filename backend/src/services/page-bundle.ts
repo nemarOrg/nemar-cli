@@ -1,19 +1,3 @@
-import { toBareVersion, toVersionTag } from "../../../shared/contract/version.js";
-import type { Bindings } from "../types/bindings";
-import { withheldWhileAnonymous } from "./anonymity";
-import { readPipelineExtensions } from "./compute-pipeline-progress";
-import {
-  type DatasetVersionRow,
-  type LandingArchive,
-  type LandingPayload,
-  type NeuroschemaDataset,
-  PUBLIC_DATASET_VERSIONS_SQL,
-  buildDatasetMetadata,
-  buildLandingPayload,
-} from "./data-router";
-import { parseNemarMetadata } from "./datacite";
-import { ORG_NAME } from "./github";
-import { isS3ReadRefusal, loadSummary, s3OptionsFromEnv, versionArtifactKey } from "./s3";
 /**
  * Page-bundle assembler for the dataset detail view.
  *
@@ -42,6 +26,22 @@ import { isS3ReadRefusal, loadSummary, s3OptionsFromEnv, versionArtifactKey } fr
  *
  * Epic #618 / phase 3 (#621). Companion: nemarOrg/website#63/#64/#65.
  */
+import { toBareVersion, toVersionTag } from "../../../shared/contract/version.js";
+import type { Bindings } from "../types/bindings";
+import { withheldWhileAnonymous } from "./anonymity";
+import { readPipelineExtensions } from "./compute-pipeline-progress";
+import {
+  type DatasetVersionRow,
+  type LandingArchive,
+  type LandingPayload,
+  type NeuroschemaDataset,
+  PUBLIC_DATASET_VERSIONS_SQL,
+  buildDatasetMetadata,
+  buildLandingPayload,
+} from "./data-router";
+import { parseNemarMetadata } from "./datacite";
+import { ORG_NAME } from "./github";
+import { isS3ReadRefusal, loadSummary, s3OptionsFromEnv, versionArtifactKey } from "./s3";
 import { type StorageLocationRow, storageRootOf } from "./storage-root";
 
 export interface CatalogRow {
