@@ -10,6 +10,8 @@
  *
  * Environment:
  *   DATASET_ID          nm or on id; an xx (sandbox) dataset is refused
+ *   STORAGE_ROOT        where the dataset is stored, <id>/ or prepublish/<id>/, as the Worker's
+ *                       GET /webhooks/storage-location/<id> answered; required, never assumed
  *   REF                 branch, tag or commit to screen (default main)
  *   REQUEST_ID          publication_requests.id echoed in the callback (default 0)
  *   CALLBACK_URL        where to POST the report; empty means a manual run, no callback

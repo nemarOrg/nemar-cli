@@ -124,19 +124,8 @@ const ALLOWED: ReadonlyArray<{ file: string; expression: string; why: string }> 
   },
 ];
 
-/** Whole files with keys still to be moved, each owned by a later phase of #3318. */
-const PENDING: ReadonlyArray<{ file: string; why: string }> = [
-  {
-    file: "scripts/identifier-screen-ci-lib.ts",
-    why: "phase 2: the screen's CI job is not told where the dataset is stored yet",
-  },
-];
-
 function isAllowed(found: { file: string; expression: string }): boolean {
-  return (
-    PENDING.some((p) => p.file === found.file) ||
-    ALLOWED.some((a) => a.file === found.file && a.expression === found.expression)
-  );
+  return ALLOWED.some((a) => a.file === found.file && a.expression === found.expression);
 }
 
 interface Flat {
@@ -294,7 +283,6 @@ describe("backend/src, src, shared and scripts", () => {
   });
 
   test("every allowance is still needed", () => {
-    expect(PENDING.filter((p) => !found.some((f) => f.file === p.file))).toEqual([]);
     expect(
       ALLOWED.filter((a) => !found.some((f) => f.file === a.file && f.expression === a.expression)),
     ).toEqual([]);

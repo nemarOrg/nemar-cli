@@ -117,6 +117,7 @@ describe("the same report as the publication screen", () => {
       const server = await screenDataset(
         parseScreenConfig(["--clone-origin", repo.origin, "--no-callback"], {
           DATASET_ID: "nm000186",
+          STORAGE_ROOT: "nm000186/",
         }),
       );
       expect(server.scan).toBeDefined();

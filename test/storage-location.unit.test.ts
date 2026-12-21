@@ -33,6 +33,7 @@ import {
   qaPrefix,
   storageRoot,
   storageRootDatasetId,
+  storageRootFromInput,
   storageRootWirePrefix,
   versionKey,
   versionPrefix,
@@ -102,6 +103,30 @@ describe("a value that is not a known location throws", () => {
   test("and every known one parses to itself", () => {
     expect([...STORAGE_LOCATIONS]).toEqual(["public", "prepublish", "promoting"]);
     for (const location of STORAGE_LOCATIONS) expect(parseStorageLocation(location)).toBe(location);
+  });
+});
+
+describe("a root given to a job", () => {
+  test.each(["nm000132/", "prepublish/nm000132/"])("%s is taken as it is", (value) => {
+    expect(text(storageRootFromInput(ID, value))).toBe(value);
+  });
+
+  test.each([
+    undefined,
+    null,
+    "",
+    "nm000132",
+    "/nm000132/",
+    "nm000133/",
+    "prepublish/nm000133/",
+    "prepublish/nm000132",
+    "prepublish/",
+    "staging/nm000132/",
+    "nm000132//",
+    "prepublish/../nm000132/",
+    " nm000132/",
+  ])("%p throws and is never read as the public root", (value) => {
+    expect(() => storageRootFromInput(ID, value)).toThrow(StorageLocationError);
   });
 });
 

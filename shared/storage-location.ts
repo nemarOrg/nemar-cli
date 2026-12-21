@@ -120,6 +120,21 @@ export function allStorageRoots(datasetId: string): StorageRoot[] {
   return [prepublishStorageRoot(datasetId), publicStorageRoot(datasetId)];
 }
 
+/**
+ * The storage root a job was given for `datasetId` (an environment variable or a flag, filled from
+ * the Worker's answer), once it is known to be exactly one of that dataset's own two. Anything else,
+ * a missing value included, throws: a job never falls back to a root of its own.
+ */
+export function storageRootFromInput(datasetId: string, value: unknown): StorageRoot {
+  const root = allStorageRoots(datasetId).find((known) => known === value);
+  if (root === undefined) {
+    throw new StorageLocationError(
+      `not a storage root of ${datasetId}: ${typeof value === "string" ? JSON.stringify(value.slice(0, 60)) : String(value)}`,
+    );
+  }
+  return root;
+}
+
 /** The dataset a root belongs to. */
 export function storageRootDatasetId(root: StorageRoot): string {
   const id = ROOT_SHAPE.exec(root)?.[1];

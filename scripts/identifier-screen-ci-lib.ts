@@ -13,7 +13,7 @@
  * **What it reads.** A metadata-only clone (full history of commits and trees, no checkout,
  * blobs over the `--filter=blob:limit` bound fetched in one batch, never one at a time). Inline
  * files come from their git blob. An annexed file (a symlink into `.git/annex/objects`, or an
- * unlocked pointer file) is read by a ranged GET of `<id>/objects/<annex key>` on a presigned
+ * unlocked pointer file) is read by a ranged GET of `<storage root>objects/<annex key>` on a presigned
  * URL minted here, so it works for a private dataset (the bucket denies anonymous reads for
  * those). The scanner and the fleet scan's `scanDatasetFromManifest` do the reading and the
  * verdict; this file only supplies the bytes. Every EDF/BDF header, scans table and candidate
@@ -69,6 +69,7 @@ import {
   foldOddFormats,
   parseScreenReport,
 } from "../shared/identifier-screen-report";
+import { type StorageRoot, objectKey, storageRootFromInput } from "../shared/storage-location";
 import {
   type EntryReadOptions,
   LOCAL_SCAN_LIMITS,
@@ -124,6 +125,8 @@ export interface AwsCredentials {
 
 export interface ScreenConfig {
   datasetId: string;
+  /** Where the dataset is stored, as the Worker answered. */
+  storageRoot: StorageRoot;
   ref: string;
   requestId: number;
   callbackUrl: string | null;
@@ -213,6 +216,13 @@ export function parseScreenConfig(
   if (datasetId.startsWith("xx")) throw new ScreenUsageError("dataset-id-sandbox");
   if (!DATASET_ID.test(datasetId)) throw new ScreenUsageError("dataset-id");
 
+  let root: StorageRoot;
+  try {
+    root = storageRootFromInput(datasetId, text("STORAGE_ROOT"));
+  } catch {
+    throw new ScreenUsageError("storage-root");
+  }
+
   const ref = text("REF") || "main";
   if (
     !REF.test(ref) ||
@@ -273,6 +283,7 @@ export function parseScreenConfig(
 
   return {
     datasetId,
+    storageRoot: root,
     ref,
     requestId: Number(requestRaw),
     callbackUrl,
@@ -1072,7 +1083,7 @@ export function blobsToFetch(
 // Reading an entry
 // ---------------------------------------------------------------------------------------
 
-/** Presigned GET URLs for `<dataset>/objects/<key>`, minted when asked and never stored or logged. */
+/** Presigned GET URLs for the objects under the config's storage root, minted when asked and never stored or logged. */
 export function createPresigner(config: ScreenConfig): ((key: string) => string) | null {
   if (!config.aws) return null;
   const client = new S3Client({
@@ -1084,7 +1095,7 @@ export function createPresigner(config: ScreenConfig): ((key: string) => string)
     ...(config.s3Endpoint ? { endpoint: config.s3Endpoint } : { virtualHostedStyle: true }),
   });
   return (key) =>
-    client.presign(`${config.datasetId}/objects/${key}`, {
+    client.presign(objectKey(config.storageRoot, key), {
       method: "GET",
       expiresIn: PRESIGN_SECONDS,
     });
