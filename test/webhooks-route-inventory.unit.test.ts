@@ -26,6 +26,9 @@ const EXPECTED_ENTRIES: Record<string, number> = {
   "GET /version-doi-status": 1,
   "GET /release-on-merge": 1,
 
+  // Where a dataset is stored, for the jobs outside the Worker (bearer token; ADR 0194)
+  "GET /storage-location/:dataset_id": 1,
+
   // Central manifest workflow callbacks (MANIFEST_CALLBACK_SECRET token)
   "POST /manifest-ready": 1,
   "POST /manifest-failed": 1,

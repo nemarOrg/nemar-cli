@@ -28,6 +28,7 @@ import { registerPublicationReviewRoutes } from "../callbacks/publication-review
 import { registerRecordsReadyRoutes } from "../callbacks/records-ready.js";
 import { registerReleaseOnMergeRoutes } from "../callbacks/release-on-merge.js";
 import { registerRepullStateCallbackRoutes } from "../callbacks/repull-state.js";
+import { registerStorageLocationRoutes } from "../callbacks/storage-location.js";
 import { registerTapisCallbackRoutes } from "../callbacks/tapis.js";
 import { registerVersionDoiRoutes } from "../callbacks/version-doi.js";
 import { registerZarrReadyRoutes } from "../callbacks/zarr-ready.js";
@@ -41,6 +42,7 @@ const webhooks = new Hono<{ Bindings: Bindings }>();
 // test/webhooks-route-inventory.unit.test.ts).
 registerVersionDoiRoutes(webhooks);
 registerReleaseOnMergeRoutes(webhooks);
+registerStorageLocationRoutes(webhooks);
 registerManifestCallbackRoutes(webhooks);
 registerPrescreenRoutes(webhooks);
 registerPrReviewRoutes(webhooks);

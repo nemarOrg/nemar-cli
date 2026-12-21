@@ -658,6 +658,7 @@
     "backend/test/source-version-migration.test.ts": 501,
     "backend/test/staging-signin-gate.test.ts": 5,
     "backend/test/stamp-dataset-integrity.test.ts": 357,
+    "backend/test/storage-location-callback.test.ts": 700,
     "backend/test/storage-location-routes.test.ts": 1254,
     "backend/test/submission-minimums.unit.test.ts": 336,
     "backend/test/sweep-stamps-candidates.test.ts": 572,
