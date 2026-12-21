@@ -48,6 +48,8 @@ const SECRET = "dummySecretAccessKeyForUpdateTest";
 /** How the stand-in backend answers a dataset's upload-credentials request. */
 type CredentialMode = "issue" | "refuse-403" | "fail-500";
 const MODE: Record<string, CredentialMode> = {};
+/** What the stand-in backend names as a dataset's prefix, when not `<id>/objects`. */
+const NAMED_PREFIX: Record<string, string> = {};
 
 const scratch = makeScratch("dataset-update-copy-cli");
 let standin: S3Standin;
@@ -71,7 +73,7 @@ function credentialsAnswer(id: string, accessKeyId: string): Response {
       session_token: "dummy-session-token",
       expiration: new Date(Date.now() + 2 * 3600_000).toISOString(),
     },
-    s3: { bucket: BUCKET, region: REGION, prefix: `${id}/objects` },
+    s3: { bucket: BUCKET, region: REGION, prefix: NAMED_PREFIX[id] ?? `${id}/objects` },
   });
 }
 
@@ -690,4 +692,103 @@ describe(`nemar dataset update copies like nemar dataset push, on git-annex ${VE
     expect(standin.opCount("PutObject")).toBe(putsBefore);
     expect(await originRef(bare, `refs/heads/${BRANCH}`)).toBeNull();
   }, 240_000);
+});
+
+/**
+ * The CLI uses the prefix the backend answers with and builds none of its own (ADR 0194). Each
+ * dataset here is private and stored under `prepublish/`.
+ */
+describe(`a dataset the backend stores under prepublish/, on git-annex ${VERSION}`, () => {
+  const own = (id: string) => `prepublish/${id}/objects/`;
+  const recorded = async (id: string, out: string) => {
+    const log = await sh(out, ["git", "show", "git-annex:remote.log"]);
+    return [...log.matchAll(/ fileprefix=(\S+)/g)].map((m) => m[1]).filter((p) => p !== own(id));
+  };
+  /** Writes and listings since `from`; `outside` are those not under the dataset's own prefix. */
+  const traffic = (id: string, from: number) => {
+    const seen = standin.log
+      .slice(from)
+      .filter((e) => e.op === "PutObject" || e.op === "ListObjectsV2");
+    return { seen, outside: seen.filter((e) => !e.key.startsWith(own(id))).map((e) => e.key) };
+  };
+
+  // MUTATION: `${datasetId}/objects` instead of `updateCreds.s3.prefix` at either use.
+  test.each([
+    ["set up by the update", "nm099930", "none"],
+    ["recorded in the clone", "nm099931", "nemar-s3"],
+  ] as const)(
+    "update, with nemar-s3 %s",
+    async (_name, id, remotes) => {
+      NAMED_PREFIX[id] = `prepublish/${id}/objects`;
+      const { out } = await publishedClone(id, "issue", remotes, { recordedPrefix: own(id) });
+      addRecordings(out, 2);
+      const prsBefore = prCreates().length;
+      const from = standin.log.length;
+      const r = await update(out);
+      expect(r.code, r.log).toBe(0);
+      expect(prCreates()).toHaveLength(prsBefore + 1);
+      const { seen, outside } = traffic(id, from);
+      expect(seen.filter((e) => e.op === "PutObject").length).toBeGreaterThanOrEqual(2);
+      expect(seen.some((e) => e.op === "ListObjectsV2")).toBe(true);
+      expect(outside).toEqual([]);
+      expect(await sh(out, ["git", "show", "git-annex:remote.log"])).toContain(
+        ` fileprefix=${own(id)} `,
+      );
+      expect(await recorded(id, out)).toEqual([]);
+    },
+    240_000,
+  );
+
+  // Only a git-annex with the gate asks NEMAR to accept the remote before a get.
+  // MUTATION: `${id}/objects` instead of the answer's prefix, for `objectsPrefix`.
+  test.skipIf(!GATED).each([
+    ["download", "nm099932"],
+    ["get", "nm099933"],
+  ])(
+    "%s accepts nemar-s3 at that prefix, and the data arrives",
+    async (command, id) => {
+      NAMED_PREFIX[id] = `prepublish/${id}/objects`;
+      const { out: clone } = await publishedClone(id, "issue", "nemar-s3", {
+        recordedPrefix: own(id),
+      });
+      const out = command === "get" ? clone : join(scratch.root, `download-${id}`);
+      const r =
+        command === "get"
+          ? await nemar(clone, ["dataset", "get"])
+          : await nemar(scratch.root, ["dataset", "download", id, "-o", out]);
+      expect(r.code, r.log).toBe(0);
+      expect(readFileSync(join(out, "sub-01/eeg/sub-01_task-rest_eeg.edf"), "utf8")).toBe(
+        "recording one bytes\n",
+      );
+      expect(await sh(out, ["git", "config", "remote.nemar-s3.annex-verified"])).toBe("verified");
+    },
+    240_000,
+  );
+
+  // Signing in or trying again does not change such an answer.
+  test.each([
+    ["download", "nm099934"],
+    ["get", "nm099935"],
+  ])(
+    "%s stops on another dataset's prefix, and does not say to sign in",
+    async (command, id) => {
+      const { out: clone } = await publishedClone(id, "issue");
+      NAMED_PREFIX[id] = "nm099900/objects";
+      const r =
+        command === "get"
+          ? await nemar(clone, ["dataset", "get"])
+          : await nemar(scratch.root, [
+              "dataset",
+              "download",
+              id,
+              "-o",
+              join(scratch.root, `download-${id}`),
+            ]);
+      expect(r.code, r.log).toBe(1);
+      expect(r.log).toContain("which is not this dataset's storage. Update the NEMAR CLI (");
+      expect(r.log).toContain(`write to support@nemar.org about ${id}`);
+      expect(r.log).not.toContain("nemar auth login");
+    },
+    240_000,
+  );
 });
