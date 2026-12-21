@@ -79,7 +79,7 @@ import {
 import { GITHUB_API, ORG_NAME } from "./github/shared.js";
 import { githubFetchWithRetry } from "./github/transport.js";
 import { getZarrIndex, s3OptionsFromEnv } from "./s3.js";
-import { loadStorageRoot } from "./storage-root.js";
+import { type StorageLocationRow, storageRootOf } from "./storage-root.js";
 
 /** Each GitHub request (and the wait for an installation token) is abandoned after this. */
 export const ZARR_SOURCE_GITHUB_TIMEOUT_MS = 5_000;
@@ -344,14 +344,14 @@ export async function readZarrIndexOverHttp(
 
 async function indexCommit(
   env: Bindings,
-  datasetId: string,
+  dataset: StorageLocationRow,
 ): Promise<
   | { ok: true; commit: string; storeSizes: FloorStoreSize[] | null }
   | { ok: false; reason: ZarrSourceReason }
 > {
   const seam = (globalThis as { NEMAR_ZARR_INDEX_BASE?: string }).NEMAR_ZARR_INDEX_BASE;
   if (seam && isNonProductionEnv(env)) {
-    const read = await readZarrIndexOverHttp(seam, datasetId);
+    const read = await readZarrIndexOverHttp(seam, dataset.dataset_id);
     return read.ok
       ? { ok: true, commit: read.sourceCommit, storeSizes: read.storeSizes }
       : { ok: false, reason: read.reason };
@@ -362,7 +362,7 @@ async function indexCommit(
   let info: Awaited<ReturnType<typeof getZarrIndex>>;
   try {
     info = await withTimeout(
-      loadStorageRoot(env.DB, datasetId).then((root) => getZarrIndex(s3OptionsFromEnv(env), root)),
+      getZarrIndex(s3OptionsFromEnv(env), storageRootOf(dataset)),
       ZARR_SOURCE_INDEX_TIMEOUT_MS,
     );
   } catch {
@@ -912,20 +912,22 @@ const compareCodeUnits = (a: string, b: string): number => (a < b ? -1 : a > b ?
 // --- The verdict -------------------------------------------------------------------------------------------
 
 /**
- * Decide whether the serving copy of `datasetId` describes the version tagged `tag` (the data-plane tag,
+ * Decide whether the serving copy of `dataset` describes the version tagged `tag` (the data-plane tag,
  * `v1.0.2`). Never throws: every failure is one of the two words. Called by `resolveRun` only for a recipe whose
- * input is `zarr`, only after the newest-version and ready-copy rules passed.
+ * input is `zarr`, only after the newest-version and ready-copy rules passed. The caller passes the row it
+ * already loaded: a read here would be one more per candidate of the runner feed (`invocation-budget.ts`).
  */
 export async function checkZarrSource(
   env: Bindings,
-  datasetId: string,
+  dataset: StorageLocationRow,
   tag: string,
 ): Promise<ZarrSourceCheck> {
+  const datasetId = dataset.dataset_id;
   try {
     const access = await githubAccess(env);
     if (!access.ok) return unverifiable(access.reason);
     const [index, tagged] = await Promise.all([
-      indexCommit(env, datasetId),
+      indexCommit(env, dataset),
       tagCommit(datasetId, tag, access),
     ]);
     // A tag GitHub does not have is definite whatever the index says.

@@ -1142,7 +1142,9 @@ async function rebuiltSpec(
   job: Pick<ComputeJobRow, "id" | "memory_mb" | "image_digest" | "spec_digest">,
 ): Promise<{ kind: "spec"; text: string } | { kind: "mismatch" | "unreachable" }> {
   const stamp = await env.DB.prepare(
-    "SELECT dataset_id, version, recipe, recipe_version, input FROM compute_pipeline_stamps WHERE job_id = ?1",
+    `SELECT s.dataset_id, s.version, s.recipe, s.recipe_version, s.input,
+            (SELECT d.storage_location FROM datasets d WHERE d.dataset_id = s.dataset_id) AS storage_location
+       FROM compute_pipeline_stamps s WHERE s.job_id = ?1`,
   )
     .bind(job.id)
     .first<{
@@ -1151,6 +1153,7 @@ async function rebuiltSpec(
       recipe: string;
       recipe_version: string;
       input: RecipeInput;
+      storage_location: string | null;
     }>();
   if (stamp === null) return { kind: "mismatch" };
   const release = job.image_digest === null ? undefined : await boundObject(env, job.image_digest);
@@ -1188,7 +1191,10 @@ async function rebuiltSpec(
   if (image === null) return { kind: "unreachable" };
   let zarrSource: ZarrCommitAttestation | null = null;
   if (stamp.input === "zarr") {
-    const checked = await checkZarrSource(env, stamp.dataset_id, stamp.version);
+    // No dataset row: there is nowhere to read its index from, which decides nothing.
+    if (stamp.storage_location === null) return { kind: "unreachable" };
+    const { dataset_id, storage_location } = stamp;
+    const checked = await checkZarrSource(env, { dataset_id, storage_location }, stamp.version);
     if (!checked.ok) {
       // A source that could not be reached or read is not a mismatch: nothing is decided from it.
       return { kind: checked.code === "zarr_source_mismatch" ? "mismatch" : "unreachable" };

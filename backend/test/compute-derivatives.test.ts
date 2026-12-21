@@ -3699,7 +3699,14 @@ describe("nemar-ica on the archive input: the key names the serving index (ADR 0
     // The dispatch's order (ADR 0143): the tag's commit first, then the index built from it.
     const commit = await sourceCommitForRun(env, ica, "bids", id, "v1.0.0");
     if (commit.kind !== "commit") throw new Error(`no commit: ${commit.kind}`);
-    const decided = await servingIndexForRun(env, ica, "bids", id, "v1.0.0", commit.commit);
+    const decided = await servingIndexForRun(
+      env,
+      ica,
+      "bids",
+      { dataset_id: id, storage_location: "public" },
+      "v1.0.0",
+      commit.commit,
+    );
     if (decided.kind !== "run") throw new Error(`not run: ${decided.kind}`);
     // GitHub shows no comparison of the two commits here: not on the tag's line, so not admitted (ADR 0144).
     expect(decided.servingIndex).toMatchObject({ staged: false, reason: "index_diverged" });
@@ -3785,7 +3792,14 @@ describe("nemar-ica on the archive input: the key names the serving index (ADR 0
     github.contents(id, SOURCE, ".gitattributes", "* annex.backend=SHA256E\n*.tsv text eol=lf\n");
     const commit = await sourceCommitForRun(env, ica, "bids", id, "v1.0.0");
     if (commit.kind !== "commit") throw new Error(`no commit: ${commit.kind}`);
-    const decided = await servingIndexForRun(env, ica, "bids", id, "v1.0.0", commit.commit);
+    const decided = await servingIndexForRun(
+      env,
+      ica,
+      "bids",
+      { dataset_id: id, storage_location: "public" },
+      "v1.0.0",
+      commit.commit,
+    );
     if (decided.kind !== "run" || !decided.servingIndex.staged) throw new Error("not staged");
     const spec = recipeJobSpec(ica, {
       datasetId: id,

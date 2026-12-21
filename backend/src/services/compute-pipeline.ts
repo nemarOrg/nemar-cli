@@ -182,6 +182,7 @@ import {
   isServingIndexFault,
   stageServingIndex,
 } from "./serving-index-staging.js";
+import type { StorageLocationRow } from "./storage-root.js";
 import {
   type VersionTagCommitReason,
   checkZarrSource,
@@ -767,6 +768,8 @@ export type ResolvedRun =
   | {
       ok: true;
       tag: string;
+      /** The dataset's row as loaded, for a later read of its objects. */
+      dataset: StorageLocationRow;
       /**
        * For a recipe that reads the Zarr serving copy: the verified commit attestation of the tagged version
        * (`checkZarrSource`: the serving index's commit S, the tag's commit T, `exact` or `metadata_only`, the
@@ -827,7 +830,8 @@ export async function resolveRun(
     throw new RangeError("the recipe does not read that input");
   }
   const loaded = await loadPipelineRow(db, datasetId, env, except);
-  if (!loaded.eligible) {
+  const dataset = loaded.row;
+  if (!loaded.eligible || dataset === null) {
     return { ok: false, code: "dataset_not_eligible", extra: { blockedBy: loaded.blockedBy } };
   }
   const versions = (await db.prepare(VERSIONS_OF_SQL).bind(datasetId).all<PipelineVersion>())
@@ -842,7 +846,7 @@ export async function resolveRun(
   ) {
     return { ok: false, code: "too_many_files", extra: { version: picked.tag } };
   }
-  if (!zarr) return { ok: true, tag: picked.tag, zarrSource: null, storeSizes: null };
+  if (!zarr) return { ok: true, tag: picked.tag, dataset, zarrSource: null, storeSizes: null };
   if (picked.version.version !== versions[0]?.version) {
     return { ok: false, code: "zarr_version_not_newest", extra: { version: picked.tag } };
   }
@@ -853,7 +857,7 @@ export async function resolveRun(
   if (copy?.zarr_status !== "ready" || (copy.zarr_store_count ?? 0) <= 0) {
     return { ok: false, code: "zarr_copy_not_ready", extra: { version: picked.tag } };
   }
-  const checked = await checkZarrSource(env, datasetId, picked.tag);
+  const checked = await checkZarrSource(env, dataset, picked.tag);
   if (!checked.ok) {
     // The reason is one of this tree's fixed words (no path, address or token), for the operator's log.
     console.error(
@@ -868,6 +872,7 @@ export async function resolveRun(
   return {
     ok: true,
     tag: picked.tag,
+    dataset,
     zarrSource: {
       sourceCommit: checked.sourceCommit,
       tagCommit: checked.tagCommit,
@@ -1114,12 +1119,13 @@ export async function servingIndexForRun(
   env: Bindings,
   recipe: ComputeRecipe,
   input: RecipeInput,
-  datasetId: string,
+  dataset: StorageLocationRow,
   tag: string,
   tagCommit: string,
   rerun = false,
 ): Promise<ServingIndexDecision> {
-  const staged = await stageServingIndex(env, datasetId, tagCommit);
+  const datasetId = dataset.dataset_id;
+  const staged = await stageServingIndex(env, dataset, tagCommit);
   if (staged.staged) return { kind: "run", servingIndex: staged };
   if (!isServingIndexFault(staged.reason)) {
     console.error(
@@ -1289,7 +1295,7 @@ export async function dispatchPipelineJob(
       env,
       recipe,
       recipeInput,
-      datasetId,
+      resolved.dataset,
       tag,
       sourceCommit as string,
       rerun,

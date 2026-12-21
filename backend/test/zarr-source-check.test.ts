@@ -124,6 +124,9 @@ const prodEnv = (over: Partial<Bindings> = {}): Bindings =>
 const T = "0123456789abcdef0123456789abcdef01234567";
 const S = "89abcdef0123456789abcdef0123456789abcdef";
 const ID = "nm000104";
+
+/** The dataset's row as the caller loaded it. */
+const at = (dataset_id: string, storage_location = "public") => ({ dataset_id, storage_location });
 const APP = {
   GITHUB_APP_ID: "1",
   GITHUB_APP_INSTALLATION_ID_NEMAR_DATASETS: "4242",
@@ -383,7 +386,7 @@ describe("the verdict", () => {
   test("a tag with no v is not asked for twice", async () => {
     const env = devEnv();
     await dataset(env, { tag: null });
-    const checked = await checkZarrSource(env, ID, "latest");
+    const checked = await checkZarrSource(env, at(ID), "latest");
     expect(checked).toMatchObject({ ok: false, code: "zarr_source_mismatch" });
     expect(githubRequests()).toHaveLength(1);
   });
@@ -406,7 +409,7 @@ describe("signal-neutral Zarr and serving-index paths", () => {
       const env = devEnv();
       await dataset(env, { index: sizedServingIndex(S) });
       const editedAttributes = seedSignalNeutralDelta(github, ID, T, S, files);
-      expect(await checkZarrSource(env, ID, "v1.0.0")).toMatchObject(
+      expect(await checkZarrSource(env, at(ID), "v1.0.0")).toMatchObject(
         refused
           ? { ok: false, code: "zarr_source_mismatch", reason: "data_path" }
           : { ok: true, equivalence: "metadata_only", deltaPaths: paths },
@@ -432,7 +435,7 @@ describe("signal-neutral Zarr and serving-index paths", () => {
       // A clean whole-file response isolates the patch check.
       github.tree(ID, S, { paths: [path] });
       github.contents(ID, S, path, `${ANNEX_LARGEFILES_LINE}\n`);
-      expect(await checkZarrSource(env, ID, "v1.0.0")).toEqual({
+      expect(await checkZarrSource(env, at(ID), "v1.0.0")).toEqual({
         ok: false,
         code: "zarr_source_mismatch",
         reason: "index_content_changed",
@@ -450,7 +453,7 @@ describe("signal-neutral Zarr and serving-index paths", () => {
     github.tree(ID, S, { paths: attrFiles });
     github.contents(ID, S, ".gitattributes", `${ANNEX_LARGEFILES_LINE}\n`);
     github.contents(ID, S, ".datalad/.gitattributes", "*.tsv eol=crlf\n");
-    expect(await checkZarrSource(env, ID, "v1.0.0")).toEqual({
+    expect(await checkZarrSource(env, at(ID), "v1.0.0")).toEqual({
       ok: false,
       code: "zarr_source_mismatch",
       reason: "index_content_changed",
@@ -476,7 +479,7 @@ describe("signal-neutral Zarr and serving-index paths", () => {
       github.tree(ID, S, http === 502 ? { http } : { paths: [".gitattributes"] });
       // Unset contents answers 404.
       if (http === 503 || http === 401) github.contents(ID, S, ".gitattributes", { http });
-      expect(await checkZarrSource(env, ID, "v1.0.0")).toEqual({
+      expect(await checkZarrSource(env, at(ID), "v1.0.0")).toEqual({
         ok: false,
         code: "zarr_source_unverifiable",
         reason: "github_unreadable",
@@ -486,7 +489,7 @@ describe("signal-neutral Zarr and serving-index paths", () => {
       if (http === 401) {
         expect(contentsRequests().map((r) => r.authorization)).toEqual(["Bearer"]);
         github.log.length = 0;
-        expect(await checkZarrSource(env, ID, "v1.0.0")).toMatchObject({
+        expect(await checkZarrSource(env, at(ID), "v1.0.0")).toMatchObject({
           ok: false,
           code: "zarr_source_unverifiable",
           reason: "token_mint_failed",
@@ -526,7 +529,7 @@ describe("signal-neutral Zarr and serving-index paths", () => {
       github.compare(ID, T, S, { ...ahead(), files });
       github.tree(ID, S, { ...tree, paths: [...tree.paths] });
       for (const path of tree.paths) github.contents(ID, S, path, `${ANNEX_LARGEFILES_LINE}\n`);
-      expect(await checkZarrSource(env, ID, "v1.0.0")).toEqual({
+      expect(await checkZarrSource(env, at(ID), "v1.0.0")).toEqual({
         ok: false,
         code: "zarr_source_mismatch",
         reason: "index_delta_unlisted",
@@ -541,7 +544,7 @@ describe("signal-neutral Zarr and serving-index paths", () => {
     github.compare(ID, T, S, { ...ahead(), files: [attributesEdit(".gitattributes", annexPatch)] });
     github.tree(ID, S, { paths: [".gitattributes"], truncated: true });
 
-    expect(await checkZarrSource(env, ID, "v1.0.0")).toEqual({
+    expect(await checkZarrSource(env, at(ID), "v1.0.0")).toEqual({
       ok: false,
       code: "zarr_source_unverifiable",
       reason: "index_delta_unlisted",
@@ -555,7 +558,7 @@ describe("signal-neutral Zarr and serving-index paths", () => {
     github.compare(ID, T, S, { ...ahead(), files: [attributesEdit(".gitattributes", annexPatch)] });
     github.tree(ID, S, oversizedAttributeTree());
 
-    expect(await checkZarrSource(env, ID, "v1.0.0")).toEqual({
+    expect(await checkZarrSource(env, at(ID), "v1.0.0")).toEqual({
       ok: false,
       code: "zarr_source_unverifiable",
       reason: "index_delta_unlisted",
@@ -649,7 +652,7 @@ describe("signal-neutral Zarr and serving-index paths", () => {
       ],
     });
     github.tree(ID, S, { paths: [] });
-    expect(await checkZarrSource(env, ID, "v1.0.0")).toMatchObject({
+    expect(await checkZarrSource(env, at(ID), "v1.0.0")).toMatchObject({
       ok: true,
       equivalence: "metadata_only",
       deltaPaths: [".gitattributes"],
@@ -673,7 +676,7 @@ describe("signal-neutral Zarr and serving-index paths", () => {
     });
     github.tree(ID, S, { paths: [".gitattributes"] });
     github.contents(ID, S, ".gitattributes", "*.tsv eol=crlf\n");
-    expect(await checkZarrSource(env, ID, "v1.0.0")).toEqual({
+    expect(await checkZarrSource(env, at(ID), "v1.0.0")).toEqual({
       ok: false,
       code: "zarr_source_mismatch",
       reason: "index_content_changed",
@@ -821,7 +824,7 @@ describe("a definite mismatch is zarr_source_mismatch and writes nothing", () =>
     await dataset(env, { index: sizedServingIndex(S) });
     for (const http of [404, 422]) {
       github.compare(ID, T, S, { http });
-      expect(await checkZarrSource(env, ID, "v1.0.0")).toMatchObject({
+      expect(await checkZarrSource(env, at(ID), "v1.0.0")).toMatchObject({
         ok: false,
         code: "zarr_source_mismatch",
       });
@@ -864,6 +867,45 @@ describe("what cannot be read is zarr_source_unverifiable and writes nothing", (
         ["GET", path, true, status],
       ]);
       expect(await writes(env)).toEqual(before);
+    } finally {
+      seams.NEMAR_ZARR_INDEX_BASE = unsignedBase;
+      s3.stop();
+    }
+  });
+
+  test("the index is read at the root the row records, with no read of D1 (MUTATION: publicStorageRoot)", async () => {
+    const s3 = startS3ManifestStandin();
+    const unsignedBase = seams.NEMAR_ZARR_INDEX_BASE;
+    seams.NEMAR_ZARR_INDEX_BASE = undefined;
+    try {
+      const env = {
+        ...devEnv({
+          S3_ENDPOINT_URL: s3.url,
+          S3_BUCKET: "signed-index-fixture",
+          AWS_REGION: "us-east-1",
+          AWS_ACCESS_KEY_ID: "test-access-key",
+          AWS_SECRET_ACCESS_KEY: "test-secret-key",
+        }),
+        DB: undefined,
+      } as unknown as Bindings;
+      github.tag(ID, "v1.0.0", T);
+      const path = `/prepublish/${ID}/zarr/index.json`;
+      s3.put(path, JSON.stringify({ source_commit: T, store_count: 0, stores: [] }));
+      for (const location of ["prepublish", "promoting"]) {
+        expect(await checkZarrSource(env, at(ID, location), "v1.0.0")).toMatchObject({
+          ok: true,
+          sourceCommit: T,
+        });
+      }
+      expect(await checkZarrSource(env, at(ID, "elsewhere"), "v1.0.0")).toMatchObject({
+        ok: false,
+        code: "zarr_source_unverifiable",
+        reason: "index_unreadable",
+      });
+      expect(s3.log.map((r) => [r.method, r.path, r.signed, r.status])).toEqual([
+        ["GET", path, true, 200],
+        ["GET", path, true, 200],
+      ]);
     } finally {
       seams.NEMAR_ZARR_INDEX_BASE = unsignedBase;
       s3.stop();
@@ -1029,7 +1071,7 @@ describe("what cannot be read is zarr_source_unverifiable and writes nothing", (
   test("a 5xx is asked once: no retry inside the request (MUTATION: maxAttempts 3)", async () => {
     const env = devEnv();
     await dataset(env, { tag: { http: 503 } });
-    expect(await checkZarrSource(env, ID, "v1.0.0")).toMatchObject({
+    expect(await checkZarrSource(env, at(ID), "v1.0.0")).toMatchObject({
       ok: false,
       code: "zarr_source_unverifiable",
     });
@@ -1037,7 +1079,7 @@ describe("what cannot be read is zarr_source_unverifiable and writes nothing", (
     github.reset();
     await dataset(env, { id: "nm000105", index: sizedServingIndex(S) });
     github.compare("nm000105", T, S, { http: 502 });
-    expect(await checkZarrSource(env, "nm000105", "v1.0.0")).toMatchObject({
+    expect(await checkZarrSource(env, at("nm000105"), "v1.0.0")).toMatchObject({
       ok: false,
       code: "zarr_source_unverifiable",
     });
@@ -1047,7 +1089,7 @@ describe("what cannot be read is zarr_source_unverifiable and writes nothing", (
   test("a mismatch that GitHub proves outranks an index that cannot be read, and a missing tag is never unverifiable", async () => {
     const env = devEnv();
     await dataset(env, { tag: null, index: { http: 502 } });
-    expect(await checkZarrSource(env, ID, "v1.0.0")).toMatchObject({
+    expect(await checkZarrSource(env, at(ID), "v1.0.0")).toMatchObject({
       ok: false,
       code: "zarr_source_mismatch",
     });
@@ -1077,7 +1119,7 @@ describe("the bounds are literal", () => {
     await dataset(env);
     github.stall(ZARR_SOURCE_GITHUB_TIMEOUT_MS + 2_500, "github");
     const started = Date.now();
-    const checked = await checkZarrSource(env, ID, "v1.0.0");
+    const checked = await checkZarrSource(env, at(ID), "v1.0.0");
     const took = Date.now() - started;
     expect(checked).toMatchObject({ ok: false, code: "zarr_source_unverifiable" });
     expect(took).toBeGreaterThanOrEqual(ZARR_SOURCE_GITHUB_TIMEOUT_MS - 200);
@@ -1093,7 +1135,7 @@ describe("the bounds are literal", () => {
     // The 16 s bound leaves headroom for the client and still catches that wait.
     github.stall(ZARR_SOURCE_INDEX_TIMEOUT_MS + 12_500, "index");
     const started = performance.now();
-    const checked = await checkZarrSource(env, ID, "v1.0.0");
+    const checked = await checkZarrSource(env, at(ID), "v1.0.0");
     const took = performance.now() - started;
     expect(checked).toMatchObject({ ok: false, code: "zarr_source_unverifiable" });
     expect(took).toBeGreaterThanOrEqual(ZARR_SOURCE_INDEX_TIMEOUT_MS - 200);
@@ -1110,37 +1152,37 @@ describe("the bounds are literal", () => {
       ...ahead(".nemar/a.json"),
       pad: pad(ZARR_SOURCE_COMPARE_MAX_BYTES - 1024),
     });
-    expect(await checkZarrSource(env, ID, "v1.0.0")).toMatchObject({ ok: true });
+    expect(await checkZarrSource(env, at(ID), "v1.0.0")).toMatchObject({ ok: true });
     github.compare(ID, T, S, {
       ...ahead(".nemar/a.json"),
       pad: pad(ZARR_SOURCE_COMPARE_MAX_BYTES + 1024),
     });
-    expect(await checkZarrSource(env, ID, "v1.0.0")).toMatchObject({
+    expect(await checkZarrSource(env, at(ID), "v1.0.0")).toMatchObject({
       ok: false,
       code: "zarr_source_unverifiable",
     });
 
     github.compare(ID, T, S, ahead(".nemar/a.json"));
     github.index(ID, { source_commit: T, pad: pad(ZARR_SOURCE_INDEX_MAX_BYTES + 1024) });
-    expect(await checkZarrSource(env, ID, "v1.0.0")).toMatchObject({
+    expect(await checkZarrSource(env, at(ID), "v1.0.0")).toMatchObject({
       ok: false,
       code: "zarr_source_unverifiable",
     });
     github.index(ID, { source_commit: T, pad: pad(2 * 1024 * 1024) });
-    expect(await checkZarrSource(env, ID, "v1.0.0")).toMatchObject({ ok: true });
+    expect(await checkZarrSource(env, at(ID), "v1.0.0")).toMatchObject({ ok: true });
     // The same with no declared length (chunked): the reader's own count stops it.
     const doc = (bytes: number) => JSON.stringify({ source_commit: T, pad: pad(bytes) });
     github.index(ID, { stream: doc(ZARR_SOURCE_INDEX_MAX_BYTES + 1024) });
-    expect(await checkZarrSource(env, ID, "v1.0.0")).toMatchObject({
+    expect(await checkZarrSource(env, at(ID), "v1.0.0")).toMatchObject({
       ok: false,
       code: "zarr_source_unverifiable",
     });
     github.index(ID, { stream: doc(2 * 1024 * 1024) });
-    expect(await checkZarrSource(env, ID, "v1.0.0")).toMatchObject({ ok: true });
+    expect(await checkZarrSource(env, at(ID), "v1.0.0")).toMatchObject({ ok: true });
 
     // The commit endpoint's body: a 1 MiB bound.
     github.tag(ID, "v1.0.0", { body: { sha: T, pad: pad(ZARR_SOURCE_COMMIT_MAX_BYTES + 1024) } });
-    expect(await checkZarrSource(env, ID, "v1.0.0")).toMatchObject({
+    expect(await checkZarrSource(env, at(ID), "v1.0.0")).toMatchObject({
       ok: false,
       code: "zarr_source_unverifiable",
     });
@@ -1256,7 +1298,7 @@ describe("production fails closed", () => {
   test("an environment that is not named is production too (MUTATION: treat an unknown environment as development)", async () => {
     const env = devEnv({ ENVIRONMENT: "prod-ish" as never });
     await dataset(env);
-    const checked = await checkZarrSource(env, ID, "v1.0.0");
+    const checked = await checkZarrSource(env, at(ID), "v1.0.0");
     expect(checked).toMatchObject({ ok: false, code: "zarr_source_unverifiable" });
     expect(github.log).toEqual([]);
   });
@@ -1275,7 +1317,7 @@ describe("production fails closed", () => {
       GITHUB_APP_INSTALLATION_ID_NEMAR_DATASETS: "4242",
     });
     await dataset(env);
-    const checked = await checkZarrSource(env, ID, "v1.0.0");
+    const checked = await checkZarrSource(env, at(ID), "v1.0.0");
     expect(checked).toMatchObject({ ok: false, code: "zarr_source_unverifiable" });
     expect(indexRequests()).toEqual([]);
     expect(githubRequests().length).toBeGreaterThan(0);
@@ -1294,10 +1336,10 @@ describe("production fails closed", () => {
       GITHUB_APP_INSTALLATION_ID_NEMAR_DATASETS: "4242",
     });
     await dataset(withApp);
-    expect(await checkZarrSource(withApp, ID, "v1.0.0")).toMatchObject({ ok: true });
+    expect(await checkZarrSource(withApp, at(ID), "v1.0.0")).toMatchObject({ ok: true });
     expect(githubRequests().map((q) => q.authorization)).toEqual(["Bearer"]);
     github.log.length = 0;
-    expect(await checkZarrSource(devEnv(), ID, "v1.0.0")).toMatchObject({ ok: true });
+    expect(await checkZarrSource(devEnv(), at(ID), "v1.0.0")).toMatchObject({ ok: true });
     expect(githubRequests().map((q) => q.authorization)).toEqual([null]);
   });
 
@@ -1309,7 +1351,7 @@ describe("production fails closed", () => {
       GITHUB_APP_INSTALLATION_ID_NEMAR_DATASETS: "4242",
     });
     await dataset(env);
-    expect(await checkZarrSource(env, ID, "v1.0.0")).toMatchObject({
+    expect(await checkZarrSource(env, at(ID), "v1.0.0")).toMatchObject({
       ok: false,
       code: "zarr_source_unverifiable",
     });
@@ -1409,7 +1451,7 @@ describe("the commit is read from the TAG, never from another ref", () => {
     await dataset(env, { id: "nm000104" });
     await dataset(env, { id: "nm000105" });
     for (const id of ["nm000104", "nm000105"]) {
-      const checked = await checkZarrSource(env, id, "v1.0.0");
+      const checked = await checkZarrSource(env, at(id), "v1.0.0");
       expect(checked).toMatchObject({ ok: true, tagCommit: T, equivalence: "exact" });
     }
   });
@@ -1461,7 +1503,7 @@ describe("credentials, reasons and the user agent", () => {
     __seedInstallationTokenCacheForTests(4242, "stale-token-for-the-test", Date.now() + 3_600_000);
     const env = devEnv({ ...APP, GITHUB_APP_PRIVATE_KEY: "not-a-key" });
     await dataset(env, { tag: { http: 401 } });
-    expect(await checkZarrSource(env, ID, "v1.0.0")).toMatchObject({
+    expect(await checkZarrSource(env, at(ID), "v1.0.0")).toMatchObject({
       ok: false,
       code: "zarr_source_unverifiable",
       reason: "github_unreadable",
@@ -1470,7 +1512,7 @@ describe("credentials, reasons and the user agent", () => {
     expect(githubRequests()).toHaveLength(1);
     // The next call has no cached token, so it mints, and this key cannot: a different reason.
     github.log.length = 0;
-    expect(await checkZarrSource(env, ID, "v1.0.0")).toMatchObject({
+    expect(await checkZarrSource(env, at(ID), "v1.0.0")).toMatchObject({
       ok: false,
       code: "zarr_source_unverifiable",
       reason: "token_mint_failed",
@@ -1481,11 +1523,11 @@ describe("credentials, reasons and the user agent", () => {
   test("no App in production and an App that cannot mint are told apart (MUTATION: one word for both)", async () => {
     const none = prodEnv();
     await dataset(none);
-    expect(await checkZarrSource(none, ID, "v1.0.0")).toMatchObject({
+    expect(await checkZarrSource(none, at(ID), "v1.0.0")).toMatchObject({
       reason: "no_github_credentials",
     });
     const broken = prodEnv({ ...APP, GITHUB_APP_PRIVATE_KEY: "not-a-key" });
-    expect(await checkZarrSource(broken, ID, "v1.0.0")).toMatchObject({
+    expect(await checkZarrSource(broken, at(ID), "v1.0.0")).toMatchObject({
       reason: "token_mint_failed",
     });
     expect(github.log).toEqual([]);
@@ -1493,7 +1535,7 @@ describe("credentials, reasons and the user agent", () => {
 
   test("outside production a request says it is the local stack; in production it says it is the Worker (MUTATION: one agent for both)", async () => {
     await dataset(devEnv());
-    expect(await checkZarrSource(devEnv(), ID, "v1.0.0")).toMatchObject({ ok: true });
+    expect(await checkZarrSource(devEnv(), at(ID), "v1.0.0")).toMatchObject({ ok: true });
     expect(github.log.map((q) => q.userAgent)).toEqual([
       "nemar-local-stack/0",
       "nemar-local-stack/0",
@@ -1505,7 +1547,7 @@ describe("credentials, reasons and the user agent", () => {
       Date.now() + 3_600_000,
     );
     const prod = prodEnv({ ...APP, GITHUB_APP_PRIVATE_KEY: "unused-key-the-cache-answers-first" });
-    await checkZarrSource(prod, ID, "v1.0.0");
+    await checkZarrSource(prod, at(ID), "v1.0.0");
     expect(githubRequests().map((q) => q.userAgent)).toEqual(["NEMAR-API"]);
   });
 
