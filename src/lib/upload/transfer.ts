@@ -14,6 +14,7 @@ import chalk from "chalk";
 import ora, { type Ora } from "ora";
 import { annexKeyDeclaredSize, annexKeyFieldSize } from "../../../shared/annex-key.js";
 import type { UploaderPreflight } from "../../../shared/identifier-screen-report.js";
+import { StorageLocationError } from "../../../shared/storage-location.js";
 import { requestUploadCredentials } from "../api/data.js";
 import {
   type PreflightRecording,
@@ -2434,7 +2435,9 @@ function openS3Remote(
     } catch (credError) {
       spinner.fail(`Could not get upload credentials: ${errorDetail(credError)}`);
       console.log(chalk.red("  Upload credentials are required for S3 access."));
-      console.log(chalk.dim("  Re-run the command to retry."));
+      if (!(credError instanceof StorageLocationError)) {
+        console.log(chalk.dim("  Re-run the command to retry."));
+      }
       return FAIL;
     }
 

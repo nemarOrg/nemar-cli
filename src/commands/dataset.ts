@@ -1119,15 +1119,11 @@ function formatProgressBar(
 }
 
 /**
- * Handle download of an OpenNeuro dataset (ds######).
- * Downloads directly from OpenNeuro's public S3 bucket.
- * Primary: AWS CLI (fast). Fallback: direct HTTPS (slower, no extra deps).
- */
-/**
  * Fetch read-only S3 download credentials for a private dataset, or undefined
- * for a public one (which needs none), with the place the backend says its objects are. Shared by the download and clone
- * commands (#190). On failure it prints the auth-guidance and exits — neither
- * command can proceed without credentials. Spinner text/messages match the
+ * for a public one (which needs none), with the place the backend says its
+ * objects are. Shared by the download and clone commands (#190). On failure it
+ * prints what to do and exits, since neither command can proceed without
+ * credentials. Spinner text/messages match the
  * prior inline blocks exactly. (The `get` command keeps its own flow: it does
  * an auth check before fetching.)
  */
@@ -1144,13 +1140,20 @@ async function fetchPrivateDatasetCreds(
   } catch (error) {
     spinner.fail("Failed to get download credentials");
     console.error(chalk.red(`  ${(error as Error).message}`));
-    console.error(
-      chalk.dim("Private datasets require authentication. Run 'nemar auth login' first."),
-    );
+    if (!(error instanceof StorageLocationError)) {
+      console.error(
+        chalk.dim("Private datasets require authentication. Run 'nemar auth login' first."),
+      );
+    }
     process.exit(1);
   }
 }
 
+/**
+ * Handle download of an OpenNeuro dataset (ds######).
+ * Downloads directly from OpenNeuro's public S3 bucket.
+ * Primary: AWS CLI (fast). Fallback: direct HTTPS (slower, no extra deps).
+ */
 async function handleOpenNeuroDownload(
   datasetId: string,
   // `verify?: boolean` mirrors runHttpDownload's option: `--no-verify` is a
@@ -6394,9 +6397,11 @@ Examples:
         } catch (error) {
           credSpinner.fail("Failed to get download credentials");
           console.error(chalk.red(`  ${(error as Error).message}`));
-          console.error(
-            chalk.dim("Private datasets require authentication. Run 'nemar auth login' first."),
-          );
+          if (!(error instanceof StorageLocationError)) {
+            console.error(
+              chalk.dim("Private datasets require authentication. Run 'nemar auth login' first."),
+            );
+          }
           process.exit(1);
         }
       }
@@ -6740,7 +6745,9 @@ Examples:
               // The server answered, and not with a place this dataset is stored: copying with other
               // credentials to whatever the clone records would be a guess.
               spinner.fail(`Could not get upload credentials: ${errorDetail(credError)}`);
-              console.log("  Nothing was copied or pushed.");
+              console.log(
+                "  Nothing was copied or pushed. To push the git changes without the data, run 'nemar dataset push --no-s3'.",
+              );
               process.exit(1);
             } else {
               spinner.warn(

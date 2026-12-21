@@ -203,8 +203,9 @@ export function qaPrefix(root: StorageRoot): string {
 // --- What a server answer says ------------------------------------------------------------------
 
 /**
- * The objects prefix a server answer named for `datasetId`, with its trailing slash, once it is
- * known to be one of that dataset's own two. A client uses this value and never builds its own.
+ * The objects prefix a server answer named for `datasetId`, once it is known to be one of that
+ * dataset's own two, in the one wire form ({@link objectsWirePrefix}) whether or not the answer had
+ * a trailing slash. A client uses this value and never builds its own.
  * An answer without a prefix (a server too old to send one) or with another dataset's throws, so
  * nothing is configured, copied or listed at a guessed place.
  */
@@ -214,12 +215,11 @@ export function objectsPrefixFromServer(datasetId: string, prefix: unknown): str
       `the server's answer for ${datasetId} does not say where its objects are stored (no s3.prefix)`,
     );
   }
-  const asked = prefix.endsWith("/") ? prefix : `${prefix}/`;
-  const { source, destination } = promotionRoots(datasetId);
-  if (asked !== objectsPrefix(source) && asked !== objectsPrefix(destination)) {
+  const named = prefix.endsWith("/") ? prefix.slice(0, -1) : prefix;
+  if (!allStorageRoots(datasetId).some((root) => named === objectsWirePrefix(root))) {
     throw new StorageLocationError(
       `the server's answer for ${datasetId} names ${JSON.stringify(prefix)}, which is not this dataset's storage`,
     );
   }
-  return asked;
+  return named;
 }

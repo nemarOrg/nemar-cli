@@ -128,9 +128,10 @@ describe("a dataset id that is not one has no root", () => {
 
 describe("the prefix a server answer names", () => {
   test.each([
-    ["nm000132/objects", "nm000132/objects/"],
-    ["nm000132/objects/", "nm000132/objects/"],
-    ["prepublish/nm000132/objects", "prepublish/nm000132/objects/"],
+    ["nm000132/objects", "nm000132/objects"],
+    ["nm000132/objects/", "nm000132/objects"],
+    ["prepublish/nm000132/objects", "prepublish/nm000132/objects"],
+    ["prepublish/nm000132/objects/", "prepublish/nm000132/objects"],
   ])("%s is used as %s", (prefix, expected) => {
     expect(objectsPrefixFromServer(ID, prefix)).toBe(expected);
   });
@@ -139,10 +140,14 @@ describe("the prefix a server answer names", () => {
     expect(() => objectsPrefixFromServer(ID, prefix)).toThrow(/does not say where/);
   });
 
-  test.each(["nm000133/objects", "nm000132", "objects", "staging/pr-1/nm000132/objects", "/"])(
-    "one that is not this dataset's (%s) throws",
-    (prefix) => {
-      expect(() => objectsPrefixFromServer(ID, prefix)).toThrow(/not this dataset's storage/);
-    },
-  );
+  test.each([
+    "nm000133/objects",
+    "nm000132",
+    "objects",
+    "staging/pr-1/nm000132/objects",
+    "nm000132/objects//",
+    "/",
+  ])("one that is not this dataset's (%s) throws", (prefix) => {
+    expect(() => objectsPrefixFromServer(ID, prefix)).toThrow(/not this dataset's storage/);
+  });
 });

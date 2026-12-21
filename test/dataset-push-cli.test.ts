@@ -435,7 +435,10 @@ describe("nemar dataset push (entry point)", () => {
     }
     expect(r.exitCode).toBe(1);
     expect(r.output).toContain(says);
+    expect(r.output).toContain("Update the NEMAR CLI (");
+    expect(r.output).toContain("write to support@nemar.org about zz");
     expect(r.output).toContain("Nothing was copied or pushed.");
+    expect(r.output).toContain("nemar dataset push --no-s3");
     expect(r.output).not.toContain("Falling back to environment credentials");
     expect(standin.opCount("PutObject")).toBe(putsBefore);
     expect(await refOid(bare, "refs/heads/main")).toBeNull();

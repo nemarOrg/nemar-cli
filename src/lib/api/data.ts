@@ -6,7 +6,9 @@
  * verbatim.
  */
 
-import { objectsPrefixFromServer } from "../../../shared/storage-location.js";
+import { cliUpdateCommand } from "../../../shared/cli-update.js";
+import { StorageLocationError, objectsPrefixFromServer } from "../../../shared/storage-location.js";
+import { detectInstallMethod } from "../update-check.js";
 import { request } from "./client.js";
 import { ApiError } from "./errors.js";
 
@@ -34,15 +36,26 @@ export type DownloadCredentialsResponse = UploadCredentialsResponse;
 /**
  * A credentials answer, once its `s3.prefix` is known to be one of this dataset's own two. Every
  * caller configures, copies to and lists the place the server names and builds none itself, so an
- * answer without one (or with another dataset's) throws here and nothing is transferred.
+ * answer without one (or with another dataset's) throws here and nothing is transferred. The
+ * prefix handed on is the one normalized form, not the raw value.
+ *
+ * Signing in or trying again does not change such an answer, so the message says what does. Every
+ * caller prints it, and a caller with advice of its own leaves that out for a StorageLocationError.
  */
 async function withServerPrefix(
   datasetId: string,
   answer: Promise<UploadCredentialsResponse>,
 ): Promise<UploadCredentialsResponse> {
   const credentials = await answer;
-  objectsPrefixFromServer(datasetId, credentials.s3?.prefix);
-  return credentials;
+  try {
+    const prefix = objectsPrefixFromServer(datasetId, credentials.s3?.prefix);
+    return { ...credentials, s3: { ...credentials.s3, prefix } };
+  } catch (error) {
+    if (!(error instanceof StorageLocationError)) throw error;
+    throw new StorageLocationError(
+      `${error.message}. Update the NEMAR CLI (${cliUpdateCommand(detectInstallMethod())}); if this message comes back, write to support@nemar.org about ${datasetId}`,
+    );
+  }
 }
 
 /**
