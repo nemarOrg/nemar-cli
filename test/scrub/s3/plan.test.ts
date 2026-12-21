@@ -501,6 +501,14 @@ describe("plan", () => {
       const none = await run(standin, ["plan", "--dataset", "xx090412", "--out", dirNone]);
       expectStopped(none, 4, "no-manifests");
 
+      // Anything under `prepublish/`: every stage works under the public root only.
+      const staged = `prepublish/${DATASET}/objects/one`;
+      standin.putObject(BUCKET, staged, new TextEncoder().encode("x"));
+      const dirStaged = tempDir("plan-staged");
+      expectStopped(await run(standin, planArgs(dirStaged)), 3, "staged-copy-exists");
+      expect(has(dirStaged, "plan.json")).toBe(false);
+      standin.putDeleteMarker(BUCKET, staged);
+
       // A manifest that is not JSON must not echo what it holds.
       standin.putObject(
         BUCKET,

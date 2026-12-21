@@ -50,6 +50,7 @@ import {
 import {
   archivesPrefix,
   objectsPrefix,
+  promotionRoots,
   publicStorageRoot,
   versionKey,
   versionPrefix,
@@ -736,6 +737,12 @@ export async function planStage(o: PlanOptions): Promise<number> {
   }
 
   return withCtx(o, o.bucket, async (ctx) => {
+    // Every stage works under the public root, and so does `hash_stage.py`, which reads what this
+    // plan names. A dataset with anything under `prepublish/` (not published, being promoted, or
+    // promoted with its staged copy still kept) would be scrubbed in one place and not the other.
+    if (await hasCurrentKey(ctx, promotionRoots(o.dataset).source)) {
+      throw new StageError("staged-copy-exists", EXIT.refused);
+    }
     const tags = o.tags ?? (await discoverTags(ctx, o.dataset));
     if (tags.length === 0) throw new StageError("no-manifests", EXIT.unreadable);
 
