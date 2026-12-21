@@ -36,6 +36,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { AwsClient } from "aws4fetch";
+import { objectKey, objectsPrefix, publicStorageRoot } from "../shared/storage-location.js";
 import { configureS3RemoteArgs } from "../src/lib/git-annex/s3-remote.js";
 
 /** The test fixture every environment has (ADR 0068). */
@@ -129,13 +130,14 @@ export interface CanaryKeys {
 export function canaryKeys(args: CanaryArgs): CanaryKeys {
   const dataset = datasetOfPrefix(args.prefix) ?? "";
   const folder = `${args.prefix}/canary/${args.run}/`;
+  const other = publicStorageRoot(args.otherDataset);
   return {
     folder,
     present: `${folder}present`,
     missing: `${folder}missing`,
     outside: `${dataset}/sts-policy-canary-outside/${args.run}`,
-    otherKey: `${args.otherDataset}/objects/sts-policy-canary-missing`,
-    otherPrefix: `${args.otherDataset}/objects/`,
+    otherKey: objectKey(other, "sts-policy-canary-missing"),
+    otherPrefix: objectsPrefix(other),
     ownPrefix: `${args.prefix}/`,
     marker: `${args.prefix}/annex-uuid`,
     spaced: `${folder}with space`,
