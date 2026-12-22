@@ -18,7 +18,8 @@ earlier releases are described only by their generated notes.
 Release 0.10.80 (#3318, ADR 0194).
 The bucket policy names every private dataset and AWS caps it at 20,480 bytes, so new deposits and publications were about to be refused (#2497, #3209).
 This release adds one private prefix, `prepublish/<id>/`, for data that is not published yet, and what is needed to publish from it and to move existing private datasets there.
-New deposits go on as before until the owner sets `PREPUBLISH_DEPOSITS_ENABLED`, which this release sets nowhere.
+New deposits are stored as before until the owner sets `PREPUBLISH_DEPOSITS_ENABLED`, which this release sets nowhere.
+Until the policy has the `prepublish/*` entry, each write of it needs 34 bytes more than before: with less than 66 bytes free, creating a dataset, a sandbox one included, and taking one offline are refused.
 
 **Storage of unpublished data.**
 
@@ -40,6 +41,7 @@ New deposits go on as before until the owner sets `PREPUBLISH_DEPOSITS_ENABLED`,
 
 **Deploy note.**
 
+- Before the deploy, see that the bucket policy has at least 66 bytes free, and make `nemar admin storage policy rewrite` its first write afterwards.
 - Follow "The order of everything from section 7 on" in `.context/sts-policy-canary-runbook.md`: merge nemarDatasets/.github#194 right after the Worker is live, and turn no switch on and move no dataset before that and before its other steps have passed.
 - Once any dataset's `storage_location` is not `public`, do not roll the Worker back to 0.10.79.
 - The 60-day window for unpublished data (#3324) is not in this release.

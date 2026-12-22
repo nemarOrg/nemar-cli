@@ -238,15 +238,21 @@ Probes 23 to 25 measure the same copy and download directly wherever the remote 
 
 ## The order of everything from section 7 on
 
-1. The release with ADR 0194 is live in production: the Worker, and `nemar-cli` on npm.
-2. In [nemarDatasets/.github#194](https://github.com/nemarDatasets/.github/pull/194), move `NEMAR_CLI_REF` to the release's commit, and merge it at once.
+1. Before the release, production's bucket policy has at least 66 bytes free: 34 for the `prepublish/*` entry and 32 for one more private dataset.
+   `nemar admin storage policy rewrite --dry-run` prints its size.
+   With less, the new Worker refuses every new dataset and every unpublish or withdrawal.
+   Publishing a dataset that has an entry of its own frees 32.
+2. The release with ADR 0194 is live in production: the Worker, and `nemar-cli` on npm.
+3. At once, before anything is created or published: step 5 of section 7, which writes the entry.
+   Until it is there, the first write of anybody takes its 34 bytes, and a direct publication that fails halfway could find no room to be undone.
+4. In [nemarDatasets/.github#194](https://github.com/nemarDatasets/.github/pull/194), move `NEMAR_CLI_REF` to the release's commit, and merge it at once.
    The workflows before it read and write `<id>/` whatever the location is: an identifier screen of a staged dataset would find nothing to read, and a manifest of a moved one would be written where anybody can read it.
    Missing recording durations also stay empty for every version that is published before the merge.
-3. Dispatch again the `generate-records.yml` runs made between 1 and 2.
-4. Section 7: steps 1 to 3 and 6 on staging, steps 4 and 5 in production.
-5. Section 8, on staging only: its script refuses production's bucket.
-6. Section 11, on `nemar-dev` and then in production.
-7. From here on, in any order: the deposits switch (end of section 7), and moves (sections 15 to 17).
+5. Dispatch again the `generate-records.yml` runs made between 2 and 4.
+6. Section 7: steps 1 to 3 and 6 on staging, step 4 in production.
+7. Section 8, on staging only: its script refuses production's bucket.
+8. Section 11, on `nemar-dev` and then in production.
+9. From here on, in any order: the deposits switch (end of section 7), and moves (sections 15 to 17).
    Section 12 comes after the first promotions.
 
 ### Rolling the Worker back
@@ -374,6 +380,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://nemar.s3.us-east-2.amazonaws.c
 ```
 
 Expected: the dry run after the rewrite has nothing left to change, then `arn:aws:s3:::nemar/prepublish/*`, a length, and `403`.
+If the first command says that the policy would be over the cap, nothing was written: make room as in step 1 of [the order](#the-order-of-everything-from-section-7-on), and start again.
 If the dry run still reports a change, another write overlapped: wait for it, and start this step again.
 
 ### 6. One real deposit on staging
@@ -868,7 +875,7 @@ No command of sections 11 to 14 was run against Amazon when this was written.
 
 ## 15. Before the first private dataset is moved (ADR 0194, #3323)
 
-Steps 1 to 6 of [the order](#the-order-of-everything-from-section-7-on) are done: the dataset workflows ask for the location, the static entry is in production's policy, the promotion was seen on Amazon with the dev bucket, and the lifecycle rule is in production.
+Steps 1 to 8 of [the order](#the-order-of-everything-from-section-7-on) are done: the dataset workflows ask for the location, the static entry is in production's policy, the promotion was seen on Amazon with the dev bucket, and the lifecycle rule is in production.
 A dataset that is moved can be published only through a promotion, so do not begin before promotion is released.
 
 Datasets that stay where they are, such as a very large deposit, are named in the database and not in a file, because this repository is public:
@@ -982,6 +989,8 @@ aws s3api get-bucket-policy --bucket nemar --query Policy --output text | grep -
 ```
 
 Expected: a number not above `20480`, then `1`.
+Amazon refuses a larger policy and keeps the old one.
+Then the dataset is still open: make room first, or, when it holds no file yet, see that nobody uploads to it.
 Then find out since when the dataset was open, and tell the owner.
 
 ## 17. Whole decades

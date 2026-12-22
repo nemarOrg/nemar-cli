@@ -27,7 +27,7 @@ So a revocation, the removal of a collaborator, or a collaborator's change from 
 A presigned upload URL stays valid for 3600 seconds in the same way.
 One thing reaches further than the dataset: a session for a public root (`<id>/`) may list the whole bucket, so until #941 is finished it can still read the key names of every dataset, private ones included, though none of their content.
 A session for a dataset under `prepublish/` cannot: it lists only its own prefix (ADR 0165).
-This amendment proposes to accept that window; it stands once the owner approves the merge of epic #3318 into `dev`.
+This amendment accepts that window; the owner approved it by merging epic #3318 into `dev` on 2026-12-22 (#3334).
 
 The verdict above stands: there is still one revocation action, and nothing it misses outlives two hours.
 Not done, and why: a deny on `aws:TokenIssueTime` attached to the Worker's IAM user would end every session of every depositor, running uploads included; a role per grant is a second credential system for a window of two hours; and shorter lifetimes would make every long upload renew more often.
