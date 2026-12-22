@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import math
 import os
 import shutil
@@ -337,6 +338,23 @@ class StorageRootTests(unittest.TestCase):
                         or f"--prefix {root}objects/" in call,
                         call,
                     )
+
+    def test_main_reads_a_staged_dataset_under_its_staged_root_only(self):
+        records = Path(self.tmp) / "records.json"
+        records.write_text(json.dumps([base_record()]))
+        argv = ["--records-path", str(records), "--dataset-id", self.ID, "--version", "1.0.0"]
+        argv += ["--repo-dir", str(self.repo), "--storage-root", f"prepublish/{self.ID}/"]
+        with (
+            contextlib.redirect_stderr(io.StringIO()),
+            contextlib.redirect_stdout(io.StringIO()) as out,
+        ):
+            self.assertEqual(self.pd.main(argv), 0)
+        self.assertIn("gaps=1 filled=0", out.getvalue())
+        calls = self.aws_log.read_text().splitlines()
+        self.assertTrue(calls)
+        root = f"prepublish/{self.ID}/objects/"
+        for call in calls:
+            self.assertTrue(f"s3://nemar/{root}" in call or f"--prefix {root}" in call, call)
 
     def test_a_foreign_root_is_a_usage_error(self):
         base = ["--records-path", "r.json", "--dataset-id", self.ID, "--version", "1.0.0"]
