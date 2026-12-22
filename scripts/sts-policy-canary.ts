@@ -11,7 +11,8 @@
  * printed.
  *
  * Fences. It runs only as a session (an `ASIA` access key with a session token), only on the
- * `objects` prefix of the test fixture `nm099999` or of an `xx` sandbox dataset, and every object
+ * `objects` prefix, public or staged (`prepublish/`), of the test fixture `nm099999` or of an `xx`
+ * sandbox dataset, and every object
  * it means to write is under `<prefix>/canary/<run>/` or `<prefix>/canary/<run>-preset/`, and it
  * never overwrites (`If-None-Match: *`). It refuses production's bucket unless told otherwise. The
  * one write aimed outside the prefix is a probe every candidate policy must refuse. It sends CreateBucket, and lets git-annex send it,
@@ -36,7 +37,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { AwsClient } from "aws4fetch";
-import { objectKey, objectsPrefix, publicStorageRoot } from "../shared/storage-location.js";
+import { generateDownloadPolicy, generateUploadPolicy } from "../backend/src/services/sts.js";
+import {
+  type StorageRoot,
+  allStorageRoots,
+  isPrepublishRoot,
+  objectKey,
+  objectsPrefix,
+  objectsWirePrefix,
+  storageRoot,
+  storageRootDatasetId,
+} from "../shared/storage-location.js";
 import { configureS3RemoteArgs } from "../src/lib/git-annex/s3-remote.js";
 
 /** The test fixture every environment has (ADR 0068). */
@@ -65,7 +76,7 @@ const ANNEX_TIMEOUT_MS = 120_000;
 export interface CanaryArgs {
   bucket: string;
   region: string;
-  /** `<dataset id>/objects`, as the credentials route returns it. */
+  /** `<dataset id>/objects` or `prepublish/<dataset id>/objects`, as the credentials route returns it. */
   prefix: string;
   /** A word that makes this run's keys new: git-annex refuses a prefix that holds a marker. */
   run: string;
@@ -76,15 +87,20 @@ export interface CanaryArgs {
   allowProductionBucket?: boolean;
 }
 
-/** The dataset id of `<id>/objects`, or null when the prefix is not of that form. */
-function datasetOfPrefix(prefix: string): string | null {
-  return /^([a-z]{2}\d{6})\/objects$/.exec(prefix)?.[1] ?? null;
+/** The storage root whose objects prefix this is, or null when it is no dataset's. */
+function rootOfPrefix(prefix: string): StorageRoot | null {
+  const id = /(?:^|\/)([a-z]{2}\d{6})\/objects$/.exec(prefix)?.[1];
+  if (id === undefined) return null;
+  return allStorageRoots(id).find((root) => objectsWirePrefix(root) === prefix) ?? null;
 }
 
 /** Why the arguments are refused, or null when they are acceptable. */
 export function canaryArgsProblem(args: CanaryArgs): string | null {
-  const dataset = datasetOfPrefix(args.prefix);
-  if (!dataset) return "--prefix must be <dataset id>/objects, with no trailing slash";
+  const root = rootOfPrefix(args.prefix);
+  if (!root) {
+    return "--prefix must be <dataset id>/objects, or the same under prepublish/, with no trailing slash";
+  }
+  const dataset = storageRootDatasetId(root);
   const sandbox = /^xx(\d{6})$/.exec(dataset);
   const n = sandbox ? Number(sandbox[1]) : -1;
   // The top 100 xx ids are the permanent exemplar fleet (ADR 0068): never a scratch target.
@@ -128,14 +144,16 @@ export interface CanaryKeys {
 }
 
 export function canaryKeys(args: CanaryArgs): CanaryKeys {
-  const dataset = datasetOfPrefix(args.prefix) ?? "";
+  const root = rootOfPrefix(args.prefix);
+  if (!root) throw new Error("canaryKeys needs a prefix canaryArgsProblem accepted");
   const folder = `${args.prefix}/canary/${args.run}/`;
-  const other = publicStorageRoot(args.otherDataset);
+  // Beside the tested root: a staged session must not see another staged dataset.
+  const other = storageRoot(args.otherDataset, isPrepublishRoot(root) ? "prepublish" : "public");
   return {
     folder,
     present: `${folder}present`,
     missing: `${folder}missing`,
-    outside: `${dataset}/sts-policy-canary-outside/${args.run}`,
+    outside: `${root}sts-policy-canary-outside/${args.run}`,
     otherKey: objectKey(other, "sts-policy-canary-missing"),
     otherPrefix: objectsPrefix(other),
     ownPrefix: `${args.prefix}/`,
@@ -596,12 +614,18 @@ export async function runCanary(
 const HELP = `Usage: bun run scripts/sts-policy-canary.ts --bucket <bucket> --region <region>
   --prefix <dataset id>/objects [--run <word>] [--other-dataset <id>] [--label <words>]
   [--allow-production-bucket] [--execute]
+       bun run scripts/sts-policy-canary.ts --bucket <bucket> --prefix <prefix>
+  --print-policy upload|download
 
 Measures what S3 answers to the session credentials in the environment (AWS_ACCESS_KEY_ID,
 AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN), one line per probe: the request in words and the HTTP
 status. A dry run (the default) sends nothing and prints the probes --execute sends.
 
---prefix must be ${FIXTURE_DATASET_ID}/objects or xx<000000 to 099899>/objects. Everything the canary means
+--print-policy prints the session policy the Worker mints for that prefix, from its own code, and
+nothing else: mint the canary's session with it. It reads no credentials and sends nothing.
+
+--prefix must be ${FIXTURE_DATASET_ID}/objects or xx<000000 to 099899>/objects, or the same under prepublish/,
+where a dataset that is not published is stored (ADR 0194). Everything the canary means
 to write is under <prefix>/canary/<run>/ and <prefix>/canary/<run>-preset/, and it never overwrites:
 a --run used before answers 412. --run defaults to the time. --bucket is the dev bucket; production's
 (${PRODUCTION_BUCKET}) is refused without --allow-production-bucket. --other-dataset (default
@@ -619,6 +643,7 @@ const OPTIONS = {
   "other-dataset": { type: "string" },
   label: { type: "string" },
   "allow-production-bucket": { type: "boolean" },
+  "print-policy": { type: "string" },
   execute: { type: "boolean" },
   help: { type: "boolean" },
 } as const;
@@ -647,6 +672,19 @@ export async function main(
   }
   if (values.help) {
     console.log(HELP);
+    return 0;
+  }
+  const policyKind = values["print-policy"];
+  if (policyKind !== undefined) {
+    const root = rootOfPrefix(values.prefix ?? "");
+    const generate = { upload: generateUploadPolicy, download: generateDownloadPolicy }[policyKind];
+    if (!root || !values.bucket || !generate) {
+      console.error(
+        "Refused: --print-policy is upload or download, with --bucket and a dataset's --prefix.",
+      );
+      return 1;
+    }
+    console.log(JSON.stringify(JSON.parse(generate(values.bucket, root)), null, 2));
     return 0;
   }
   const missing = (["bucket", "region", "prefix"] as const).filter((name) => !values[name]);

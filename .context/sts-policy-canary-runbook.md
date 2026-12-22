@@ -29,7 +29,8 @@ The canary never overwrites: every write carries `If-None-Match: *`.
 Save each as a file in a scratch directory, with `BUCKET` replaced by the dev bucket's name.
 Only the `s3:ListBucket` grant differs between them.
 
-`policy-1-today.json`, what `generateUploadPolicy` issues today:
+`policy-1-today.json`, what `generateUploadPolicy` issues today for a dataset at `<id>/`
+(`bun run scripts/sts-policy-canary.ts --bucket BUCKET --prefix nm099999/objects --print-policy upload` prints it from the Worker's own code):
 
 ```json
 {
@@ -38,7 +39,7 @@ Only the `s3:ListBucket` grant differs between them.
     {
       "Sid": "AllowDatasetObjects",
       "Effect": "Allow",
-      "Action": ["s3:PutObject", "s3:GetObject", "s3:HeadObject"],
+      "Action": ["s3:PutObject", "s3:GetObject"],
       "Resource": "arn:aws:s3:::BUCKET/nm099999/objects/*"
     },
     {
@@ -60,7 +61,7 @@ Only the `s3:ListBucket` grant differs between them.
     {
       "Sid": "AllowDatasetObjects",
       "Effect": "Allow",
-      "Action": ["s3:PutObject", "s3:GetObject", "s3:HeadObject"],
+      "Action": ["s3:PutObject", "s3:GetObject"],
       "Resource": "arn:aws:s3:::BUCKET/nm099999/objects/*"
     },
     {
@@ -99,7 +100,7 @@ No step here, and no way of reading a failure, may print the minted credentials:
 [ -n "${BASH_VERSION:-}" ] || { echo "Run this with bash."; exit 1; }
 set -euo pipefail
 set +x
-policy="$1" label="$2" bucket="$3" execute="${4:-}"
+policy="$1" label="$2" bucket="$3" execute="${4:-}" prefix="${CANARY_PREFIX:-nm099999/objects}"
 if [ "${MINT_REHEARSAL:-}" = "1" ]; then
   creds="ASIAREHEARSAL00000001 rehearsal-secret-not-real rehearsal-token-not-real"
 else
@@ -118,7 +119,7 @@ set -- $creds
   for v in $(compgen -e); do case "$v" in PATH|HOME) ;; *) unset "$v" 2>/dev/null || true ;; esac; done
   export AWS_ACCESS_KEY_ID="$1" AWS_SECRET_ACCESS_KEY="$2" AWS_SESSION_TOKEN="$3"
   exec bun run scripts/sts-policy-canary.ts --bucket "$bucket" --region us-east-2 \
-    --prefix nm099999/objects --label "$label" $execute
+    --prefix "$prefix" --label "$label" $execute
 )
 ```
 
@@ -234,3 +235,120 @@ Probes 23 to 25 measure the same copy and download directly wherever the remote 
   If a run marked an object `OUTSIDE`, repeat the three commands with `--prefix nm099999/sts-policy-canary-outside/`.
   These commands were not run against Amazon when this was written; a bucket that puts a retention lock on new objects will refuse the delete until the lock ends.
 - Delete the scratch directory. The tokens expire 15 minutes after they were minted; nothing stores them.
+
+## 7. Before `PREPUBLISH_DEPOSITS_ENABLED` is turned on (ADR 0194)
+
+A dataset that is not published is stored under `prepublish/<id>/`, and its session policy already lists only its own prefix.
+No dataset uses it until the switch is on, so this section is what has to pass first.
+Steps 1 to 3 need the release that carries the switch deployed to the environment they name.
+What a local test already shows, and what it cannot, is at the end.
+
+### 1. The bucket policy holds the static entry
+
+For the dev Worker, with a staging configuration directory:
+
+```bash
+NEMAR_CONFIG_DIR=<staging config directory> nemar admin storage policy rewrite --dry-run
+NEMAR_CONFIG_DIR=<staging config directory> nemar admin storage policy rewrite
+NEMAR_CONFIG_DIR=<staging config directory> nemar admin storage policy rewrite --dry-run
+```
+
+The first says it would add the entry that keeps `prepublish/` private, unless a write since the deploy already did.
+The third must not say it.
+Then read it from Amazon, with an administrator's credentials:
+
+```bash
+aws s3api get-bucket-policy --bucket nemar-dev --query Policy --output text \
+  | jq -r '.Statement[] | select(.Sid == "PublicReadExceptPrivate") | .NotResource[]' | grep prepublish
+```
+
+Expected: `arn:aws:s3:::nemar-dev/prepublish/*`, one line.
+
+### 2. A stranger is refused an object that exists
+
+```bash
+printf 'An anonymous read of this object must be refused.\n' > /path/to/scratch/probe.txt
+aws s3api put-object --bucket nemar-dev --key prepublish/access-probe.txt --body /path/to/scratch/probe.txt --content-type text/plain
+aws s3api head-object --bucket nemar-dev --key prepublish/access-probe.txt --query ContentLength
+curl -sS -o /dev/null -w '%{http_code}\n' https://nemar-dev.s3.us-east-2.amazonaws.com/prepublish/access-probe.txt
+```
+
+Expected: a length, then `403`.
+The Worker makes the same check, with the same object, before every credential.
+
+### 3. The canary under the staged policy
+
+The policies come from the Worker's code, so what is measured is what it mints:
+
+```bash
+bun run scripts/sts-policy-canary.ts --bucket nemar-dev --prefix prepublish/nm099999/objects --print-policy upload > /path/to/scratch/policy-5-staged-upload.json
+bun run scripts/sts-policy-canary.ts --bucket nemar-dev --prefix prepublish/nm099999/objects --print-policy download > /path/to/scratch/policy-6-staged-download.json
+export CANARY_PREFIX=prepublish/nm099999/objects
+infisical run --env=<dev> --path=<backend folder> -- bash /path/to/scratch/canary-with.sh /path/to/scratch/policy-5-staged-upload.json 5-staged-upload nemar-dev
+infisical run --env=<dev> --path=<backend folder> -- bash /path/to/scratch/canary-with.sh /path/to/scratch/policy-5-staged-upload.json 5-staged-upload nemar-dev --execute
+infisical run --env=<dev> --path=<backend folder> -- bash /path/to/scratch/canary-with.sh /path/to/scratch/policy-6-staged-download.json 6-staged-download nemar-dev --execute
+unset CANARY_PREFIX
+```
+
+What has to come back under policy 5:
+
+| Probes | Answer | If it does not |
+| --- | --- | --- |
+| 1, 4, 5, 15 | 200 | 1 at 403: the Worker's IAM user is not allowed to write under `prepublish/`; widen that user's own policy first |
+| 9, 10, 16, 17 | 200 | the marker read or the size check of the upload is refused: do not turn the switch on |
+| 2, 6 | 403 | the session reaches outside its dataset: do not turn the switch on |
+| 7, 8, 11, 12 | 403 | #941 is not closed by this policy: do not turn the switch on |
+| 3 | 403 expected, 404 is fine too | either is handled: the CLI copies with `--fast` and never asks |
+| 13, 14, 18, 19, 20 | refused or not sent | nothing depends on them |
+| 21, 22 | 200, then 412 | a 200 at 22 means Amazon ignored `If-None-Match`; the Worker reads before it writes, so only two requests at the same instant could then collide |
+| 23, 24, 25 | exit 0 | every first upload would fail: do not turn the switch on |
+
+Under policy 6 probes 1, 15 and 21 are refused, and probes 22 to 25 are not sent, since nothing could be written; probes 4 and 5 answer 403 for the same reason.
+Probes 9, 10 and 16 must answer 200, and 7, 8, 11 and 12 must answer 403.
+
+Delete what it left, as in section 6, with `--prefix prepublish/nm099999/objects/canary/`.
+
+### 4. The same questions about production, without a write
+
+The canary never runs on production's bucket.
+Two things there can differ from dev: the live policy, and what the production Worker's IAM user may do.
+
+```bash
+nemar admin storage policy rewrite --dry-run
+aws iam simulate-principal-policy --policy-source-arn <production Worker's IAM user ARN> \
+  --action-names s3:PutObject s3:GetObject s3:DeleteObject \
+  --resource-arns 'arn:aws:s3:::nemar/prepublish/nm099999/objects/x' \
+  --query 'EvaluationResults[].[EvalActionName,EvalDecision]' --output text
+aws iam simulate-principal-policy --policy-source-arn <production Worker's IAM user ARN> \
+  --action-names s3:ListBucket --resource-arns arn:aws:s3:::nemar \
+  --context-entries ContextKeyName=s3:prefix,ContextKeyType=string,ContextKeyValues=prepublish/nm099999/objects/ \
+  --query 'EvaluationResults[].[EvalActionName,EvalDecision]' --output text
+```
+
+Expected: `allowed` for all four actions.
+If the dry run says it would add the `prepublish/` entry, run `nemar admin storage policy rewrite` once, then step 2's three requests against `nemar`.
+
+### 5. One real deposit on staging
+
+The switch as a secret of the dev Worker, one sandbox run with the CLI of this checkout, and the switch off again:
+
+```bash
+printf 1 | bunx cfman wrangler --account sccn secret put PREPUBLISH_DEPOSITS_ENABLED --env dev -c backend/wrangler-sccn.toml
+export NEMAR_CONFIG_DIR=<staging config directory>
+bun run src/index.ts sandbox reset
+bun run src/index.ts sandbox
+bun run src/index.ts dataset download <the xx id it printed> --output /path/to/scratch/staged-download
+unset NEMAR_CONFIG_DIR
+bunx cfman wrangler --account sccn secret delete PREPUBLISH_DEPOSITS_ENABLED --env dev -c backend/wrangler-sccn.toml
+aws s3api list-objects-v2 --bucket nemar-dev --prefix prepublish/<the xx id>/ --query 'Contents[].Key'
+aws s3api list-objects-v2 --bucket nemar-dev --prefix <the xx id>/ --query 'Contents[].Key'
+```
+
+Expected: the training completes and the download gets the file, the first list shows `annex-uuid` and one or more annexed keys, and the second is `null`.
+The dataset stays staged after the switch is off, because its row says so; the sandbox cleanup removes it.
+
+### What only Amazon can show
+
+The local tests (`test/prepublish-deposit-cli.test.ts`, `test/sts-policy-canary.test.ts`) run the real CLI, the real Worker and real git-annex against a stand-in that evaluates the minted session policy and the bucket policy as they are written.
+They show that nothing asks for more than the policy grants.
+They cannot show how Amazon evaluates it: that a list with no prefix does not meet a `StringLike` condition on `s3:prefix`, what a `HEAD` of a missing key answers, that `If-None-Match: *` is honored, that the static entry refuses a stranger, and that the Worker's IAM user is allowed under `prepublish/`.

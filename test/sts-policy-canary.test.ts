@@ -27,6 +27,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn, which } from "bun";
 import { ABSENT_DATASET_ID } from "../backend/src/services/datasetId";
+import { generateDownloadPolicy, generateUploadPolicy } from "../backend/src/services/sts";
 import {
   DEFAULT_OTHER_DATASET_ID,
   PRODUCTION_BUCKET,
@@ -37,7 +38,9 @@ import {
   sessionFrom,
   testEndpointProblem,
 } from "../scripts/sts-policy-canary";
+import { storageRoot } from "../shared/storage-location";
 import { makeScratch } from "./helpers/annex-repo";
+import { startS3PolicyFront } from "./helpers/s3-policy-front";
 import { toolOrFail } from "./scrub/helpers/require-tools";
 import { type S3Standin, startS3Standin } from "./scrub/helpers/s3-standin";
 
@@ -269,6 +272,84 @@ describe("the arguments and the fences", () => {
       canaryProbes({ ...ARGS, otherDataset: DEFAULT_OTHER_DATASET_ID }),
     );
   });
+});
+
+describe("a staged prefix (ADR 0194)", () => {
+  const STAGED = `prepublish/${PREFIX}`;
+
+  test("the guard takes it for the same datasets, and nothing that only looks like it", () => {
+    const problem = (prefix: string) =>
+      canaryArgsProblem({ ...ARGS, prefix, otherDataset: "nm099900" });
+    expect(problem(STAGED)).toBeNull();
+    expect(problem("prepublish/xx000042/objects")).toBeNull();
+    expect(problem("prepublish/nm000103/objects")).toContain("is neither");
+    for (const prefix of [
+      "prepublish/objects",
+      "prepublish/prepublish/nm099999/objects",
+      "staging/nm099999/objects",
+      "x/nm099999/objects",
+      `${STAGED}/`,
+    ]) {
+      expect(problem(prefix)).toContain("--prefix must be <dataset id>/objects");
+    }
+  });
+
+  test("the write outside and the other dataset are staged ones too", () => {
+    const k = canaryKeys({ ...ARGS, prefix: STAGED, otherDataset: "nm099900" });
+    expect(k.outside).toBe(`prepublish/nm099999/sts-policy-canary-outside/${RUN}`);
+    expect(k.otherPrefix).toBe("prepublish/nm099900/objects/");
+  });
+
+  test("--print-policy prints the Worker's own policy, with no credentials and no request", async () => {
+    for (const [kind, generate] of [
+      ["upload", generateUploadPolicy],
+      ["download", generateDownloadPolicy],
+    ] as const) {
+      const r = await canary(
+        ["--bucket", BUCKET, "--prefix", STAGED, "--print-policy", kind],
+        {},
+        null,
+      );
+      expect(r.exitCode).toBe(0);
+      expect(JSON.parse(r.stdout)).toEqual(
+        JSON.parse(generate(BUCKET, storageRoot("nm099999", "prepublish"))),
+      );
+    }
+    const bad = await canary(["--bucket", BUCKET, "--prefix", STAGED, "--print-policy", "x"], {});
+    expect(bad.exitCode).toBe(1);
+    expect(s3.log).toEqual([]);
+  });
+
+  /** What the runbook tells the owner to expect of Amazon, from the policy as it is written. */
+  test.skipIf(!annexInstalled)(
+    "under the staged upload policy only the dataset's own prefix answers",
+    async () => {
+      const front = startS3PolicyFront({ bucket: BUCKET, upstream: s3.url, workerKeyId: "none" });
+      try {
+        const session = {
+          ...SESSION,
+          AWS_ACCESS_KEY_ID: front.session(
+            generateUploadPolicy(BUCKET, storageRoot("nm099999", "prepublish")),
+          ),
+        };
+        const r = await canary(argv({ prefix: STAGED }, "--execute"), session, front.url);
+        expect(r.exitCode).toBe(0);
+        const lines = probeLines(r.stdout);
+        const expectEnd = (probes: number[], end: string) => {
+          for (const n of probes) expect(lines[n - 1]).toEndWith(end);
+        };
+        expectEnd([2, 6, 7, 8, 11, 12, 14], ": 403 AccessDenied");
+        expectEnd([3, 13], ": 403"); // A HEAD's answer has no body to name the code in.
+        expectEnd([1, 4, 5, 9, 10, 15, 16, 21], ": 200");
+        expectEnd([18], ": exit 1 (S3 answered 403 AccessDenied)");
+        expectEnd([22], ": 412 PreconditionFailed");
+        expectEnd([23, 24, 25], ": exit 0");
+        expect(s3.keys(BUCKET, "").every((key) => key.startsWith(`${STAGED}/canary/`))).toBe(true);
+      } finally {
+        front.stop();
+      }
+    },
+  );
 });
 
 describe.skipIf(!annexInstalled)("a run against the stand-in", () => {
