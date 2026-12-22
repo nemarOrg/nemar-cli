@@ -33,19 +33,20 @@ import type { Bindings } from "../types/bindings.js";
 import { FIRST_PUBLICATION_STAMP_SQL, expectedRepoVisibility } from "./anonymity.js";
 import { centralCheckDispatchOn } from "./central-check-dispatch";
 import { purgeQualityCache } from "./cloudflare.js";
+import {
+  NOT_TURNED_PUBLIC,
+  claimDirectPublication,
+  releaseDirectPublication,
+} from "./direct-publication.js";
 import { getDatasetsToken } from "./github-auth.js";
 import { ensureRepoToSpec, getRepoPrivate, setRepoVisibility } from "./github.js";
 import { bidsValidationGatesPublication } from "./mirror-bids-validation.js";
 import { readReviewIntent } from "./pr-review-eligibility.js";
-import { refuseUnpromoted } from "./prepublish.js";
+import { refuseMoveBegun, refuseUnpromoted } from "./prepublish.js";
 import { type GateDefer, type GatePurgeOutcome, purgePublicGate } from "./public-gate.js";
+import { MAY_TURN_PUBLIC_SQL } from "./public-root-entry.js";
 import { mirrorReconcileRemovals, resolveRepoCollaborators } from "./repo-spec.js";
-import {
-  type PresignedUrlOptions,
-  hasPublicRead,
-  markDatasetPrivate,
-  markDatasetPublic,
-} from "./s3.js";
+import { hasPublicRead, markDatasetPrivate, markDatasetPublic, s3OptionsFromEnv } from "./s3.js";
 import {
   alertIfPolicyFull,
   notifyIfPolicyNearCap,
@@ -82,15 +83,6 @@ export type VisibilityTransitionResult =
       revertError?: string;
     };
 
-function s3Options(env: Bindings): PresignedUrlOptions {
-  return {
-    bucket: env.S3_BUCKET,
-    region: env.AWS_REGION,
-    accessKeyId: env.AWS_ACCESS_KEY_ID,
-    secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
-  };
-}
-
 async function setDatasetPublicity(
   env: Bindings,
   datasetId: string,
@@ -98,11 +90,11 @@ async function setDatasetPublicity(
 ): Promise<void> {
   try {
     if (visibility === "public") {
-      await markDatasetPublic(s3Options(env), datasetId, policyWriteContext(env));
+      await markDatasetPublic(s3OptionsFromEnv(env), datasetId, policyWriteContext(env));
     } else {
       await notifyIfPolicyNearCap(
         env,
-        await markDatasetPrivate(s3Options(env), datasetId, policyWriteContext(env)),
+        await markDatasetPrivate(s3OptionsFromEnv(env), datasetId, policyWriteContext(env)),
       );
     }
   } catch (err) {
@@ -112,17 +104,38 @@ async function setDatasetPublicity(
 }
 
 /**
- * Apply a visibility transition to a dataset: GitHub repo + S3 bucket policy +
- * D1 `visibility` column + repo-spec enforcement, with revert-on-failure at
- * every later stage. Mirrors the pre-extraction inline handler in fleet.ts
- * exactly; see that file for the resulting HTTP response shapes.
+ * {@link changeVisibility}, and for a public target only while no move of the dataset's files to or from
+ * `prepublish/` is under way, and with none beginning meanwhile (`direct-publication.ts`, #3323).
  */
 export async function applyDatasetVisibility(
   env: Bindings,
   datasetId: string,
   visibility: "public" | "private",
-  /** `defer`: the request's `waitUntil`, for the gate purge's delayed second attempt (ADR 0173). */
   opts: { defer?: GateDefer } = {},
+): Promise<VisibilityTransitionResult> {
+  if (visibility === "private") return changeVisibility(env, datasetId, visibility, opts, null);
+  const claim = await claimDirectPublication(env.DB, datasetId);
+  try {
+    return await changeVisibility(env, datasetId, visibility, opts, claim);
+  } finally {
+    if (claim !== null) await releaseDirectPublication(env.DB, claim);
+  }
+}
+
+/**
+ * Apply a visibility transition to a dataset: GitHub repo + S3 bucket policy +
+ * D1 `visibility` column + repo-spec enforcement, with revert-on-failure at
+ * every later stage. Mirrors the pre-extraction inline handler in fleet.ts
+ * exactly; see that file for the resulting HTTP response shapes.
+ */
+async function changeVisibility(
+  env: Bindings,
+  datasetId: string,
+  visibility: "public" | "private",
+  /** `defer`: the request's `waitUntil`, for the gate purge's delayed second attempt (ADR 0173). */
+  opts: { defer?: GateDefer },
+  /** That it may be made public now, from {@link claimDirectPublication}. */
+  claim: string | null,
 ): Promise<VisibilityTransitionResult> {
   const db = env.DB;
 
@@ -154,6 +167,9 @@ export async function applyDatasetVisibility(
   if (visibility === "public") {
     const refusal = refuseUnpromoted(dataset);
     if (refusal) return { ok: false, stage: "not_promotable", error: refusal.error };
+    if (claim === null) {
+      return { ok: false, stage: "not_promotable", error: refuseMoveBegun(datasetId).error };
+    }
   }
   // A dataset at `prepublish` is private by the policy's static entry and has nothing under `<id>/`,
   // so making it private writes no policy: an entry for it would only take up the cap. One whose
@@ -188,7 +204,7 @@ export async function applyDatasetVisibility(
   const priorRepoPrivate = ghPrior.isPrivate;
   let priorS3Private: boolean;
   try {
-    priorS3Private = !hasOwnCarveOut || !(await hasPublicRead(s3Options(env), datasetId));
+    priorS3Private = !hasOwnCarveOut || !(await hasPublicRead(s3OptionsFromEnv(env), datasetId));
   } catch (s3ReadError) {
     const msg = s3ReadError instanceof Error ? s3ReadError.message : String(s3ReadError);
     // Nothing has been changed yet, so there is nothing to revert.
@@ -273,9 +289,16 @@ export async function applyDatasetVisibility(
           // a row that is both anonymous and stamped, and an anonymous deposit
           // goes public without being attributed, which is what the CASE inside
           // FIRST_PUBLICATION_STAMP_SQL expresses.
+          //
+          // It is made public only while its files are at rest at its public root (#3323): the claim
+          // keeps a move from beginning, and this holds for one that began after the claim ran out.
           `UPDATE datasets SET visibility = ?${
             visibility === "public" ? `, ${FIRST_PUBLICATION_STAMP_SQL}` : ""
-          } WHERE dataset_id = ?`,
+          } WHERE dataset_id = ?${
+            visibility === "public"
+              ? ` AND EXISTS (SELECT 1 FROM datasets d WHERE d.id = datasets.id AND ${MAY_TURN_PUBLIC_SQL})`
+              : ""
+          }`,
         )
         .bind(visibility, datasetId)
         .run();
@@ -283,7 +306,9 @@ export async function applyDatasetVisibility(
       if (!dbUpdateResult.success || dbUpdateResult.meta.changes === 0) {
         const errorDetails =
           dbUpdateResult.meta.changes === 0
-            ? "Dataset not found in database"
+            ? visibility === "public"
+              ? NOT_TURNED_PUBLIC
+              : "Dataset not found in database"
             : "Database update did not succeed";
         console.error(
           `CRITICAL: Failed to update database visibility for ${datasetId}. GitHub is now ${visibility} but database is out of sync.`,

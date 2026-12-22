@@ -30,6 +30,12 @@ export const ENTRY_MUST_STAY_SQL = `(d.storage_location IN ('migrating', 'return
    WHERE m.dataset_id = d.dataset_id AND m.entry_dropped_at IS NULL AND m.rolled_back_at IS NULL
      AND m.emptied_at IS NULL))`;
 
+/**
+ * Whether the row may be made public where it is: its files are at the public root, and no move of them is under
+ * way. Part of the statement that changes the row, because a move can begin after anything that was read before.
+ */
+export const MAY_TURN_PUBLIC_SQL = `(d.storage_location = 'public' AND NOT ${ENTRY_MUST_STAY_SQL})`;
+
 /** A call that is working on the dataset's move at this moment. */
 export const MIGRATION_LEASED_SQL = `EXISTS (
   SELECT 1 FROM dataset_migrations m

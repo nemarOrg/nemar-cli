@@ -315,6 +315,10 @@ export function refuseUnpromoted(row: {
   };
 }
 
+/** The refusal of a publication without an approval when a move of the dataset's files began since its row was read. */
+export const refuseMoveBegun = (datasetId: string): PromotionRefusal =>
+  migrationRunning(datasetId, "it cannot be published");
+
 /**
  * What the approval of a publication asks besides {@link refuseUnpromoted}: null unless the dataset's files are
  * moving between its public root and `prepublish/`, or old private ones may still be at the public root, which

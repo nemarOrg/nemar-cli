@@ -10,6 +10,7 @@ import { NO_PUBLISHING_STARTED_SQL } from "../../../shared/publication-steps.js"
 import { type StorageLocation, parseStorageLocation } from "../../../shared/storage-location.js";
 import { AUDIT_IF_PREVIOUS_CHANGED_SQL, auditLogParams } from "../db/audit-log.js";
 import type { Bindings } from "../types/bindings.js";
+import { DIRECT_PUBLICATION_SQL } from "./direct-publication.js";
 import { isExactProduction } from "./repull-switches.js";
 
 /**
@@ -39,9 +40,10 @@ export const EVER_PUBLISHED_SQL = `(d.first_published_at IS NOT NULL OR d.withdr
   OR EXISTS (SELECT 1 FROM publication_requests pr
               WHERE pr.dataset_id = d.dataset_id AND pr.status = 'published'))`;
 
-/** Whether an approval is running, or has changed something and stopped. */
-const BEING_PUBLISHED_SQL = `EXISTS (SELECT 1 FROM publication_requests pr
-  WHERE pr.dataset_id = d.dataset_id AND (pr.status = 'approving' OR NOT ${NO_PUBLISHING_STARTED_SQL}))`;
+/** Whether an approval is running, or has changed something and stopped, or a direct publication is running. */
+const BEING_PUBLISHED_SQL = `(EXISTS (SELECT 1 FROM publication_requests pr
+    WHERE pr.dataset_id = d.dataset_id AND (pr.status = 'approving' OR NOT ${NO_PUBLISHING_STARTED_SQL}))
+  OR ${DIRECT_PUBLICATION_SQL})`;
 
 const EXCEPTED_SQL =
   "EXISTS (SELECT 1 FROM storage_exceptions e WHERE e.dataset_id = d.dataset_id)";
@@ -226,7 +228,7 @@ export async function step(
 
 /**
  * Take a dataset from `public` to `migrating` and begin its record. The conditions of {@link whyNotMovable} are
- * asked again in the statement that changes the row, so an approval that began meanwhile wins.
+ * asked again in the statement that changes the row, so a publication that began meanwhile wins.
  */
 export async function beginMove(
   db: D1Database,

@@ -21,7 +21,7 @@
 -- `publication_intended` is how the depositor said that the dataset will be published, for one without an open
 -- publication request. `progress` is how far an unfinished pass got, `multipart` the one unfinished multipart
 -- copy, `stopped_*` what the last call stopped at (a key is named here and in the administrator's answer only).
--- `lease` keeps two calls from working on one dataset at a time. `looked_at` is the daily look's last turn.
+-- `lease` keeps two calls from working on one dataset at a time.
 CREATE TABLE dataset_migrations (
   dataset_id TEXT PRIMARY KEY NOT NULL,
   run_id TEXT NOT NULL,
@@ -42,12 +42,24 @@ CREATE TABLE dataset_migrations (
   stopped_key TEXT,
   stopped_reason TEXT,
   lease TEXT,
-  lease_until TEXT,
-  looked_at TEXT
+  lease_until TEXT
 );
 
 CREATE INDEX idx_dataset_migrations_open ON dataset_migrations(dataset_id)
   WHERE entry_dropped_at IS NULL AND rolled_back_at IS NULL;
+
+-- A publication without an approval that is under way: an administrator's direct publish, or a withdrawn dataset
+-- put back. An approval is seen in `publication_requests`; these change GitHub and the bucket policy before any
+-- row says so. The beginning of a move asks for a row here that is not over, in the statement that changes the
+-- dataset's row, and a row here is written only while no move is under way: of the two, one is first. A row is
+-- deleted when its publication ends, and counts no longer after `until`, for one that was cut off.
+CREATE TABLE direct_publications (
+  claim TEXT PRIMARY KEY NOT NULL,
+  dataset_id TEXT NOT NULL,
+  until TEXT NOT NULL
+);
+
+CREATE INDEX idx_direct_publications_dataset ON direct_publications(dataset_id);
 
 -- The datasets the owner keeps at <id>/ behind their own policy entry (ADR 0194, decision 6), such as a very
 -- large deposit that is not worth copying twice. A move of one is refused. The list is filled by hand and read

@@ -266,12 +266,25 @@ async function leased(
         "it is at another point by now; run the command again",
       );
     }
+    assertStillPrivate(move);
     const repo = move.github_repo?.split("/")[1];
     if (!repo) throw new Refused("not_movable", "it has no repository");
     return await work({ call, move, repo, pat: await getDatasetsToken(env) });
   } finally {
     await releaseMove(env.DB, datasetId, lease);
   }
+}
+
+/**
+ * No step works on a dataset that is public: its first act could be to write the policy entry of a published one.
+ * Nothing makes a dataset public while it moves (`MAY_TURN_PUBLIC_SQL`), so only a change by hand leads here.
+ */
+function assertStillPrivate(move: Move): void {
+  if (move.visibility === "private") return;
+  throw new Refused(
+    "not_private",
+    `its row says that it is ${move.visibility}, which nothing does while it is being moved. Nothing was changed; find out who made it so, and see ${RUNBOOK}`,
+  );
 }
 
 /** The copying of one call, `from` one root `to` the other, while the row says `location`. */
@@ -290,7 +303,10 @@ function moveRun(
     to,
     d1Ledger(env.DB, "dataset_migrations", datasetId),
     copyLimits(env),
-    async () => (await readMove(env.DB, datasetId))?.storage_location === location,
+    async () => {
+      const move = await readMove(env.DB, datasetId);
+      return move?.storage_location === location && move.visibility === "private";
+    },
     MOVE,
   );
 }
@@ -561,7 +577,7 @@ async function copyThere({ call, move, repo, pat }: Work): Promise<Said> {
     db
       .prepare(
         `UPDATE datasets SET storage_location = 'prepublish', ${NO_ARCHIVE_SQL}, updated_at = datetime('now')
-          WHERE dataset_id = ? AND storage_location = 'migrating'`,
+          WHERE dataset_id = ? AND storage_location = 'migrating' AND visibility = 'private'`,
       )
       .bind(datasetId),
     [
@@ -764,6 +780,7 @@ const arrivedAgain = (datasetId: string): Said => ({
 /** The datasets of this one's decade that wait for nothing but their entries. */
 async function dropDecade(call: MigrationCall, move: Move, execute: boolean): Promise<Said> {
   const { env, datasetId, actor } = call;
+  assertStillPrivate(move);
   if (phaseOf(move) !== "drop" || !move.drop_now) {
     throw new Refused(
       "not_ready",
@@ -780,7 +797,8 @@ async function dropDecade(call: MigrationCall, move: Move, execute: boolean): Pr
   const ready: string[] = [];
   for (const { dataset_id } of results) {
     const other = await readMove(env.DB, dataset_id);
-    if (other !== null && phaseOf(other) === "drop" && other.drop_now) ready.push(dataset_id);
+    if (other === null || phaseOf(other) !== "drop" || !other.drop_now) continue;
+    if (other.visibility === "private") ready.push(dataset_id);
   }
 
   const io: S3Io = { options: s3OptionsFromEnv(env), onRequest: () => {} };
@@ -891,7 +909,7 @@ async function rowToPublic(
     db
       .prepare(
         `UPDATE datasets SET storage_location = 'public', ${also} updated_at = datetime('now')
-          WHERE dataset_id = ? AND storage_location = ?`,
+          WHERE dataset_id = ? AND storage_location = ? AND visibility = 'private'`,
       )
       .bind(datasetId, location),
     [
@@ -939,7 +957,7 @@ async function closeForReturn({ call }: Work): Promise<Said> {
     db
       .prepare(
         `UPDATE datasets SET storage_location = 'returning', updated_at = datetime('now')
-          WHERE dataset_id = ?1 AND storage_location = 'prepublish'
+          WHERE dataset_id = ?1 AND storage_location = 'prepublish' AND visibility = 'private'
             AND EXISTS (SELECT 1 FROM dataset_migrations m
                          WHERE m.dataset_id = ?1 AND m.rollback_at IS NOT NULL AND m.rolled_back_at IS NULL)`,
       )
