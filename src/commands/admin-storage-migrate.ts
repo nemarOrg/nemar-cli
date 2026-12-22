@@ -160,6 +160,7 @@ export const storageMigrateCommand = new Command("migrate")
   .option("--json", "Print the Worker's answer as JSON")
   .addHelpText("after", HELP)
   .action(async (raw: string | undefined, o: Options) => {
+    if (!requireSignedIn()) return;
     const json = o.json === true;
     const refuse = (message: string) => failMessage(message, { json, answered: true });
     const lists = o.list === true || o.remaining === true;
@@ -170,7 +171,6 @@ export const storageMigrateCommand = new Command("migrate")
     if (!lists && raw === undefined) {
       return refuse("Name one dataset, or use --list or --remaining.");
     }
-    if (!requireSignedIn()) return;
 
     if (lists) {
       try {
