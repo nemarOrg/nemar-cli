@@ -6818,7 +6818,7 @@ Examples:
                 ),
               );
               console.log(
-                "  Nothing was copied or pushed. Sign in with 'nemar auth login' and re-run, or push the git changes without the data with 'nemar dataset push --no-s3'.",
+                `  Nothing was copied or pushed. ${isAuthenticated() ? "Try again later" : "Sign in with 'nemar auth login' and re-run"}, or push the git changes without the data with 'nemar dataset push --no-s3'.`,
               );
               process.exit(1);
             }

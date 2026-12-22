@@ -82,9 +82,12 @@ function apiAnswer(req: RecordedRequest): Response {
       },
     });
   }
-  if (req.method === "POST" && rest === "/upload-credentials") {
-    // A backend that cannot issue credentials: the push falls back to the environment's.
-    if (NO_UPLOAD_CREDENTIALS.has(id)) return Response.json({ error: "down" }, { status: 500 });
+  const kind = req.method === "POST" ? /^\/(upload|download)-credentials$/.exec(rest)?.[1] : null;
+  if (kind) {
+    // A backend that cannot issue upload credentials: the push falls back to the environment's, once
+    // the download credentials' answer has named the place.
+    if (kind === "upload" && NO_UPLOAD_CREDENTIALS.has(id))
+      return Response.json({ error: "down" }, { status: 500 });
     return Response.json({
       credentials: {
         access_key_id: DUMMY_AWS.AWS_ACCESS_KEY_ID,
