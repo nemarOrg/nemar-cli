@@ -31,6 +31,7 @@ import { runCommand } from "./run-command.js";
 import {
   type S3RemoteConfig,
   buildS3RemoteArgs,
+  fetchOriginAnnexBranch,
   loopbackTestEndpoint,
   readBucketAnnexUuid,
   uuidsNamedInRemoteLog,
@@ -540,13 +541,16 @@ export async function listedPlaceProblem(
   return problem === null ? null : notShown(problem);
 }
 
+/** The confirmation `git annex verifyremote` asks for, when there is a change to confirm. */
+const SAFE_NONCE = /--safe (\d+)/;
+
 /**
  * Run `git annex verifyremote <name>` and confirm it with the nonce it prints, so git-annex lets
  * pushes and transfers through again. Only for a remote {@link verifyExpectedRemotes} matched.
  */
 async function vouchFor(path: string, name: string): Promise<void> {
   const asked = await runCommand(["git", "annex", "verifyremote", name], { cwd: path });
-  const nonce = /--safe (\d+)/.exec(`${asked.stdout}\n${asked.stderr}`)?.[1];
+  const nonce = SAFE_NONCE.exec(`${asked.stdout}\n${asked.stderr}`)?.[1];
   if (!nonce) {
     throw new Error(
       `git annex verifyremote ${name} did not offer a confirmation (${asked.stderr.trim() || asked.stdout.trim()})`,
@@ -558,6 +562,59 @@ async function vouchFor(path: string, name: string): Promise<void> {
   if (safe.exitCode !== 0) {
     throw new Error(`git annex verifyremote ${name} --safe failed: ${safe.stderr.trim()}`);
   }
+}
+
+/**
+ * Make git-annex use the configuration this clone's git-annex branch records for `name`. Once a remote
+ * is verified, git-annex 10.20261113 and later goes on using the configuration it verified, whatever is
+ * fetched and merged later, until `verifyremote` accepts the change; `listedPlaceProblem` reads the
+ * record, so without this the record would say one place and the files would go to another. Called only
+ * for a record that was just found to be the place the server names. A remote git-annex holds
+ * unverified is left to {@link verifyExpectedRemotes}. Returns why it could not be done, or null.
+ */
+async function useRecordedConfiguration(path: string, name: string): Promise<string | null> {
+  const state = (
+    await runCommand(["git", "config", "--get", `remote.${name}.annex-verified`], { cwd: path })
+  ).stdout.trim();
+  if (state !== "verified") return null;
+  const asked = await runCommand(["git", "annex", "verifyremote", name], { cwd: path });
+  if (asked.exitCode !== 0) {
+    return `git-annex did not say whether it uses the recorded configuration of ${name} (${asked.stderr.trim()})`;
+  }
+  if (!SAFE_NONCE.test(`${asked.stdout}\n${asked.stderr}`)) return null; // Nothing changed.
+  try {
+    await vouchFor(path, name);
+    return null;
+  } catch (error) {
+    return `git-annex did not take the new configuration of ${name}: ${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
+/**
+ * {@link listedPlaceProblem}, asked a second time with origin's git-annex branch fetched and merged when
+ * the first answer is a problem, and then made true of the remote git-annex uses
+ * ({@link useRecordedConfiguration}). A dataset that moved keeps its remote and gets a new `fileprefix`
+ * on that branch (ADR 0194), so a clone from before the move only has to take it; the merge is
+ * git-annex's own and loses nothing recorded here. What it returns says what a person can still do.
+ */
+export async function placeProblemAfterFetch(
+  path: string,
+  name: string,
+  listed: { bucket: string; prefix: string; region: string },
+): Promise<string | null> {
+  const before = await listedPlaceProblem(path, name, listed);
+  if (before !== null) {
+    const origin = await fetchOriginAnnexBranch(path);
+    if (origin.state !== "merged") {
+      const why = origin.error ? `could not be fetched: ${origin.error}` : "is not there yet";
+      return `${before}. If the dataset was moved, its git-annex branch at origin says where to, and that branch ${why}`;
+    }
+    const after = await listedPlaceProblem(path, name, listed);
+    if (after !== null) {
+      return `${after}. The git-annex branch at origin was fetched and does not change this, so running the command again will not either; write to support@nemar.org`;
+    }
+  }
+  return useRecordedConfiguration(path, name);
 }
 
 /**

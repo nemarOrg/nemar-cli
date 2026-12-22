@@ -5,7 +5,7 @@
  * verbatim.
  */
 
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { AwsClient } from "aws4fetch";
 import { isStagedObjectsPrefix } from "../../../shared/storage-location.js";
 import { runCommand } from "./run-command.js";
@@ -318,18 +318,69 @@ export function awsCredentialEnv(credentials?: S3Credentials): Record<string, st
 }
 
 /**
+ * What to do about a clone whose remote is not the one the server prepared at a staged prefix: this
+ * folder was set up for another dataset, which happens when an upload stopped, its `.nemar` folder was
+ * deleted and the next upload created a new dataset. git-annex cannot be told to forget a remote
+ * (`renameremote` leaves the name taken, on 10.20261215), so the way out is the other dataset or a copy.
+ */
+async function otherDatasetsRemote(
+  path: string,
+  config: S3RemoteConfig,
+  here: string,
+  prepared: string | null,
+): Promise<string> {
+  const log = await runCommand(["git", "show", "git-annex:remote.log"], { cwd: path });
+  const line = log.stdout.split("\n").find((l) => l.startsWith(`${here} `));
+  const recorded = /(?:^| )fileprefix=(\S+?)\/?(?: |$)/.exec(line ?? "")?.[1];
+  const other = recorded === config.prefix.replace(/\/$/, "") ? undefined : recorded;
+  const otherId = /([a-z]{2}\d{6})\/objects$/.exec(other ?? "")?.[1];
+  return [
+    `this folder's ${config.name} (${here || "no uuid"}) is ${otherId ? `the storage of another dataset, ${otherId}` : "not the one NEMAR prepared for this dataset"}; the one for this dataset is ${prepared ?? "not prepared yet"}. Nothing was sent.`,
+    ...(otherId
+      ? [
+          `  To go on with ${otherId}: delete the .nemar folder here and upload again with --name set to that dataset's exact name ('nemar dataset status ${otherId}' shows it).`,
+        ]
+      : []),
+    `  To upload to this dataset: copy the files without the .git and .nemar folders, for example with 'rsync -a --copy-links --exclude=.git --exclude=.nemar ./ ../${basename(path)}-copy/', and upload the copy under the same name.`,
+  ].join("\n");
+}
+
+/**
  * The uuid a new remote on a staged prefix has to take: the one in the marker the server wrote there
  * (ADR 0194). Upload credentials for a staged dataset may list only its own prefix, and an `initremote`
- * that is told no uuid, or another one, lists the bucket, which they refuse. Nothing is adopted when this
- * clone already has the remote; when the marker cannot be compared, the reason is the error, because
+ * that is told no uuid, or another one, lists the bucket, which they refuse. A clone that already has
+ * the remote adopts nothing, and its remote has to be the marker's; when the marker cannot be compared, the reason is the error, because
  * going on could only end in that refusal.
  */
 async function stagedMarkerUuid(
   path: string,
   config: S3RemoteConfig,
   env: Record<string, string>,
-): Promise<{ adoptUuid?: string } | { error: string }> {
-  if (await annexRemoteExists(path, config.name)) return {};
+): Promise<{ adoptUuid?: string } | { error: string; final?: boolean }> {
+  const markerEnv = {
+    ...env,
+    ...(config.testEndpoint ? { [TEST_S3_ENDPOINT_ENV]: config.testEndpoint } : {}),
+  };
+  if (await annexRemoteExists(path, config.name)) {
+    // Enabling it again would point a remote that is another dataset's at this prefix, and record the
+    // files sent there under a uuid the prefix does not have.
+    const here = (
+      await runCommand(["git", "config", "--get", `remote.${config.name}.annex-uuid`], {
+        cwd: path,
+      })
+    ).stdout.trim();
+    const marker = await readBucketAnnexUuid({ ...config, env: markerEnv });
+    if ("error" in marker) {
+      return {
+        error: `the annex-uuid marker of s3://${config.bucket}/${config.prefix}/ could not be read (${marker.error})`,
+      };
+    }
+    if (marker.uuid === here) return {};
+    return {
+      error: await otherDatasetsRemote(path, config, here, marker.uuid),
+      final: true,
+    };
+  }
   const origin = await fetchOriginAnnexBranch(path);
   const preflight = await preflightBucketAnnexUuid(path, {
     bucket: config.bucket,
@@ -337,10 +388,7 @@ async function stagedMarkerUuid(
     region: config.region,
     originAnnex: origin.state,
     remoteName: config.name,
-    env: {
-      ...env,
-      ...(config.testEndpoint ? { [TEST_S3_ENDPOINT_ENV]: config.testEndpoint } : {}),
-    },
+    env: markerEnv,
     adoptWhenNothingPushed: true,
   });
   switch (preflight.kind) {
@@ -365,7 +413,11 @@ export async function configureS3Remote(
   credentials: S3Credentials,
   warn = console.warn,
   options?: { adoptUuid?: string },
-): Promise<{ success: boolean; error?: string }> {
+): Promise<{
+  success: boolean;
+  error?: string /** Running again changes nothing. */;
+  final?: boolean;
+}> {
   const env: Record<string, string> = {
     AWS_ACCESS_KEY_ID: credentials.accessKeyId,
     AWS_SECRET_ACCESS_KEY: credentials.secretAccessKey,
@@ -387,7 +439,7 @@ export async function configureS3Remote(
   let adoptUuid = options?.adoptUuid;
   if (isStagedObjectsPrefix(config.prefix) && adoptUuid === undefined) {
     const marker = await stagedMarkerUuid(path, config, env);
-    if ("error" in marker) return { success: false, error: marker.error };
+    if ("error" in marker) return { success: false, ...marker };
     adoptUuid = marker.adoptUuid;
   }
 

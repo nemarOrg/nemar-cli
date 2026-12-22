@@ -2394,6 +2394,21 @@ export async function listPendingAtRemote(absolutePath: string, remote: string):
 }
 
 /**
+ * What a copy to `remote` could still send from this clone: annexed paths whose content is here and
+ * that the location log does not record there; and how many more are recorded neither here nor there.
+ */
+export async function listUnsentHere(
+  absolutePath: string,
+  remote: string,
+): Promise<{ unsent: string[]; nowhere: number }> {
+  const pending = await listPendingAtRemote(absolutePath, remote);
+  if (pending.length === 0) return { unsent: [], nowhere: 0 };
+  const notHere = await listAnnexedPathsNotAt(absolutePath, "here");
+  const unsent = pending.filter((path) => !notHere.has(path));
+  return { unsent, nowhere: pending.length - unsent.length };
+}
+
+/**
  * Makes the special remote ready to copy to and says which credentials to use (none
  * for a remote that needs none). `remoteIdentity` describes the effective target without
  * credentials, so a resume can only reuse a stamp for the destination it checked. The
@@ -2494,7 +2509,7 @@ function openS3Remote(
     });
     if (!s3Result.success) {
       spinner.fail(`Failed to configure S3 remote: ${s3Result.error}`);
-      console.log(chalk.dim("  Re-run the command to retry."));
+      if (!s3Result.final) console.log(chalk.dim("  Re-run the command to retry."));
       return FAIL;
     }
     if (adoptUuid) {

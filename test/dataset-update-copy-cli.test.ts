@@ -639,7 +639,7 @@ describe(`nemar dataset update copies like nemar dataset push, on git-annex ${VE
   }, 240_000);
 
   test.skipIf(!GATED)(
-    "nemar-s3 records another bucket than the backend names: not vouched for, exit 1 before any commit (needs the gate)",
+    "nemar-s3, not vouched for yet, records another bucket than the backend names: exit 1 before any commit (needs the gate)",
     async () => {
       const id = "nm099921";
       const { bare, out } = await publishedClone(id, "issue", "nemar-s3", {
@@ -653,7 +653,9 @@ describe(`nemar dataset update copies like nemar dataset push, on git-annex ${VE
       expect(prCreates(), r.log).toHaveLength(prsBefore);
       expect(r.code, r.log).toBe(1);
       expect(r.log).toContain("bucket is elsewhere, expected nemar");
-      expect(r.log).toContain("NEMAR did not vouch for the data remote.");
+      expect(r.log).toContain(
+        "The data remote does not store where NEMAR lists this dataset's objects.",
+      );
       expect(r.log).toContain(
         "No commit was made, and nothing was sent to S3 or pushed to GitHub.",
       );
@@ -747,6 +749,37 @@ describe(`a dataset the backend stores under prepublish/, on git-annex ${VERSION
     },
     240_000,
   );
+
+  test("a clone from before the dataset moved takes the new place from origin, once it is there", async () => {
+    const id = "nm099939";
+    const { bare, out } = await publishedClone(id, "issue", "nemar-s3", {
+      recordedPrefix: own(id),
+    });
+    // The dataset is now at `<id>/objects`, with its objects, and origin does not say so yet.
+    for (const key of standin.keys(BUCKET, own(id))) {
+      const data = standin.current(BUCKET, key)?.data as Uint8Array;
+      standin.putObject(BUCKET, key.replace("prepublish/", ""), data);
+    }
+    const files = addRecordings(out, 1);
+    const head = await sh(out, ["git", "rev-parse", "HEAD"]);
+    const early = await update(out);
+    expect(early.code, early.log).toBe(1);
+    expect(early.log).toContain("No commit was made");
+    expect(early.log).toContain("The git-annex branch at origin was fetched");
+    expect(await sh(out, ["git", "rev-parse", "HEAD"])).toBe(head);
+
+    const mover = join(scratch.root, `mover-${id}`);
+    await sh(scratch.root, ["git", "clone", "-q", bare, mover]);
+    await sh(mover, ["git", "annex", "init", "-q", "mover"]);
+    await sh(mover, ["git", "annex", "enableremote", "nemar-s3", `fileprefix=${id}/objects/`], {
+      AWS_ACCESS_KEY_ID: KEY_FIRST,
+      AWS_SECRET_ACCESS_KEY: SECRET,
+    });
+    await sh(mover, ["git", "push", "-q", "--no-verify", "origin", "git-annex"]);
+    const r = await update(out);
+    expect(r.code, r.log).toBe(0);
+    await expectAtStandinWithSize(id, out, files);
+  }, 240_000);
 
   // Only a git-annex with the gate asks NEMAR to accept the remote before a get.
   // MUTATION: `${id}/objects` instead of the answer's prefix, for `objectsPrefix`.

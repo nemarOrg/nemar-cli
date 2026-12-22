@@ -396,6 +396,44 @@ describe.skipIf(!HAVE_GIT_ANNEX)("a deposit with the switch on, through the CLI"
     expect(r.exitCode, r.output).toBe(0);
   });
 
+  test("a folder set up for another dataset is stopped before anything is sent, and both ways out work", async () => {
+    // A first upload fails at S3, its .nemar folder is deleted, and the next upload, under another
+    // name, creates another dataset.
+    const dir = deposit("two-datasets");
+    front.failSessionWrites(/SHA256E/);
+    expect((await upload(dir, "Attempt one")).exitCode).toBe(1);
+    front.failSessionWrites(null);
+    const one = newest().dataset_id;
+    rmSync(join(dir, ".nemar"), { recursive: true });
+    const before = keys();
+    const stopped = await upload(dir, "Attempt two");
+    const two = newest().dataset_id;
+    expect(two).not.toBe(one);
+    expect(stopped.exitCode, stopped.output).toBe(1);
+    expect(stopped.output).toContain(`is the storage of another dataset, ${one}`);
+    expect(stopped.output).toContain("Nothing was sent.");
+    expect(stopped.output).not.toContain("Re-run the command to retry");
+    // The server prepared the second dataset's marker; nothing else is new.
+    expect(keys().filter((k) => !before.includes(k))).toEqual([
+      `prepublish/${two}/objects/annex-uuid`,
+    ]);
+
+    // The copy, made with the command as printed, goes to the second dataset.
+    const printed = /'(rsync [^']+)'/.exec(stopped.output)?.[1] as string;
+    const copied = await spawned(["sh", "-c", printed], dir);
+    expect(copied.exitCode, `${printed}\n${copied.output}`).toBe(0);
+    const fresh = await upload(`${dir}-copy`, "Attempt two");
+    expect(fresh.exitCode, fresh.output).toBe(0);
+    expect(keys().filter((k) => k.startsWith(`prepublish/${two}/objects/`))).toHaveLength(2);
+
+    // And the folder itself, without .nemar and under the first name, goes on with the first.
+    rmSync(join(dir, ".nemar"), { recursive: true });
+    const resumed = await upload(dir, "Attempt one");
+    expect(resumed.exitCode, resumed.output).toBe(0);
+    expect(keys().filter((k) => k.startsWith(`prepublish/${one}/objects/`))).toHaveLength(2);
+    await expectAllStaged();
+  });
+
   test("the sandbox training goes to the staged place as well", async () => {
     front.log.length = 0;
     const r = await nemar(scratch.root, ["sandbox"], {

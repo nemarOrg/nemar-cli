@@ -89,11 +89,15 @@ export interface CopyPlace {
   prefix: string;
 }
 
-/** The server stores the dataset somewhere else than when this run began. Final: a retry is told the same. */
+/**
+ * The server stores the dataset somewhere else than when this run began. Final for this run: a renewal
+ * is told the same. The next run of any copying command takes the new place first, `upload` from the
+ * server and `push` and `update` from origin's git-annex branch (`placeProblemAfterFetch`).
+ */
 export class StorageMovedError extends Error {
   constructor(from: CopyPlace, to: CopyPlace) {
     super(
-      `the dataset's storage moved from s3://${from.bucket}/${from.prefix}/ to s3://${to.bucket}/${to.prefix}/ while this run was copying, so it stopped. Re-run the same command: it copies what is missing to the new place`,
+      `the dataset's storage moved from s3://${from.bucket}/${from.prefix}/ to s3://${to.bucket}/${to.prefix}/ while this run was copying, so it stopped. Run the same command again: it takes the new place from NEMAR and copies there what is missing`,
     );
     this.name = "StorageMovedError";
   }

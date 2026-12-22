@@ -27,11 +27,12 @@ export interface UploadCredentialsResponse {
 }
 
 /**
- * Download credentials share the exact STS-credentials shape as upload (#190);
- * the alias keeps the download return type self-documenting without duplicating
- * the interface.
+ * Download credentials share the STS-credentials shape of upload (#190), and say the dataset's
+ * recorded location beside it.
  */
-export type DownloadCredentialsResponse = UploadCredentialsResponse;
+export type DownloadCredentialsResponse = UploadCredentialsResponse & {
+  storage_location?: string;
+};
 
 /**
  * A credentials answer, once its `s3.prefix` is known to be one of this dataset's own two. Every
@@ -42,10 +43,10 @@ export type DownloadCredentialsResponse = UploadCredentialsResponse;
  * Signing in or trying again does not change such an answer, so the message says what does. Every
  * caller prints it, and a caller with advice of its own leaves that out for a StorageLocationError.
  */
-async function withServerPrefix(
+async function withServerPrefix<T extends UploadCredentialsResponse>(
   datasetId: string,
-  answer: Promise<UploadCredentialsResponse>,
-): Promise<UploadCredentialsResponse> {
+  answer: Promise<T>,
+): Promise<T> {
   const credentials = await answer;
   try {
     const prefix = objectsPrefixFromServer(datasetId, credentials.s3?.prefix);
@@ -106,19 +107,43 @@ export async function requestDownloadCredentials(
   );
 }
 
+/** Where the server says a dataset's objects are. */
+export interface ObjectsPlace {
+  place: DownloadCredentialsResponse["s3"];
+  /**
+   * The dataset's recorded location: `public` and `prepublish` take new objects, `promoting` does not.
+   * Undefined from a server that does not say, which is not a yes.
+   */
+  storageLocation: string | undefined;
+}
+
 /**
- * Where the server says a dataset's objects are, for a caller that has no upload credentials, or why it
- * did not say. The answer is the one that comes with download credentials, so it is there only for a
- * private dataset and a signed-in person who may read it. A clone's own configuration is never an
- * answer to this: it can be older than the server's.
+ * Where the server says a dataset's objects are, for a caller that has no upload credentials, or the
+ * error that says why it did not. The answer comes with download credentials, or for a public dataset,
+ * which needs none, with their refusal; so it is there for any signed-in person who may read the
+ * dataset. A clone's own configuration is never an answer to this: it can be older than the server's.
  */
 export async function askObjectsPlace(
   datasetId: string,
-): Promise<{ place: DownloadCredentialsResponse["s3"] } | { unknown: string }> {
+): Promise<ObjectsPlace | { unknown: unknown }> {
   try {
-    return { place: (await requestDownloadCredentials(datasetId)).s3 };
+    const answer = await requestDownloadCredentials(datasetId);
+    return { place: answer.s3, storageLocation: answer.storage_location };
   } catch (error) {
-    return { unknown: error instanceof Error ? error.message : String(error) };
+    const body =
+      error instanceof ApiError && error.statusCode === 400
+        ? (error.rawBody as
+            | (Partial<DownloadCredentialsResponse> & { code?: unknown })
+            | null
+            | undefined)
+        : undefined;
+    if (body?.code !== "dataset_public" || !body.s3) return { unknown: error };
+    try {
+      const prefix = objectsPrefixFromServer(datasetId, body.s3.prefix);
+      return { place: { ...body.s3, prefix }, storageLocation: body.storage_location };
+    } catch (invalid) {
+      return { unknown: invalid };
+    }
   }
 }
 

@@ -96,6 +96,7 @@ function apiAnswer(req: RecordedRequest): Response {
         expiration: new Date(Date.now() + 2 * 3600_000).toISOString(),
       },
       s3: { bucket: BUCKET, region: REGION, prefix: `${id}/objects` },
+      ...(kind === "download" ? { storage_location: "public" } : {}),
     });
   }
   return Response.json({ error: "not stood in" }, { status: 404 });

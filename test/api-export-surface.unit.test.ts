@@ -127,6 +127,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
   data: [
     "OBJECTS_PER_EXPLICIT_LOCK",
     "applyS3Lock",
+    "askObjectsPlace",
     "getDatasetFiles",
     "lockS3Objects",
     "requestDownloadCredentials",
@@ -373,6 +374,7 @@ const INTERNAL_WIRING = ["request", "setTransientRetrySleepForTests"];
  * protection every other symbol has.
  */
 const POST_SPLIT_ADDITIONS = [
+  "askObjectsPlace", // #3321, ADR 0194: where POST /datasets/:id/download-credentials says the objects are
   "deleteVersionTag", // POST /admin/datasets/:id/version-tag/delete (`admin rework delete-version-tag`)
   "purgeDatasetGate", // #2975, ADR 0173: POST /admin/datasets/:id/purge-gate (`admin dataset doctor purge-gate`)
   "reconcileCollaborators", // #2196: POST /admin/collaborators/reconcile (`admin users collaborations`)
