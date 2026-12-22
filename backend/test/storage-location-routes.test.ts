@@ -18,6 +18,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import type { StorageLocation } from "../../shared/storage-location";
 import { withWorkerdMd5 } from "../../test/helpers/workerd-md5";
 import worker from "../src/index";
+import { buildPublicAccessPolicy } from "../src/services/bucket-policy";
 import { resetManifestAnswerMemo } from "../src/services/manifest-source";
 import { loadPublicGate, publicGateKey } from "../src/services/public-gate";
 import { hashApiKey } from "../src/services/token";
@@ -161,6 +162,13 @@ function putDataset(root: string): void {
 }
 
 describe.each(LOCATIONS)("credentials for a dataset at %s", (location) => {
+  // A staged dataset's routes first prove its prefix private (prepublish-deposits.test.ts).
+  beforeEach(() => {
+    s3.setBucketPolicy(buildPublicAccessPolicy(BUCKET, []));
+    s3.put("/prepublish/access-probe.txt", "probe", { private: true });
+  });
+  afterEach(() => s3.setBucketPolicy(null));
+
   test.each(["upload", "download"] as const)(
     "%s-credentials scope the session and name the prefix from the row",
     async (kind) => {

@@ -1,0 +1,257 @@
+/**
+ * New deposits under `prepublish/<id>/` (ADR 0194): the switch, the proof that the prefix is private,
+ * the git-annex marker a session cannot do without, and the refusal to publish what cannot be promoted.
+ *
+ * Whether a dataset is staged is read from its row's `storage_location`, never from the switch: the
+ * switch decides one thing, where a NEW dataset is stored.
+ */
+
+import {
+  PREPUBLISH_PROBE_KEY,
+  PREPUBLISH_SEGMENT,
+  type StorageLocation,
+  type StorageRoot,
+  annexMarkerKey,
+  isPrepublishRoot,
+  parseStorageLocation,
+  storageRootDatasetId,
+} from "../../../shared/storage-location.js";
+import type { Bindings } from "../types/bindings.js";
+import { excludesPrepublish } from "./bucket-policy.js";
+import {
+  type PresignedUrlOptions,
+  buildPublicObjectUrl,
+  createS3Client,
+  fetchS3Object,
+  fetchSignedNoStore,
+  getBucketPolicy,
+} from "./s3.js";
+
+/**
+ * The first CLI that stores a dataset where the server says. An older one builds `<id>/objects`
+ * itself, and its credentials for a staged dataset could not write there. The dev builds of this
+ * version count: the comparison reads only the three numbers.
+ */
+export const PREPUBLISH_MIN_CLI_VERSION = "0.10.80";
+
+/** Stable log tag for a credential or a URL that was not issued because the prefix is not proven private. */
+export const PREPUBLISH_NOT_PRIVATE_TAG = "[prepublish:not-private]";
+
+/** How long each request of the proof may take. No answer is a refusal, so it is short. */
+const PROOF_TIMEOUT_MS = 10_000;
+
+/** Where a dataset created now is stored. On only when the switch is exactly "1". */
+export function newDepositLocation(
+  env: Pick<Bindings, "PREPUBLISH_DEPOSITS_ENABLED">,
+): StorageLocation {
+  return env.PREPUBLISH_DEPOSITS_ENABLED === "1" ? "prepublish" : "public";
+}
+
+/** `prepublish/` was not shown to be private, so nothing that writes or reads there is issued. */
+export class PrepublishNotPrivateError extends Error {
+  constructor(reason: string) {
+    super(`the storage of unpublished data could not be shown to be private: ${reason}`);
+    this.name = "PrepublishNotPrivateError";
+  }
+}
+
+async function statusOf(what: string, send: () => Promise<Response>): Promise<number> {
+  let response: Response;
+  try {
+    response = await send();
+  } catch (err) {
+    throw new PrepublishNotPrivateError(
+      `${what} got no answer (${err instanceof Error ? err.name : "error"})`,
+    );
+  }
+  await response.body?.cancel();
+  return response.status;
+}
+
+/** Store the probe object unless the Worker's own credentials show it is there already. */
+async function ensureProbeObject(options: PresignedUrlOptions): Promise<void> {
+  const signal = () => AbortSignal.timeout(PROOF_TIMEOUT_MS);
+  const head = () =>
+    statusOf("a signed read of the probe object", () =>
+      fetchS3Object(options, PREPUBLISH_PROBE_KEY, { method: "HEAD", signal: signal() }),
+    );
+  const before = await head();
+  if (before === 200) return;
+  if (before !== 404) {
+    throw new PrepublishNotPrivateError(`a signed read of the probe object answered ${before}`);
+  }
+  const put = await statusOf("storing the probe object", async () =>
+    fetch(
+      await createS3Client(options).sign(buildPublicObjectUrl(options, PREPUBLISH_PROBE_KEY), {
+        method: "PUT",
+        body: "An anonymous read of this object must be refused.\n",
+        headers: { "Content-Type": "text/plain" },
+      }),
+      { signal: signal() },
+    ),
+  );
+  if (put !== 200) {
+    throw new PrepublishNotPrivateError(`storing the probe object answered ${put}`);
+  }
+  const after = await head();
+  if (after !== 200) {
+    throw new PrepublishNotPrivateError(
+      `a signed read of the probe object just stored answered ${after}`,
+    );
+  }
+}
+
+/**
+ * Prove that `prepublish/` is private, or throw {@link PrepublishNotPrivateError}. Called before every
+ * credential and URL for a staged dataset, and never answered from a cache: three or four requests are
+ * nothing beside an upload, and a remembered answer would outlive the policy it was read from.
+ *
+ * Two independent facts, because neither is enough. The live policy must hold the static entry, which
+ * another statement could still override; and a stranger must be refused an object that exists, which
+ * a refusal of a missing key does not show.
+ */
+export async function assertPrepublishPrivate(options: PresignedUrlOptions): Promise<void> {
+  let policy: Awaited<ReturnType<typeof getBucketPolicy>>;
+  try {
+    policy = await getBucketPolicy(options, AbortSignal.timeout(PROOF_TIMEOUT_MS));
+  } catch (err) {
+    throw new PrepublishNotPrivateError(
+      `the bucket policy could not be read (${err instanceof Error ? err.message : String(err)})`,
+    );
+  }
+  if (!excludesPrepublish(policy, options.bucket)) {
+    throw new PrepublishNotPrivateError(
+      `the bucket policy does not exclude ${PREPUBLISH_SEGMENT}/ from public read`,
+    );
+  }
+  await ensureProbeObject(options);
+  const anonymous = await statusOf("an anonymous read of the probe object", () =>
+    fetchSignedNoStore(
+      new Request(buildPublicObjectUrl(options, PREPUBLISH_PROBE_KEY), { redirect: "manual" }),
+      AbortSignal.timeout(PROOF_TIMEOUT_MS),
+    ),
+  );
+  if (anonymous !== 403) {
+    throw new PrepublishNotPrivateError(
+      `an anonymous read of the probe object answered ${anonymous}, not 403`,
+    );
+  }
+}
+
+/** What a route answers when {@link assertPrepublishPrivate} throws. */
+export interface NotPrivateRefusal {
+  error: string;
+  code: "prepublish_not_private";
+  dataset_id: string;
+  message: string;
+}
+
+/** The refusal of a failed proof, logged with its tag. */
+export function prepublishNotPrivateRefusal(datasetId: string, err: unknown): NotPrivateRefusal {
+  console.error(
+    `${PREPUBLISH_NOT_PRIVATE_TAG} ${datasetId}: ${err instanceof Error ? err.message : String(err)}`,
+  );
+  return {
+    error: "Failed to secure dataset storage",
+    code: "prepublish_not_private",
+    dataset_id: datasetId,
+    message:
+      "NEMAR could not confirm that the storage for unpublished data is private, so it gave no access to it. Retry shortly; if this comes back, write to support@nemar.org.",
+  };
+}
+
+/**
+ * What an existing dataset's credential and URL routes ask first: null when `root` is a public root,
+ * whose carve-out was written when it was created, or a staged one just proven private.
+ */
+export async function refuseUnlessStagedIsPrivate(
+  options: PresignedUrlOptions,
+  root: StorageRoot,
+): Promise<NotPrivateRefusal | null> {
+  if (!isPrepublishRoot(root)) return null;
+  try {
+    await assertPrepublishPrivate(options);
+    return null;
+  } catch (err) {
+    return prepublishNotPrivateRefusal(storageRootDatasetId(root), err);
+  }
+}
+
+/**
+ * Give a staged root its git-annex marker unless it has one. A session for a staged root may list only
+ * its own prefix (services/sts.ts), and `git annex initremote` on a prefix with no marker lists the
+ * whole bucket; with a marker it reads that one object and asks nothing else. The CLI adopts the uuid
+ * it finds, as it does for an interrupted upload (ADR 0185).
+ *
+ * Read before it is written, and written only if still absent (`If-None-Match: *`), so of two
+ * requests at once the second keeps the first's marker. No newline: git-annex compares the whole object.
+ */
+export async function ensureAnnexMarker(
+  options: PresignedUrlOptions,
+  root: StorageRoot,
+): Promise<void> {
+  if (!isPrepublishRoot(root)) {
+    throw new Error(
+      `git-annex writes the marker of ${storageRootDatasetId(root)} itself; only a staged root gets one here`,
+    );
+  }
+  const key = annexMarkerKey(root);
+  const signal = () => AbortSignal.timeout(PROOF_TIMEOUT_MS);
+  const read = await fetchS3Object(options, key, { method: "HEAD", signal: signal() });
+  await read.body?.cancel();
+  if (read.status === 200) return;
+  if (read.status !== 404) {
+    throw new Error(`reading the git-annex marker answered HTTP ${read.status}`);
+  }
+  const response = await fetch(
+    await createS3Client(options).sign(buildPublicObjectUrl(options, key), {
+      method: "PUT",
+      body: crypto.randomUUID(),
+      headers: { "Content-Type": "text/plain", "If-None-Match": "*" },
+    }),
+    { signal: signal() },
+  );
+  await response.body?.cancel();
+  if (response.status !== 200 && response.status !== 412) {
+    throw new Error(`storing the git-annex marker answered HTTP ${response.status}`);
+  }
+}
+
+/** Why a dataset that is not at its public root is not made public. */
+export interface PromotionRefusal {
+  /** The sentence a person reads. */
+  error: string;
+  code: "prepublish_not_promotable";
+  dataset_id: string;
+}
+
+/**
+ * The refusal of every path that would make a dataset public while its data is under `prepublish/`, or
+ * null for one at its public root. Its files would stay unreadable and its DOIs would name them, and
+ * a DOI cannot be withdrawn, so each path asks this before it changes anything.
+ *
+ * Promotion (phase 4 of ADR 0194) copies the data and replaces this refusal.
+ */
+export function refuseUnpromoted(row: {
+  dataset_id: string;
+  storage_location: string;
+}): PromotionRefusal | null {
+  if (parseStorageLocation(row.storage_location) === "public") return null;
+  return {
+    error: `${row.dataset_id} is stored under ${PREPUBLISH_SEGMENT}/, and this version of NEMAR cannot yet move it to public storage, so it cannot be published. Nothing was changed.`,
+    code: "prepublish_not_promotable",
+    dataset_id: row.dataset_id,
+  };
+}
+
+/** {@link refuseUnpromoted} for a caller that holds only the id. A dataset with no row is the caller's own 404. */
+export async function refuseUnpromotedId(
+  db: D1Database,
+  datasetId: string,
+): Promise<PromotionRefusal | null> {
+  const row = await db
+    .prepare("SELECT dataset_id, storage_location FROM datasets WHERE dataset_id = ?")
+    .bind(datasetId)
+    .first<{ dataset_id: string; storage_location: string }>();
+  return row ? refuseUnpromoted(row) : null;
+}
