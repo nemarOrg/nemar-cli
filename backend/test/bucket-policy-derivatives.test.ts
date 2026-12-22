@@ -170,11 +170,11 @@ function seedDataset(id: string, tier: string, visibility: "public" | "private")
 }
 
 /** A publication under way: its request is `approving` until every step is done. */
-function seedApproval(id: string): void {
+function seedApproval(id: string, status = "approving", steps = '["s3_public_read"]'): void {
   db.run(
     `INSERT INTO publication_requests (dataset_id, requested_by, status, steps_completed)
-     VALUES (?, ?, 'approving', '["s3_public_read"]')`,
-    [id, ownerId],
+     VALUES (?, ?, ?, ?)`,
+    [id, ownerId, status, steps],
   );
 }
 
@@ -759,12 +759,33 @@ describe("a rewrite that overlaps another policy write", () => {
     expect(priv()).toEqual(["nm000204"]);
   });
 
-  test("a publication that landed after the write is not undone", async () => {
-    seedApproval("nm000204");
-    overlapAfter("PUT", () => markPublic("nm000204"));
-    await rewrite();
+  // Either sign of a publication is enough: a request being approved, or its S3 step already done.
+  for (const [status, steps] of [
+    ["approving", "[]"],
+    ["blocked", '["s3_public_read"]'],
+  ]) {
+    test(`a publication that landed after the write is not undone (${status}, ${steps})`, async () => {
+      seedApproval("nm000204", status, steps);
+      overlapAfter("PUT", () => markPublic("nm000204"));
+      await rewrite();
+      expect(priv()).toEqual([]);
+      expect(listDerivativeCarveOuts(stored(), BUCKET)).toEqual(["nm000201"]);
+    });
+  }
+
+  test("a direct publish, which has no request, ends public when its row changes during the restore", async () => {
+    overlapAfter("PUT", async () => {
+      await markPublic("nm000204");
+      // The next policy write is the rewrite putting the entry back; the row turns public right after.
+      overlapAfter("PUT", async () => {
+        expect(priv()).toEqual(["nm000204"]);
+        db.run("UPDATE datasets SET visibility = 'public' WHERE dataset_id = 'nm000204'");
+      });
+    });
+    const done = await rewrite();
     expect(priv()).toEqual([]);
     expect(listDerivativeCarveOuts(stored(), BUCKET)).toEqual(["nm000201"]);
+    expect(done.bytesAfter).toBe(policyByteSize(stored()));
   });
 });
 

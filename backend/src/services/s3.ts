@@ -2353,6 +2353,32 @@ async function privateDatasetsLeftPublic(
     .filter((id) => isValidDatasetId(id) && !isDatasetPrivate(policy, bucket, id));
 }
 
+/**
+ * Take out the entry of each `restored` dataset whose row says public by now. A publication without an
+ * open request (an administrator's direct publish, a withdrawn dataset put back) takes its entry out a
+ * moment before its row changes, which looks like an entry that was lost, so it was put back.
+ * Returns the size of the last policy written, or null when none was.
+ */
+async function releasePublishedMeanwhile(
+  options: PresignedUrlOptions,
+  ctx: PolicyWriteContext,
+  restored: ReadonlySet<string>,
+): Promise<number | null> {
+  if (restored.size === 0) return null;
+  const { results } = await ctx.env.DB.prepare(
+    `SELECT dataset_id FROM datasets
+      WHERE visibility = 'public' AND storage_location = 'public' AND status = 'active'
+        AND dataset_id IN (SELECT value FROM json_each(?))`,
+  )
+    .bind(JSON.stringify([...restored]))
+    .all<{ dataset_id: string }>();
+  let written: number | null = null;
+  for (const { dataset_id } of results) {
+    written = (await transitionDatasetVisibility(options, dataset_id, false, ctx)) ?? written;
+  }
+  return written;
+}
+
 /** What a rewrite of the derivative entries would change, or changed. */
 export interface DerivativeCarveOutRewrite {
   /** Ids whose exact derivative entry the rewrite adds, sorted. */
@@ -2391,7 +2417,8 @@ export interface DerivativeCarveOutRewrite {
  * entry gets into the live policy before the first deposit is stored there (ADR 0194). A
  * write is read back and retried on a lost update, like the transitions; the read-back also has to
  * hold exactly the private datasets the policy held just before the write, and no private dataset may
- * be left public ({@link privateDatasetsLeftPublic}); the next attempt puts such an entry back.
+ * be left public ({@link privateDatasetsLeftPublic}); the next attempt puts such an entry back, and
+ * takes it out again if the dataset was published meanwhile ({@link releasePublishedMeanwhile}).
  */
 export async function rewriteDerivativeCarveOuts(
   options: PresignedUrlOptions,
@@ -2403,6 +2430,7 @@ export async function rewriteDerivativeCarveOuts(
   const MAX_ATTEMPTS = 3;
   let first: DerivativeCarveOutRewrite | null = null;
   let leftPublic: string[] = [];
+  const restored = new Set<string>();
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     const current = await getBucketPolicy(options);
     // Never create a bucket policy from nothing: with no policy the bucket is
@@ -2436,7 +2464,9 @@ export async function rewriteDerivativeCarveOuts(
       derivativeStateKey(current, bucket) === derivativeStateKey(next, bucket);
     if (opts.dryRun || isCurrent) {
       // On a later attempt another writer left the policy as it should be; this rewrite did write.
-      return first ? { ...first, bytesAfter: plan.bytesBefore } : plan;
+      if (!first) return plan;
+      const released = await releasePublishedMeanwhile(options, ctx, restored);
+      return { ...first, bytesAfter: released ?? plan.bytesBefore };
     }
     if (!plan.fits) {
       throw new BucketPolicyFullError(
@@ -2446,6 +2476,7 @@ export async function rewriteDerivativeCarveOuts(
       );
     }
     const written = await putBucketPolicy(options, next);
+    for (const id of toRestore) restored.add(id);
     first ??= { ...plan, bytesAfter: written, written: true };
     if (plan.closed) {
       await reportDerivativesClosed(
@@ -2476,12 +2507,14 @@ export async function rewriteDerivativeCarveOuts(
       holds.length === wrote.length &&
       leftPublic.length === 0
     ) {
-      return { ...first, bytesAfter: written };
+      const released = await releasePublishedMeanwhile(options, ctx, restored);
+      return { ...first, bytesAfter: released ?? written };
     }
     console.warn(
       `[s3] Bucket-policy derivative rewrite did not persist (attempt ${attempt}/${MAX_ATTEMPTS}); likely a concurrent update, retrying`,
     );
   }
+  await releasePublishedMeanwhile(options, ctx, restored);
   throw new Error(
     `Failed to rewrite the bucket policy's derivative carve-outs after ${MAX_ATTEMPTS} attempts; concurrent bucket-policy update suspected`,
   );
