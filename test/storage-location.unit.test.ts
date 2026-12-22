@@ -190,6 +190,11 @@ describe("what may be deleted as a staged copy", () => {
       "prepublish/access-probe.txt",
       "prepublish/nm000132",
       "",
+      // Under the root as text, and elsewhere, or not as written, once a URL parser has read it.
+      `${source}archives/../../nm000133/x`,
+      `${source}zarr/%2E%2e/x`,
+      `${source}zarr/./x`,
+      `${source}..`,
     ]) {
       expect(() => assertUnderStagedRoot(source, key)).toThrow(StorageLocationError);
     }

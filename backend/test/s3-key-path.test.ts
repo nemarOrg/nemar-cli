@@ -36,7 +36,7 @@ const BUCKET = "nemar";
 const ROOT = "nm098765/objects/";
 const OTHER = "nm098700/objects/other";
 /** As text under one dataset, as a path at another's file. */
-const CROOKED = `${ROOT}x/../../../${OTHER}`;
+const UNADDRESSABLE = `${ROOT}x/../../../${OTHER}`;
 const data = new TextEncoder().encode("theirs");
 
 let s3: S3Standin;
@@ -64,7 +64,7 @@ afterEach(() => {
 
 describe("the path of a key", () => {
   test.each([
-    CROOKED,
+    UNADDRESSABLE,
     "a/./b",
     "a/..",
     "a/.",
@@ -104,22 +104,22 @@ describe("the path of a key", () => {
 });
 
 describe("no request leaves for a key without a path", () => {
-  const source = { key: CROOKED, etag: '"x"' };
+  const source = { key: UNADDRESSABLE, etag: '"x"' };
   const fine = { key: `${ROOT}fine`, etag: '"x"' };
   const REQUESTS: ReadonlyArray<[string, () => Promise<unknown>]> = [
-    ["a look at it", () => headObject(io, CROOKED)],
-    ["a read", () => readSmallObject(io, CROOKED)],
+    ["a look at it", () => headObject(io, UNADDRESSABLE)],
+    ["a read", () => readSmallObject(io, UNADDRESSABLE)],
     ["a copy from it", () => copyObject(io, source, `${ROOT}y`, "SHA256")],
-    ["a copy to it", () => copyObject(io, fine, CROOKED, "SHA256")],
-    ["a copy in parts to it", () => createMultipartCopy(io, CROOKED, {})],
+    ["a copy to it", () => copyObject(io, fine, UNADDRESSABLE, "SHA256")],
+    ["a copy in parts to it", () => createMultipartCopy(io, UNADDRESSABLE, {})],
     [
       "a part of it",
       () => copyPart(io, source, `${ROOT}y`, "id", { number: 1, first: 0, last: 1 }),
     ],
-    ["the end of a copy in parts", () => completeMultipartCopy(io, CROOKED, "id", [], 0)],
-    ["a delete", () => hideObject(io, CROOKED, s3.current(BUCKET, OTHER)?.etag as string)],
-    ["the data plane's read", () => fetchS3Object(options, CROOKED, { method: "GET" })],
-    ["an archive's check", () => headArchiveKey(options, CROOKED)],
+    ["the end of a copy in parts", () => completeMultipartCopy(io, UNADDRESSABLE, "id", [], 0)],
+    ["a delete", () => hideObject(io, UNADDRESSABLE, s3.current(BUCKET, OTHER)?.etag as string)],
+    ["the data plane's read", () => fetchS3Object(options, UNADDRESSABLE, { method: "GET" })],
+    ["an archive's check", () => headArchiveKey(options, UNADDRESSABLE)],
   ];
   test.each(REQUESTS)("%s", async (_name, send) => {
     await expect(send()).rejects.toThrow();
@@ -146,14 +146,14 @@ describe("no request leaves for a key without a path", () => {
 describe("a listed key without a path, at a public root", () => {
   beforeEach(() => {
     s3.putObject(BUCKET, `${ROOT}a`, data);
-    s3.putObject(BUCKET, CROOKED, data);
+    s3.putObject(BUCKET, UNADDRESSABLE, data);
     s3.putObject(BUCKET, `${ROOT}z`, data);
   });
 
   test("the lock of its page: the others are locked, it is a failure, and no other object is asked for", async () => {
     const result = await applyObjectLockBatch(options, publicStorageRoot("nm098765"));
     expect(result).toMatchObject({ locked: 2, hasMore: false });
-    expect(result.failed.map((f) => f.key)).toEqual([CROOKED]);
+    expect(result.failed.map((f) => f.key)).toEqual([UNADDRESSABLE]);
     expect(result.failed[0]?.error).toContain("cannot be written as a path");
     expect(s3.current(BUCKET, `${ROOT}z`)?.lock).toBeDefined();
     expect(s3.log.filter((e) => e.key.startsWith("nm098700"))).toEqual([]);

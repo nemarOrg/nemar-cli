@@ -1128,7 +1128,7 @@ describe("before anything is changed", () => {
 describe("a staged file with a name NEMAR stores nothing under", () => {
   const RECORDING = text("a recording");
   const KEY = sha256Key(RECORDING);
-  const VICTIM = `nm098700/objects/${KEY}`;
+  const THEIRS = `nm098700/objects/${KEY}`;
   /** What S3 was asked about any key but the dataset's own, listings apart. */
   const elsewhere = () =>
     s3.log.filter(
@@ -1137,25 +1137,25 @@ describe("a staged file with a name NEMAR stores nothing under", () => {
         e.op !== "ListObjectsV2" &&
         ![FROM, TO, "prepublish/access-probe.txt"].some((own) => e.key.startsWith(own)),
     );
-  const expectVictimUntouched = () => {
-    expect(s3.versions(BUCKET, VICTIM)).toHaveLength(1);
-    expect(bytesAt(VICTIM)).toBe("another dataset's");
-    expect(at(VICTIM)?.lock).toBeUndefined();
+  const expectTheirsUntouched = () => {
+    expect(s3.versions(BUCKET, THEIRS)).toHaveLength(1);
+    expect(bytesAt(THEIRS)).toBe("another dataset's");
+    expect(at(THEIRS)?.lock).toBeUndefined();
     expect(elsewhere()).toEqual([]);
   };
   beforeEach(() => {
-    stage(VICTIM, text("another dataset's"));
+    stage(THEIRS, text("another dataset's"));
     stageData(text("one"));
   });
 
   test.each([
-    `objects/${KEY}/../../../${VICTIM}`,
-    `objects/../../${VICTIM}`,
-    `version/../../../${VICTIM}`,
-    `zarr/a.zarr/../../../../${VICTIM}`,
-    `nemar-derivatives/../../../${VICTIM}`,
-    `qa/../../../${VICTIM}`,
-    `archives/../../../${VICTIM}`,
+    `objects/${KEY}/../../../${THEIRS}`,
+    `objects/../../${THEIRS}`,
+    `version/../../../${THEIRS}`,
+    `zarr/a.zarr/../../../../${THEIRS}`,
+    `nemar-derivatives/../../../${THEIRS}`,
+    `qa/../../../${THEIRS}`,
+    `archives/../../../${THEIRS}`,
     "zarr/./x",
     "zarr/%2e%2E/x",
     "qa/..",
@@ -1169,19 +1169,19 @@ describe("a staged file with a name NEMAR stores nothing under", () => {
     expect(answer.body.error).toContain("administrator");
     expect(answer.body.error).not.toContain("nemar dataset push");
     expect(answer.body.error).not.toContain(name);
-    expectVictimUntouched();
+    expectTheirsUntouched();
     expect(s3.keys(BUCKET, TO)).toEqual([]);
     await expectDeniable();
     // Once it is gone, the depositor's next request goes through.
     s3.putDeleteMarker(BUCKET, `${FROM}${name}`);
     db.run("UPDATE publication_requests SET status = 'requested', denied_at = NULL");
     expectPromoted((await approveThrough()).last);
-    expectVictimUntouched();
+    expectTheirsUntouched();
   });
 
   test("it is looked for behind the first page, and in every call of a large check", async () => {
     for (let i = 0; i < 6; i++) stageData(text(`file ${i}`));
-    stage(`${FROM}zarr/z/../../../${VICTIM}`, RECORDING);
+    stage(`${FROM}zarr/z/../../../${THEIRS}`, RECORDING);
     s3.setPageSize(2);
     limits.requests = 1;
     let token: string | undefined;
@@ -1194,10 +1194,10 @@ describe("a staged file with a name NEMAR stores nothing under", () => {
     expect(token).toBeDefined();
     expect(last.body.code).toBe("promotion_file_name");
     expect(row().storage_location).toBe("prepublish");
-    expectVictimUntouched();
+    expectTheirsUntouched();
   });
 
-  test.each([`objects/${KEY}/../../../${VICTIM}`, `zarr/../../../${VICTIM}`])(
+  test.each([`objects/${KEY}/../../../${THEIRS}`, `zarr/../../../${THEIRS}`])(
     "%s that arrives while the others are copied stops it, and is not copied",
     async (name) => {
       s3.beforeOp("CopyObject", () => stage(`${FROM}${name}`, RECORDING));
@@ -1206,10 +1206,10 @@ describe("a staged file with a name NEMAR stores nothing under", () => {
       expect(answer.body.error).toContain("does not pass by itself");
       expect(answer.body.error).not.toContain(name);
       expect(record().stopped_key).toBe(`${FROM}${name}`);
-      expectVictimUntouched();
+      expectTheirsUntouched();
       s3.putDeleteMarker(BUCKET, `${FROM}${name}`);
       expectPromoted((await approveThrough()).last);
-      expectVictimUntouched();
+      expectTheirsUntouched();
     },
   );
 
@@ -1218,7 +1218,7 @@ describe("a staged file with a name NEMAR stores nothing under", () => {
     db.run(
       "UPDATE dataset_promotions SET finished_at = datetime('now', '-200 minutes'), started_at = datetime('now', '-201 minutes')",
     );
-    const names = [`objects/${KEY}/../../../${VICTIM}`, `zarr/../../../${VICTIM}`];
+    const names = [`objects/${KEY}/../../../${THEIRS}`, `zarr/../../../${THEIRS}`];
     for (const name of names) stage(`${FROM}${name}`, RECORDING);
     const late = stageData(text("late"));
     await withMailCapture(async (calls) => {
@@ -1232,7 +1232,7 @@ describe("a staged file with a name NEMAR stores nothing under", () => {
     expect(
       JSON.parse(record().late_kept as string).files.map((f: { public: string }) => f.public),
     ).toEqual(["unexpected", "unexpected"]);
-    expectVictimUntouched();
+    expectTheirsUntouched();
     for (const name of names) s3.putDeleteMarker(BUCKET, `${FROM}${name}`);
     expect(await checkLatePromotions(env())).toMatchObject({ kept: 0, checked: 1 });
   });

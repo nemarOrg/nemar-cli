@@ -9,6 +9,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   type StagedRoot,
+  StorageLocationError,
   promotionRoots,
   publicStorageRoot,
 } from "../../shared/storage-location.js";
@@ -490,7 +491,7 @@ describe("a staged file its public one does not answer for", () => {
 });
 
 describe("a staged file with a name NEMAR stores nothing under", () => {
-  const VICTIM = `nm098700/${DATA}`;
+  const THEIRS = `nm098700/${DATA}`;
   /** Everything the bucket was asked about a key outside the two roots, the listings apart. */
   const elsewhere = () =>
     w.s3.log.filter(
@@ -498,10 +499,10 @@ describe("a staged file with a name NEMAR stores nothing under", () => {
     );
 
   test.each([
-    `archives/../../../${VICTIM}`,
-    `archives/${ID}_v1.0.0.zip/../../../../${VICTIM}`,
-    `zarr/../../../${VICTIM}`,
-    `${DATA}/../../../../${VICTIM}`,
+    `archives/../../../${THEIRS}`,
+    `archives/${ID}_v1.0.0.zip/../../../../${THEIRS}`,
+    `zarr/../../../${THEIRS}`,
+    `${DATA}/../../../../${THEIRS}`,
     "zarr/./x",
     "zarr/%2e%2e/x",
     "objects/notes.txt",
@@ -511,8 +512,8 @@ describe("a staged file with a name NEMAR stores nothing under", () => {
     "archives/nm098766_v1.0.0.zip",
     "archives/old/v1.0.0.zip",
   ])("%s: it stays and is told, the others go, and nothing else is touched", async (name) => {
-    // The same bytes, so that a condition on the ETag would not save it.
-    w.s3.putObject(BUCKET, VICTIM, ONE);
+    // The same bytes, and so the same ETag.
+    w.s3.putObject(BUCKET, THEIRS, ONE);
     w.s3.putObject(BUCKET, `${from}${name}`, ONE);
     w.date(`${from}${name}`, Date.now() - 20 * DAY);
     await withMailCapture(async (calls) => {
@@ -525,7 +526,7 @@ describe("a staged file with a name NEMAR stores nothing under", () => {
       expect(mails(calls)[0]).toContain("NEMAR stores no file under such a name");
     });
     expect(elsewhere()).toEqual([]);
-    expect(w.s3.versions(BUCKET, VICTIM)).toHaveLength(1);
+    expect(w.s3.versions(BUCKET, THEIRS)).toHaveLength(1);
     expect(staged()).toEqual([name]);
     expect(JSON.parse(record().cleanup_kept as string).files).toMatchObject([
       { key: `${from}${name}`, public: "unexpected" },
@@ -785,7 +786,8 @@ describe("the fences", () => {
       ["prepublish/" as StagedRoot, `${from}${DATA}`],
       ["" as StagedRoot, `${from}${DATA}`],
     ] as const) {
-      await expect(deleteStagedFile(io, root, file(key))).rejects.toThrow();
+      // By the check itself, and not by what the request would run into after it.
+      await expect(deleteStagedFile(io, root, file(key))).rejects.toThrow(StorageLocationError);
     }
     expect(w.s3.log).toEqual([]);
     expect(await deleteStagedFile(io, source, file(`${from}${DATA}`))).toBe(true);
