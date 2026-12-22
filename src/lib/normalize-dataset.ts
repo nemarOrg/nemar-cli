@@ -377,25 +377,29 @@ export async function normalizeDatasetRepo(
     // This path writes to the public root with this machine's own keys, which no session policy
     // confines, so the server has to say that is where the dataset is stored.
     const place = (await requestUploadCredentials(datasetId)).s3;
-    const writesTo = objectsWirePrefix(publicStorageRoot(datasetId));
-    if (place.prefix !== writesTo) {
+    const writesTo = {
+      bucket: "nemar",
+      region: "us-east-2",
+      prefix: objectsWirePrefix(publicStorageRoot(datasetId)),
+    };
+    if (
+      place.bucket !== writesTo.bucket ||
+      place.region !== writesTo.region ||
+      place.prefix !== writesTo.prefix
+    ) {
       throw new Error(
-        `${datasetId} is stored at ${place.prefix}/, and --via-aws-cli writes only to ${writesTo}/, which is public. Nothing was uploaded. Run it without --via-aws-cli.`,
+        `${datasetId} is stored at s3://${place.bucket}/${place.prefix}/ in ${place.region}, and --via-aws-cli writes only to s3://${writesTo.bucket}/${writesTo.prefix}/ in ${writesTo.region}, which is public. Nothing was uploaded. Run it without --via-aws-cli.`,
       );
     }
     upload = awsCliUpload({
-      bucket: "nemar",
+      bucket: writesTo.bucket,
       datasetId,
-      region: "us-east-2",
+      region: writesTo.region,
       remoteUuid,
       workDir: join(datasetPath, ".."),
     });
     // No credentials passed: the same ambient AWS configuration that did the sync.
-    verify = s3HeadVerifier({
-      bucket: "nemar",
-      region: "us-east-2",
-      prefix: objectsWirePrefix(publicStorageRoot(datasetId)),
-    });
+    verify = s3HeadVerifier(writesTo);
   } else {
     const creds = await requestUploadCredentials(datasetId);
     // Ask S3 what these credentials can do before annexing anything. A refusal here
