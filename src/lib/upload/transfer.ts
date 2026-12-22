@@ -14,7 +14,7 @@ import chalk from "chalk";
 import ora, { type Ora } from "ora";
 import { annexKeyDeclaredSize, annexKeyFieldSize } from "../../../shared/annex-key.js";
 import type { UploaderPreflight } from "../../../shared/identifier-screen-report.js";
-import { StorageLocationError } from "../../../shared/storage-location.js";
+import { StorageLocationError, isStagedObjectsPrefix } from "../../../shared/storage-location.js";
 import { requestUploadCredentials } from "../api/data.js";
 import {
   type PreflightRecording,
@@ -111,6 +111,7 @@ import {
   planCopyBatches,
   renewRetryDelayMs,
   renewRetryLine,
+  renewedLeaseFor,
 } from "./s3-copy-session.js";
 import { type DatasetInfo, FAIL, type Step, ok } from "./types.js";
 
@@ -2482,7 +2483,10 @@ function openS3Remote(
       }
       if ("adopt" in preflight) {
         adoptUuid = preflight.adopt;
-        spinner.text = "Adopting the S3 remote an interrupted upload left (nothing was pushed)";
+        // Every first upload to staged storage adopts: the server wrote the marker (ADR 0194).
+        if (!isStagedObjectsPrefix(config.prefix)) {
+          spinner.text = "Adopting the S3 remote an interrupted upload left (nothing was pushed)";
+        }
       }
     }
     const s3Result = await configureS3Remote(absolutePath, config, credentials, undefined, {
@@ -2508,8 +2512,7 @@ function openS3Remote(
       credentials: lease.credentials,
       lease,
       renewLease: async () => {
-        const fresh = await requestUploadCredentials(datasetInfo.dataset_id);
-        return leaseFromResponse(toS3Credentials(fresh.credentials), fresh.credentials.expiration);
+        return renewedLeaseFor(creds.s3, await requestUploadCredentials(datasetInfo.dataset_id));
       },
       // STS credentials authenticate the request but do not identify its destination.
       // Include every effective annex S3 option so a resume against another environment,

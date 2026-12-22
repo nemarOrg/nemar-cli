@@ -1671,6 +1671,7 @@ jobs:
             test/upload-data-steps.unit.test.ts
             test/push-copy-renewal.test.ts
             test/dataset-push-cli.test.ts
+            test/prepublish-deposit-cli.test.ts
             test/sts-policy-canary.test.ts
             test/import-prepare-pin.test.ts
             test/exemplar-clone.test.ts

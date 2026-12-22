@@ -7,8 +7,9 @@
  * durable upload progress.
  */
 
+import type { UploadCredentialsResponse } from "../api/data.js";
 import { ApiError } from "../api/errors.js";
-import type { S3Credentials } from "../git-annex/s3-remote.js";
+import { type S3Credentials, toS3Credentials } from "../git-annex/s3-remote.js";
 
 /** Credentials plus the wall-clock instant (ms) they stop working. */
 export interface CredentialLease {
@@ -79,6 +80,39 @@ export function renewRetryLine(attempt: number, delayMs: number, error: unknown)
   const why = status === undefined ? "error" : status === 0 ? "no answer" : `HTTP ${status}`;
   const seconds = Math.round(delayMs / 1000);
   return `Credential renewal failed (${why}); retry ${attempt}/${RENEW_ATTEMPTS - 1} in ${seconds} s`;
+}
+
+/** Where a run copies to, as its first credentials named it. */
+export interface CopyPlace {
+  bucket: string;
+  region: string;
+  prefix: string;
+}
+
+/** The server stores the dataset somewhere else than when this run began. Final: a retry is told the same. */
+export class StorageMovedError extends Error {
+  constructor(from: CopyPlace, to: CopyPlace) {
+    super(
+      `the dataset's storage moved from s3://${from.bucket}/${from.prefix}/ to s3://${to.bucket}/${to.prefix}/ while this run was copying, so it stopped. Re-run the same command: it copies what is missing to the new place`,
+    );
+    this.name = "StorageMovedError";
+  }
+}
+
+/**
+ * A renewed lease for a copy to `place`, or a {@link StorageMovedError} when the new credentials are for
+ * another one. The remote and the size check of a running copy point at `place`, so credentials for
+ * somewhere else would fail every file, or send it where the server no longer looks.
+ */
+export function renewedLeaseFor(
+  place: CopyPlace,
+  fresh: UploadCredentialsResponse,
+): CredentialLease {
+  const { bucket, region, prefix } = fresh.s3;
+  if (bucket !== place.bucket || region !== place.region || prefix !== place.prefix) {
+    throw new StorageMovedError(place, fresh.s3);
+  }
+  return leaseFromResponse(toS3Credentials(fresh.credentials), fresh.credentials.expiration);
 }
 
 /** Stop after repeated expired-credential retries without a smaller pending set. */

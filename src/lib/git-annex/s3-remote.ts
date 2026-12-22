@@ -7,6 +7,7 @@
 
 import { join } from "node:path";
 import { AwsClient } from "aws4fetch";
+import { isStagedObjectsPrefix } from "../../../shared/storage-location.js";
 import { runCommand } from "./run-command.js";
 
 /**
@@ -316,6 +317,48 @@ export function awsCredentialEnv(credentials?: S3Credentials): Record<string, st
   };
 }
 
+/**
+ * The uuid a new remote on a staged prefix has to take: the one in the marker the server wrote there
+ * (ADR 0194). Upload credentials for a staged dataset may list only its own prefix, and an `initremote`
+ * that is told no uuid, or another one, lists the bucket, which they refuse. Nothing is adopted when this
+ * clone already has the remote; when the marker cannot be compared, the reason is the error, because
+ * going on could only end in that refusal.
+ */
+async function stagedMarkerUuid(
+  path: string,
+  config: S3RemoteConfig,
+  env: Record<string, string>,
+): Promise<{ adoptUuid?: string } | { error: string }> {
+  if (await annexRemoteExists(path, config.name)) return {};
+  const origin = await fetchOriginAnnexBranch(path);
+  const preflight = await preflightBucketAnnexUuid(path, {
+    bucket: config.bucket,
+    prefix: config.prefix,
+    region: config.region,
+    originAnnex: origin.state,
+    remoteName: config.name,
+    env: {
+      ...env,
+      ...(config.testEndpoint ? { [TEST_S3_ENDPOINT_ENV]: config.testEndpoint } : {}),
+    },
+    adoptWhenNothingPushed: true,
+  });
+  switch (preflight.kind) {
+    case "adopt":
+      return { adoptUuid: preflight.bucketUuid };
+    case "conflict":
+      return { error: preflight.detail };
+    case "unchecked":
+      return { error: `${preflight.reason}${origin.error ? ` (${origin.error})` : ""}` };
+    case "clear":
+      return preflight.bucketUuid === null
+        ? {
+            error: `NEMAR has not prepared s3://${config.bucket}/${config.prefix}/ for an upload (it has no annex-uuid marker). If running the command again does not help, write to support@nemar.org`,
+          }
+        : {}; // The branch just fetched records it: enabled, not initialized.
+  }
+}
+
 export async function configureS3Remote(
   path: string,
   config: S3RemoteConfig,
@@ -341,6 +384,13 @@ export async function configureS3Remote(
     warn(`Warning: could not set remote.origin.annex-ignore: ${configResult.stderr.trim()}`);
   }
 
+  let adoptUuid = options?.adoptUuid;
+  if (isStagedObjectsPrefix(config.prefix) && adoptUuid === undefined) {
+    const marker = await stagedMarkerUuid(path, config, env);
+    if ("error" in marker) return { success: false, error: marker.error };
+    adoptUuid = marker.adoptUuid;
+  }
+
   try {
     const { expectedS3Remote, verifyExpectedRemotes } = await import("./remote-verify.js");
     const configured = await initOrEnableSpecialRemote(
@@ -349,7 +399,7 @@ export async function configureS3Remote(
       configureS3RemoteArgs(config),
       env,
       warn,
-      options,
+      { adoptUuid },
     );
     if (!configured.success) return configured;
     // An existing remote was enabled (an upload resumed, a push from a clone): git-annex

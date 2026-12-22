@@ -59,6 +59,16 @@ Compaction has bought time twice and cannot fix this, because the policy still g
    Until then the bucket does not fully conform: it still holds private datasets that are not meant to be published or are past the window.
    The owner accepts that gap until 0.11.0, by which every unpublished dataset in the bucket has to be inside its window.
 
+## How a new deposit is stored (phase 3)
+
+- `PREPUBLISH_DEPOSITS_ENABLED` decides where a dataset is created, and nothing else; every later step reads the row.
+  Mirror imports and exemplars stay at `<id>/`.
+- Before any credential or URL for a staged dataset is issued, the Worker proves the prefix private, every time: the live policy holds the static entry, and an anonymous read of `prepublish/access-probe.txt`, an object the Worker has just confirmed with its own credentials, answers 403.
+  Any other answer, or none, refuses, and a creation is rolled back.
+  The object has to exist because S3 answers a stranger 403 for a missing key even in a public prefix.
+- Until promotion exists, every path that would make a staged dataset public refuses with `prepublish_not_promotable` before it changes anything.
+- The CLI accepts a remote under `prepublish/` only when a server answer names it, and stops a running copy when renewed credentials name another place.
+
 ## Consequences
 
 - The policy size no longer depends on how many private datasets exist, so neither creation nor publication can be refused by the cap.

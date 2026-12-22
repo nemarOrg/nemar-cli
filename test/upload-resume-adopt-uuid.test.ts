@@ -38,6 +38,9 @@ const CREDENTIALS: S3Credentials = {
   secretAccessKey: "dummySecretAccessKeyForAdoption",
   sessionToken: "dummy-upload-session",
 };
+const MOVED = "nm099935";
+/** How many credentials {@link MOVED} was answered. */
+let moves = 0;
 let scratch: ReturnType<typeof makeScratch>;
 let standin: S3Standin;
 let cli: IsolatedCli;
@@ -137,16 +140,23 @@ describe.skipIf(!HAVE_GIT_ANNEX)("adopting the S3 remote of an interrupted uploa
     mkdirSync(join(scratch.root, "origins"));
     standin = startS3Standin({ region: REGION });
     cli = startIsolatedCli(({ method, path }) => {
-      const id = /^\/datasets\/(nm09993[0-4])\/upload-credentials$/.exec(path)?.[1];
+      const id = /^\/datasets\/(nm09993[0-5])\/upload-credentials$/.exec(path)?.[1];
       if (!id || method !== "POST") return new Response(null, { status: 404 });
       return Response.json({
         credentials: {
           access_key_id: CREDENTIALS.accessKeyId,
           secret_access_key: CREDENTIALS.secretAccessKey,
           session_token: CREDENTIALS.sessionToken,
-          expiration: new Date(Date.now() + 2 * 3600_000).toISOString(),
+          // nm099935: a lease about to expire, and then one for another place.
+          expiration: new Date(
+            Date.now() + (id === MOVED && moves++ === 0 ? 5 * 60_000 : 2 * 3600_000),
+          ).toISOString(),
         },
-        s3: { bucket: BUCKET, region: REGION, prefix: `${id}/objects` },
+        s3: {
+          bucket: BUCKET,
+          region: REGION,
+          prefix: `${id === MOVED && moves > 1 ? "prepublish/" : ""}${id}/objects`,
+        },
       });
     });
     const configDir = cli.env().NEMAR_CONFIG_DIR as string;
@@ -269,6 +279,37 @@ describe.skipIf(!HAVE_GIT_ANNEX)("adopting the S3 remote of an interrupted uploa
         expect(stderr).toContain(`uuid=${uuid}, then git push origin git-annex, then re-run.`);
         expect(standin.keys(BUCKET, config.prefix).sort()).toEqual(keys);
         expect(standin.versions(BUCKET, marker)).toEqual(versions);
+      }),
+    120_000,
+  );
+
+  test(
+    "an upload whose renewed credentials name another place stops before it sends a file",
+    () =>
+      inEnv(async () => {
+        await git(
+          scratch.root,
+          ...["init", "-q", "--bare", "-b", "main", join(scratch.root, "origins", `${MOVED}.git`)],
+        );
+        const fresh = await uploadTree("moved-storage", MOVED);
+        const lines: string[] = [];
+        const write = process.stderr.write;
+        const log = console.log;
+        process.stderr.write = ((chunk: string | Uint8Array) => {
+          lines.push(String(chunk));
+          return true;
+        }) as typeof process.stderr.write;
+        console.log = (...args) => lines.push(args.map(String).join(" "));
+        try {
+          expect((await resume(fresh, MOVED)).status).toBe("fail");
+        } finally {
+          process.stderr.write = write;
+          console.log = log;
+        }
+        expect(moves).toBe(2);
+        expect(lines.join("\n")).toContain("the dataset's storage moved from");
+        expect(standin.keys(BUCKET, `${MOVED}/`)).toEqual([`${MOVED}/objects/annex-uuid`]);
+        expect(standin.keys(BUCKET, "prepublish/")).toEqual([]);
       }),
     120_000,
   );

@@ -197,6 +197,11 @@ export async function runE2ETest(options: {
         ctx.creds = await requestUploadCredentials(TEST_DATASET_ID);
         log(ctx, `S3 prefix: ${ctx.creds.s3.prefix}`);
 
+        // GitHub first: a remote on staged storage is set up only after origin was asked whether
+        // it records one already.
+        const sshUrl = `git@github.com:nemarDatasets/${TEST_DATASET_ID}.git`;
+        assertOk(await configureGitHubRemote(uploadDir, sshUrl), "configureGitHubRemote");
+
         assertOk(
           await configureS3Remote(
             uploadDir,
@@ -212,8 +217,6 @@ export async function runE2ETest(options: {
           "configureS3Remote",
         );
 
-        const sshUrl = `git@github.com:nemarDatasets/${TEST_DATASET_ID}.git`;
-        assertOk(await configureGitHubRemote(uploadDir, sshUrl), "configureGitHubRemote");
         log(ctx, "S3 + GitHub remotes configured");
       },
     },
@@ -228,6 +231,7 @@ export async function runE2ETest(options: {
           "nemar-s3",
           4,
           toS3Credentials(getCreds(ctx).credentials),
+          { fast: true },
         );
         assertOk(copyResult, "copyToAnnexRemote");
         log(ctx, `Files copied to S3: ${copyResult.filesCopied}`);
@@ -342,6 +346,7 @@ export async function runE2ETest(options: {
           "nemar-s3",
           4,
           toS3Credentials(ctx.creds.credentials),
+          { fast: true },
         );
         assertOk(copyResult, "copyToAnnexRemote (update)");
         log(ctx, `Update files copied to S3: ${copyResult.filesCopied}`);

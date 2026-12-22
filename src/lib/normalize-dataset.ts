@@ -374,6 +374,15 @@ export async function normalizeDatasetRepo(
         `${datasetId} has no ${remoteName} remote recorded in its git-annex branch, so there is no UUID to register keys against. Was this dataset ever uploaded?`,
       );
     }
+    // This path writes to the public root with this machine's own keys, which no session policy
+    // confines, so the server has to say that is where the dataset is stored.
+    const place = (await requestUploadCredentials(datasetId)).s3;
+    const writesTo = objectsWirePrefix(publicStorageRoot(datasetId));
+    if (place.prefix !== writesTo) {
+      throw new Error(
+        `${datasetId} is stored at ${place.prefix}/, and --via-aws-cli writes only to ${writesTo}/, which is public. Nothing was uploaded. Run it without --via-aws-cli.`,
+      );
+    }
     upload = awsCliUpload({
       bucket: "nemar",
       datasetId,

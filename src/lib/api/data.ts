@@ -106,6 +106,22 @@ export async function requestDownloadCredentials(
   );
 }
 
+/**
+ * Where the server says a dataset's objects are, for a caller that has no upload credentials, or why it
+ * did not say. The answer is the one that comes with download credentials, so it is there only for a
+ * private dataset and a signed-in person who may read it. A clone's own configuration is never an
+ * answer to this: it can be older than the server's.
+ */
+export async function askObjectsPlace(
+  datasetId: string,
+): Promise<{ place: DownloadCredentialsResponse["s3"] } | { unknown: string }> {
+  try {
+    return { place: (await requestDownloadCredentials(datasetId)).s3 };
+  } catch (error) {
+    return { unknown: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 export interface S3LockFailure {
   key: string;
   error: string;

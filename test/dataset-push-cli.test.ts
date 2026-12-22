@@ -55,18 +55,31 @@ let refuseCredentials = false;
 /** What the stand-in API names as the dataset's prefix, when not `<id>/objects`. */
 let answeredS3: Record<string, string> | null = null;
 
+/** Whether the stand-in API answers download credentials, whose prefix confirms a place. */
+let answerDownload = false;
+
+/** What each upload-credentials request is answered, in turn, before the usual answer. */
+const uploadAnswers: Array<{ minutes: number; prefix?: string }> = [];
+
 /** The stand-in API: upload credentials for any dataset; everything else is a 500. */
 function answer(req: RecordedRequest): Response {
-  const id = /^\/datasets\/([^/]+)\/upload-credentials$/.exec(req.path)?.[1];
-  if (req.method === "POST" && id && !refuseCredentials) {
+  const [, id, kind] = /^\/datasets\/([^/]+)\/(upload|download)-credentials$/.exec(req.path) ?? [];
+  const served = kind === "upload" ? !refuseCredentials : answerDownload;
+  if (req.method === "POST" && id && served) {
+    const next = kind === "upload" ? uploadAnswers.shift() : undefined;
     return Response.json({
       credentials: {
         access_key_id: DUMMY_AWS.AWS_ACCESS_KEY_ID,
         secret_access_key: DUMMY_AWS.AWS_SECRET_ACCESS_KEY,
         session_token: "standin-not-a-token",
-        expiration: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
+        expiration: new Date(Date.now() + (next?.minutes ?? 120) * 60 * 1000).toISOString(),
       },
-      s3: { bucket: BUCKET, region: REGION, prefix: `${id}/objects`, ...answeredS3 },
+      s3: {
+        bucket: BUCKET,
+        region: REGION,
+        prefix: next?.prefix ?? `${id}/objects`,
+        ...answeredS3,
+      },
     });
   }
   return Response.json({ error: "not stood in" }, { status: 500 });
@@ -348,13 +361,16 @@ describe("nemar dataset push (entry point)", () => {
     expect(await recorded()).toEqual([]);
     expect(standin.current(BUCKET, key)?.data.length).toBe(1000);
 
-    // No NEMAR credentials this time: the push copies with the environment's AWS keys.
+    // No upload credentials this time: the push copies with the environment's AWS keys, because the
+    // server still names the place this clone's remote stores to.
     refuseCredentials = true;
+    answerDownload = true;
     let r: Awaited<ReturnType<typeof push>>;
     try {
       r = await push(repo, [], DUMMY_AWS);
     } finally {
       refuseCredentials = false;
+      answerDownload = false;
     }
     expect(r.output).toContain("Falling back to environment credentials");
     expect(r.output).toContain("object sizes at the remote were NOT checked");
@@ -362,6 +378,61 @@ describe("nemar dataset push (entry point)", () => {
     // Recorded present only because it was sent: the short object was overwritten in full.
     expect(await recorded()).toEqual(["sub-01/a.edf"]);
     expect(standin.current(BUCKET, key)?.data.length).toBe(4000);
+  });
+
+  test.each([
+    ["the server does not answer", undefined, null, "not stood in"],
+    [
+      "the server names the staged place and the clone the public one",
+      undefined,
+      "prepublish/",
+      "fileprefix is",
+    ],
+    [
+      "the clone names the staged place and the server the public one",
+      "prepublish/",
+      "",
+      "fileprefix is prepublish/",
+    ],
+  ])("the environment's keys copy nothing when %s", async (_name, recorded, named, says) => {
+    const { repo, bare } = await dataset("fallback-unconfirmed", ["sub-01/a.edf"]);
+    const id = basename(bare, ".git");
+    await dataRemote(repo, bare, `${recorded ?? ""}${id}/objects/`);
+    const putsBefore = standin.opCount("PutObject");
+    refuseCredentials = true;
+    answerDownload = named !== null;
+    answeredS3 = named === null ? null : { prefix: `${named}${id}/objects` };
+    let r: Awaited<ReturnType<typeof push>>;
+    try {
+      r = await push(repo, [], DUMMY_AWS);
+    } finally {
+      refuseCredentials = false;
+      answerDownload = false;
+      answeredS3 = null;
+    }
+    expect(r.exitCode).toBe(1);
+    expect(r.output).toContain("NEMAR did not confirm that nemar-s3 is where this dataset is");
+    expect(r.output).toContain(says);
+    expect(r.output).toContain("Nothing was copied or pushed.");
+    expect(standin.opCount("PutObject")).toBe(putsBefore);
+    expect(await refOid(bare, "refs/heads/main")).toBeNull();
+  });
+
+  test("renewed credentials for another place stop the copy and say the storage moved", async () => {
+    const { repo, bare } = await dataset("moved-mid-copy", ["sub-01/a.edf"]);
+    const prefix = await dataRemote(repo, bare);
+    const putsBefore = standin.opCount("PutObject");
+    // The first lease is short, so the copy renews it before it sends anything.
+    uploadAnswers.push({ minutes: 5 }, { minutes: 120, prefix: `prepublish/${prefix}` });
+    const r = await push(repo);
+    expect(uploadAnswers).toEqual([]);
+    expect(r.exitCode).toBe(1);
+    expect(r.output).toContain(
+      `storage moved from s3://${BUCKET}/${prefix.slice(0, -1)}/ to s3://${BUCKET}/prepublish/${prefix.slice(0, -1)}/`,
+    );
+    expect(r.output).toContain("Re-run the same command");
+    expect(standin.opCount("PutObject")).toBe(putsBefore);
+    expect(await refOid(bare, "refs/heads/main")).toBeNull();
   });
 
   test("a send whose location log cannot be read back never offers to push git alone", async () => {

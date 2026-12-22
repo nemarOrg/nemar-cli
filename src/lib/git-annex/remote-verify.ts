@@ -21,7 +21,11 @@
  * remote and the mismatch, and nothing is verified.
  */
 
-import { objectsWirePrefix, publicStorageRoot } from "../../../shared/storage-location.js";
+import {
+  isStagedObjectsPrefix,
+  objectsWirePrefix,
+  publicStorageRoot,
+} from "../../../shared/storage-location.js";
 import { getDatasetIdFromRemote } from "./repo-state.js";
 import { runCommand } from "./run-command.js";
 import {
@@ -344,19 +348,42 @@ export function expectedOpenNeuroPublicRemote(openneuroId: string): ExpectedRemo
  * `s3-PUBLIC` it inherits from OpenNeuro (`on` and `ds` share the number). Empty for any other
  * origin, so nothing is vouched for by default there.
  *
- * `nemar-s3` is expected at the public root: a clone holds no server answer that says otherwise. A
- * caller that has one passes its own expectation, which replaces this one; without it, a remote at
- * `prepublish/` is refused, never vouched for.
+ * `nemar-s3` is expected at the public root unless the server names another place
+ * ({@link stagedPlaceFromServer}). A caller that holds a server answer passes its own expectation, which
+ * replaces this one.
  */
 export async function defaultExpectedRemotes(path: string): Promise<ExpectedRemotes> {
   const id = await getDatasetIdFromRemote(path);
-  if (!id || !/^(nm|on)\d{6}$/.test(id)) return {};
+  if (!id) return {};
+  const staged = await stagedPlaceFromServer(path, id);
+  if (staged) return expectedFromS3Config(staged);
+  if (!/^(nm|on)\d{6}$/.test(id)) return {};
   return {
     "nemar-s3": expectedNemarS3Remote(objectsWirePrefix(publicStorageRoot(id))),
     ...(id.startsWith("on")
       ? { "s3-PUBLIC": expectedOpenNeuroPublicRemote(`ds${id.slice(2)}`) }
       : {}),
   };
+}
+
+/**
+ * Where the server says the dataset is stored, when this clone records its `nemar-s3` under
+ * `prepublish/` and the server names a place there too; null otherwise. What the clone records only
+ * decides whether to ask: a place is never accepted because a clone names it, and a server that does not
+ * answer (nobody signed in, no access, a public dataset) leaves the remote refused.
+ */
+async function stagedPlaceFromServer(
+  path: string,
+  datasetId: string,
+): Promise<Pick<S3RemoteConfig, "bucket" | "prefix" | "region"> | null> {
+  const log = await remoteLogAt(path, "refs/heads/git-annex").catch(() => "");
+  const recordedStaged = uuidsNamedInRemoteLog(log, "nemar-s3").some((uuid) =>
+    isStagedObjectsPrefix(remoteLogFields(log, uuid)?.get("fileprefix") ?? ""),
+  );
+  if (!recordedStaged) return null;
+  const { askObjectsPlace } = await import("../api/data.js");
+  const answer = await askObjectsPlace(datasetId);
+  return "place" in answer && isStagedObjectsPrefix(answer.place.prefix) ? answer.place : null;
 }
 
 /**
@@ -582,18 +609,23 @@ export function wayForward(name: string): string {
 
 /**
  * What a copy with credentials expects: the dataset's `nemar-s3` ({@link expectedS3Remote} at
- * `nemar/<id>/objects`) with its bucket marker read using those credentials, for an `nm` or `on`
- * dataset `origin` names; nothing otherwise (the defaults then apply, without the marker). It has no
- * server answer, so it expects the public root; the paths that upload a deposit configure or vouch
- * for the remote from the backend's answer before they copy.
+ * `nemar/<id>/objects`, or the staged place the server names, {@link stagedPlaceFromServer}) with its
+ * bucket marker read using those credentials, for an `nm` or `on` dataset `origin` names; nothing
+ * otherwise (the defaults then apply, without the marker).
  */
 export async function expectedForCopy(
   path: string,
   credentialsEnv: Record<string, string> | undefined,
 ): Promise<ExpectedRemotes> {
   if (!credentialsEnv) return {};
+  // Nothing to vouch for, so nothing to ask the server before each batch of an upload.
+  const unverified = await unverifiedSpecialRemotes(path).catch(() => null);
+  if (unverified?.length === 0) return {};
   const id = await getDatasetIdFromRemote(path);
-  if (!id || !/^(nm|on)\d{6}$/.test(id)) return {};
+  if (!id) return {};
+  const staged = await stagedPlaceFromServer(path, id);
+  if (staged) return expectedFromS3Config(staged, credentialsEnv);
+  if (!/^(nm|on)\d{6}$/.test(id)) return {};
   return {
     "nemar-s3": expectedS3Remote(
       {

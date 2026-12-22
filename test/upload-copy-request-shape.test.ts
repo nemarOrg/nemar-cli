@@ -417,6 +417,9 @@ describe(`the backend names the place the data goes, on git-annex ${VERSION}`, (
     const own = `prepublish/${id}/objects/`;
     // The trailing slash is a form the server may send; the CLI uses one form.
     NAMED_PREFIX.set(id, own);
+    // The server writes the marker of a staged prefix before it answers credentials for it.
+    const uuid = crypto.randomUUID();
+    standin.putObject(BUCKET, `${own}annex-uuid`, new TextEncoder().encode(uuid));
     const outside = (entries: StandinLogEntry[]) =>
       entries
         .filter((e) => (e.op === "PutObject" || e.op === "ListObjectsV2") && !e.key.startsWith(own))
@@ -432,6 +435,7 @@ describe(`the backend names the place the data goes, on git-annex ${VERSION}`, (
     expect(outside(since(from))).toEqual([]);
     const remoteLog = await sh(dir, ["git", "show", "git-annex:remote.log"]);
     expect(remoteLog).toContain(` fileprefix=${own} `);
+    expect(remoteLog).toStartWith(`${uuid} `);
     const key = await sh(dir, ["git", "annex", "lookupkey", "sub-01/eeg/a.edf"]);
     expect(standin.current(BUCKET, `${own}${key}`)?.data.length).toBe(4096);
 

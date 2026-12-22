@@ -103,7 +103,11 @@ import {
 } from "../lib/admin-command.js";
 import { addCi } from "../lib/api/admin.js";
 import { getCurrentUser } from "../lib/api/auth.js";
-import { requestDownloadCredentials, requestUploadCredentials } from "../lib/api/data.js";
+import {
+  askObjectsPlace,
+  requestDownloadCredentials,
+  requestUploadCredentials,
+} from "../lib/api/data.js";
 import {
   type Collaborator,
   type Dataset,
@@ -374,6 +378,7 @@ import {
   credentialsReceivedLine,
   leaseFromResponse,
   renewRetryLine,
+  renewedLeaseFor,
 } from "../lib/upload/s3-copy-session.js";
 import {
   DEFAULT_UPLOAD_ANNEX_JOBS,
@@ -1014,16 +1019,21 @@ Examples:
       }
 
       // Steps 9 to 11: copy the data to S3, write the NEMAR metadata, save
-      const dataSteps = await runDataSteps({
-        absolutePath,
-        options,
-        dataFiles,
-        filesToUpload,
-        uploadProgress,
-        datasetInfo,
-        coAuthorEnrichment,
-        author,
-      });
+      // A local S3 stand-in, only when a test names one on this machine; unset in every real run.
+      const testEndpoint = loopbackTestEndpoint();
+      const dataSteps = await runDataSteps(
+        {
+          absolutePath,
+          options,
+          dataFiles,
+          filesToUpload,
+          uploadProgress,
+          datasetInfo,
+          coAuthorEnrichment,
+          author,
+        },
+        testEndpoint ? { testEndpoint } : {},
+      );
       if (dataSteps.status === "fail") process.exit(1);
       uploadProgress = dataSteps.value.progress;
 
@@ -3746,8 +3756,7 @@ async function copyDataWithLease(args: {
     jobs: args.jobs,
     lease: leaseFromResponse(toS3Credentials(creds.credentials), creds.credentials.expiration),
     renewLease: async () => {
-      const fresh = await requestUploadCredentials(datasetId);
-      return leaseFromResponse(toS3Credentials(fresh.credentials), fresh.credentials.expiration);
+      return renewedLeaseFor(creds.s3, await requestUploadCredentials(datasetId));
     },
     onCredentialsRenewed: (count, reason) => {
       spinner.info(`Renewed upload credentials (${reason}; renewal ${count})`);
@@ -6621,8 +6630,11 @@ Description:
   anywhere in it, are refused. At a terminal the command asks for what you
   leave out; without one it refuses, before anything is pushed.
 
-  S3 push uses temporary credentials from the NEMAR API. Falls back to
-  environment AWS credentials if not logged in.
+  S3 push uses temporary credentials from the NEMAR API. When those cannot
+  be had it uses the AWS credentials in the environment, but only if NEMAR
+  says where the dataset is stored and this clone's remote stores there.
+  That needs a sign-in and a private dataset you may read; otherwise the
+  push stops before it copies anything.
 
 Note:
   Direct push to main works for private datasets only. For public
@@ -6788,6 +6800,29 @@ Examples:
 
           if (pushCreds) {
             pushExpected = expectedFromS3Config(pushCreds.s3, awsCredentialEnv(s3Creds));
+          } else {
+            // The environment's keys are confined to no prefix, so a copy with them goes wherever this
+            // clone's remote points. A clone can be older than the server's record of where the dataset
+            // is, and the wrong one of its two places is public (ADR 0194), so the server is asked.
+            const named = pushDatasetId
+              ? await askObjectsPlace(pushDatasetId)
+              : { unknown: "no NEMAR dataset id could be read from the origin remote" };
+            const problem =
+              "place" in named
+                ? await listedPlaceProblem(cwd, remoteName, named.place)
+                : named.unknown;
+            if (problem) {
+              console.log(
+                chalk.red(
+                  `Error: NEMAR did not confirm that ${remoteName} is where this dataset is stored: ${problem}`,
+                ),
+              );
+              console.log(
+                "  Nothing was copied or pushed. Sign in with 'nemar auth login' and re-run, or push the git changes without the data with 'nemar dataset push --no-s3'.",
+              );
+              process.exit(1);
+            }
+            if ("place" in named) pushExpected = expectedFromS3Config(named.place);
           }
           // Before the first transfer, so a remote NEMAR will not vouch for stops the push
           // here rather than after hours of copying; a no-op on a git-annex without the gate.
@@ -6839,16 +6874,10 @@ Examples:
               spinner.warn(
                 `git-annex reported ${s3Result.filesCopied} file(s) copied to S3 (${remoteName}); object sizes at the remote were NOT checked`,
               );
-              // Say what happened, not a remedy that may not apply: a signed-in user whose
-              // credentials request failed does not need to sign in.
-              const why = !pushDatasetId
-                ? "no NEMAR dataset id could be read from the origin remote"
-                : isAuthenticated()
-                  ? "NEMAR's upload credentials could not be obtained (see above)"
-                  : "this shell has no NEMAR sign-in (run 'nemar auth login')";
+              // Only a signed-in person gets here: the server named this dataset's place above.
               console.log(
                 chalk.yellow(
-                  `  The size check lists the remote only with upload credentials from NEMAR, and this push used AWS credentials from the environment because ${why}. Run 'nemar dataset push' again once that is resolved to have the sizes checked.`,
+                  "  The size check lists the remote only with upload credentials from NEMAR, and this push used AWS credentials from the environment because NEMAR's upload credentials could not be obtained (see above). Run 'nemar dataset push' again once that is resolved to have the sizes checked.",
                 ),
               );
             }
