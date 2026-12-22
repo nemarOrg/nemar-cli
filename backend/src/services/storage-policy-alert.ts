@@ -1,7 +1,7 @@
 /**
  * Admin alerts about the shared S3 bucket policy (#2497, ADR 0145).
  *
- * Seven conditions, each logged with a stable tag every time and mailed to
+ * Eight conditions, each logged with a stable tag every time and mailed to
  * the admins at most once a day:
  *
  *  - `near_cap`: a policy write left it above 80% of AWS's 20,480-byte cap,
@@ -20,7 +20,10 @@
  *    the closed entry does not fit beside the dataset carve-outs;
  *  - `derivatives_rewrite_failed`: the rewrite after a license-tier change
  *    failed for another reason (S3, D1, a lost update), naming the first
- *    dataset of the day, one daily stamp.
+ *    dataset of the day, one daily stamp;
+ *  - `prepublish_exposed`: a credential or URL for unpublished data was refused
+ *    because `prepublish/` was shown not to be private (ADR 0194). A proof that
+ *    got no answer is not this.
  *
  * Each condition has its own daily key, so one never silences another.
  *
@@ -68,7 +71,8 @@ export type StoragePolicyAlert =
   | { condition: "rollback_incomplete"; datasetId: string; leftovers: string[] }
   | { condition: "derivatives_closed"; bytes: number; exactBytes: number; capBytes: number }
   | { condition: "derivatives_full"; bytes: number; capBytes: number }
-  | { condition: "derivatives_rewrite_failed"; datasetId: string; reason: string };
+  | { condition: "derivatives_rewrite_failed"; datasetId: string; reason: string }
+  | { condition: "prepublish_exposed"; reason: string };
 
 function alertKey(alert: StoragePolicyAlert): string {
   if (alert.condition === "rollback_incomplete") return `rollback_incomplete:${alert.datasetId}`;
@@ -139,6 +143,16 @@ function describe(alert: StoragePolicyAlert): {
           `The rewrite failed: ${alert.reason}.`,
           "The tier is stored; the policy keeps its previous derivative entries until the next policy write. Run nemar admin storage policy rewrite once the cause is fixed.",
           "This alert is sent at most once a day: license-tier changes of other datasets may also have failed since then without a mail (search the logs for `[bucket-policy:derivatives]`). `nemar admin storage policy rewrite` rebuilds every dataset's entries from D1, so one run corrects them all.",
+        ],
+      };
+    case "prepublish_exposed":
+      return {
+        subject: "[NEMAR] ALERT: the storage of unpublished data is not private",
+        headline: "prepublish/ is not private, so uploads of unpublished data are refused",
+        lines: [
+          `What the check found: ${alert.reason}.`,
+          "NEMAR issues no credentials or upload URLs for data under prepublish/ until this is corrected; data stored there already may be readable by anyone.",
+          "Run nemar admin storage policy rewrite, which puts the prepublish/* entry back, then read the bucket policy for any other statement that allows public reads.",
         ],
       };
     case "rollback_incomplete":

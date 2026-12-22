@@ -27,6 +27,7 @@ import { policyWriteContext } from "../src/services/storage-policy-alert";
 import { hashApiKey } from "../src/services/token";
 import { issueSession } from "../src/services/web-session";
 import type { Bindings } from "../src/types/bindings";
+import { CAPTURE_EMAIL, sendsTo, withMailCapture } from "./helpers/cloudflare-email";
 import { freshDb, realD1 } from "./helpers/d1";
 import {
   type S3ManifestStandin,
@@ -37,6 +38,7 @@ import {
 const BUCKET = "nemar";
 const OWNER_KEY = "prepub-owner-key-0123456789abcdef0123456789abcdef01";
 const ADMIN_KEY = "prepub-admin-key-0123456789abcdef0123456789abcdef01";
+const ADMIN_MAIL = "prepub-admin@example.org";
 const PROBE = "/prepublish/access-probe.txt";
 const STATIC_ENTRY = "arn:aws:s3:::nemar/prepublish/*";
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -45,6 +47,10 @@ let db: Database;
 let s3: S3ManifestStandin;
 let github: Server;
 let githubLog: string[];
+/** Run when the GitHub stand-in creates a repository. */
+let onRepoCreated: () => void;
+/** EZID, the DOI registrar: the status it holds, and each status it was asked to set. */
+let ezidStatuses: string[];
 let ownerId: number;
 let sessionPolicies: Array<{ Statement: Array<Record<string, unknown>> }>;
 let logged: string[];
@@ -82,6 +88,7 @@ beforeEach(async () => {
   s3.enforceBucketPolicy();
   s3.setBucketPolicy(buildPublicAccessPolicy(BUCKET, ["nm000111"]));
   githubLog = [];
+  onRepoCreated = () => {};
   github = Bun.serve({
     port: 0,
     async fetch(req) {
@@ -89,6 +96,7 @@ beforeEach(async () => {
       githubLog.push(`${req.method} ${path}`);
       if (req.method === "POST" && path === "/orgs/nemarDatasets/repos") {
         const { name } = (await req.json()) as { name: string };
+        onRepoCreated();
         return Response.json(
           {
             name,
@@ -107,8 +115,16 @@ beforeEach(async () => {
   (globalThis as { NEMAR_GITHUB_API_URL?: string }).NEMAR_GITHUB_API_URL =
     `http://127.0.0.1:${github.port}`;
   sessionPolicies = [];
+  ezidStatuses = [];
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.hostname === "ezid.cdlib.org") {
+      const sent = await new Request(input, init).text();
+      const status = /_status: *(\w+)/.exec(sent)?.[1];
+      if (status) ezidStatuses.push(status);
+      const id = decodeURIComponent(url.pathname.replace("/id/", ""));
+      return new Response(`success: ${id}\n_status: ${status ?? "reserved"}\n`, { status: 200 });
+    }
     if (!/^sts\.[a-z0-9-]+\.amazonaws\.com$/.test(url.hostname)) return realFetch(input, init);
     sessionPolicies.push(JSON.parse(url.searchParams.get("Policy") ?? "null"));
     return new Response(
@@ -143,6 +159,15 @@ function env(enabled = true): Bindings {
     AWS_SECRET_ACCESS_KEY: "standin-secret-never-real",
     S3_ENDPOINT_URL: s3.url,
     GITHUB_ADMIN_PAT: "ghp_standin_only_never_real",
+    EZID_SANDBOX_USERNAME: "apitest",
+    EZID_SANDBOX_PASSWORD: "apitest",
+    EZID_USERNAME: "standin",
+    EZID_PASSWORD: "standin",
+    NEMAR_WEBHOOK_TOKEN: "standin-webhook-token",
+    DEV_ADMIN_NOTIFICATIONS: "1",
+    DEV_EMAIL_ALLOWLIST: ADMIN_MAIL,
+    EMAIL: CAPTURE_EMAIL,
+    FROM_EMAIL: "NEMAR <noreply@nemar.org>",
     ...(enabled ? { PREPUBLISH_DEPOSITS_ENABLED: "1" } : {}),
   } as Bindings;
 }
@@ -159,7 +184,12 @@ interface Answer {
 async function post(
   path: string,
   body: unknown,
-  opts: { enabled?: boolean; version?: string | null; key?: string } = {},
+  opts: {
+    enabled?: boolean;
+    version?: string | null;
+    key?: string;
+    headers?: Record<string, string>;
+  } = {},
 ): Promise<Answer> {
   const version = opts.version === undefined ? "0.10.80" : opts.version;
   const res = await worker.fetch(
@@ -169,6 +199,7 @@ async function post(
         Authorization: `Bearer ${opts.key ?? OWNER_KEY}`,
         "Content-Type": "application/json",
         ...(version === null ? {} : { "X-CLI-Version": version }),
+        ...opts.headers,
       },
       body: JSON.stringify(body),
     }),
@@ -234,11 +265,14 @@ describe("creating a dataset with the switch on", () => {
     );
     expect(policyPuts()).toBe(0);
     expect(policy()).toEqual(before);
-    // The proof: the probe was stored and read by the Worker, then refused to a stranger.
+    // The proof: the probe was stored and read by the Worker, then refused to a stranger. Once before
+    // the id was claimed, and again before the URL was issued.
     const probe = s3.log.filter((r) => r.path === PROBE);
     expect(probe.map((r) => [r.method, r.signed, r.status])).toEqual([
       ["HEAD", true, 404],
       ["PUT", true, 200],
+      ["HEAD", true, 200],
+      ["GET", false, 403],
       ["HEAD", true, 200],
       ["GET", false, 403],
     ]);
@@ -330,22 +364,77 @@ describe("the prefix is not proven private: nothing is issued", () => {
     ],
   ];
 
-  test.each(FAULTS)("create, %s: rolled back", async (_name, fault, reason) => {
+  const tagged = (reason: string) =>
+    logged.some((l) => l.startsWith("[prepublish:not-private]") && l.includes(reason));
+
+  test.each(FAULTS)("create, %s: 503 before anything is claimed", async (_name, fault, reason) => {
     fault();
     const { status, body } = await create("Unproven");
-    expect(status).toBe(500);
-    expect(body).toMatchObject({
-      error: "Failed to secure dataset storage",
-      code: "prepublish_not_private",
-      rolled_back: true,
-    });
-    expect(body.upload_urls).toBeUndefined();
+    expect(status).toBe(503);
+    expect(body).toMatchObject({ code: "prepublish_not_private" });
+    expect(body.message).toStartWith("No dataset was created. ");
+    expect(body.dataset_id).toBeUndefined();
     expect(rowsOf("datasets")).toBe(0);
-    expect(rowsOf("user_s3_permissions")).toBe(0);
-    expect(githubLog).toContain(`DELETE /repos/nemarDatasets/${body.dataset_id}`);
-    expect(logged.some((l) => l.startsWith("[prepublish:not-private]") && l.includes(reason))).toBe(
-      true,
-    );
+    expect(githubLog).toEqual([]);
+    expect(tagged(reason)).toBe(true);
+  });
+
+  test.each(FAULTS)(
+    "create, %s after the id is claimed: rolled back",
+    async (_n, fault, reason) => {
+      onRepoCreated = () => {
+        fault();
+        // The first proof stored the probe; the faults about storing it need it gone.
+        s3.remove(PROBE);
+      };
+      const { status, body } = await create("Unproven");
+      expect(status).toBe(500);
+      expect(body).toMatchObject({
+        error: "Failed to secure dataset storage",
+        code: "prepublish_not_private",
+        rolled_back: true,
+      });
+      expect(body.upload_urls).toBeUndefined();
+      expect(rowsOf("datasets")).toBe(0);
+      expect(rowsOf("user_s3_permissions")).toBe(0);
+      expect(githubLog).toContain(`DELETE /repos/nemarDatasets/${body.dataset_id}`);
+      expect(tagged(reason)).toBe(true);
+    },
+  );
+
+  /** The two faults that show the prefix open; every other one is a question without an answer. */
+  const EXPOSED = [
+    "the policy lacks the static entry",
+    "there is no policy",
+    "a stranger can read the probe",
+  ];
+
+  test.each(FAULTS)("%s: who is told, and what", async (name, fault, reason) => {
+    addDataset("xx090500", "prepublish");
+    fault();
+    const exposed = EXPOSED.includes(name);
+    await withMailCapture(async (sent) => {
+      for (const ask of [
+        () => post("/datasets/xx090500/upload-credentials", {}),
+        () => post("/datasets/xx090500/download-credentials", {}),
+        () => create("Another one"),
+      ]) {
+        const { status, body } = await ask();
+        expect(status).toBe(503);
+        if (exposed) {
+          expect(body.message).toContain("trying again before then will not help");
+          expect(body.message).not.toContain("Try again in a few minutes");
+        } else {
+          expect(body.message).toContain("Try again in a few minutes");
+        }
+      }
+      // One mail a day, whichever dataset asked.
+      const mails = sendsTo(sent, ADMIN_MAIL);
+      expect(mails.map((m) => m.subject)).toEqual(
+        exposed ? ["[NEMAR] ALERT: the storage of unpublished data is not private"] : [],
+      );
+      if (exposed) expect(JSON.stringify(mails[0])).toContain(reason);
+    });
   });
 
   const ISSUERS: Array<[string, (id: string) => Promise<Answer>]> = [
@@ -517,6 +606,26 @@ describe("upload credentials for a staged dataset", () => {
     expect(stored.filter((r) => r.status === 200)).toHaveLength(1);
   });
 
+  test("a marker whose write S3 answers 409 is read again, and one that is there is kept", async () => {
+    addDataset("xx090500", "prepublish");
+    const marker = "/prepublish/xx090500/objects/annex-uuid";
+    s3.setFixedStatus(marker, 409, "PUT", { code: "ConditionalRequestConflict", requestId: "r1" });
+    // Nobody else's marker is there: nothing is issued.
+    expect((await post("/datasets/xx090500/upload-credentials", {})).status).toBe(502);
+    expect(sessionPolicies).toEqual([]);
+    // The other writer's lands while this write is refused.
+    const theirs = "11111111-2222-4333-8444-555555555555";
+    const stubbed = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = input instanceof Request ? input : new Request(String(input), init);
+      const res = await stubbed(req);
+      if (new URL(req.url).pathname === marker && req.method === "PUT") s3.put(marker, theirs);
+      return res;
+    }) as typeof fetch;
+    expect((await post("/datasets/xx090500/upload-credentials", {})).status).toBe(200);
+    expect(new TextDecoder().decode(s3.objects.get(marker)?.body)).toBe(theirs);
+  });
+
   test("a marker that cannot be written issues nothing", async () => {
     addDataset("xx090500", "prepublish");
     s3.setFixedStatus("/prepublish/xx090500/objects/annex-uuid", 500, "PUT");
@@ -545,8 +654,17 @@ describe("a staged dataset cannot be made public before promotion", () => {
     expect(snapshot()).toEqual(before);
     expect(githubLog.filter((l) => !l.startsWith("GET "))).toEqual([]);
     expect(policyPuts()).toBe(0);
+    expect(ezidStatuses).toEqual([]);
     return answer;
   }
+
+  /** What the central workflow sends when a version tag was pushed. */
+  const versionWebhook = () =>
+    post(
+      "/webhooks/publish-version-doi",
+      { dataset_id: ID, version: "1.0.0", release_url: "https://github.invalid/r" },
+      { headers: { "X-Webhook-Token": "standin-webhook-token" } },
+    );
 
   const request = (status = "requested") =>
     db
@@ -603,6 +721,56 @@ describe("a staged dataset cannot be made public before promotion", () => {
       expect(status).toBe(dry_run ? 200 : 409);
       expect(body.visibility).toMatchObject({ status: "failed", stage: "not_promotable" });
     });
+  });
+
+  describe.each(["prepublish", "promoting"])("its DOIs, at %s", (location) => {
+    beforeEach(() =>
+      addDataset(ID, location, {
+        is_sandbox: 0,
+        concept_doi: "10.5072/FK2NEMAR.NM000779",
+        ezid_status: "reserved",
+        zenodo_concept_id: "123",
+      }),
+    );
+
+    test.each([
+      ["concept", { sandbox: true, skip_enrichment_check: true }],
+      ["publish", { version: "1.0.0", release_url: "https://github.invalid/r", sandbox: true }],
+      ["update", { status: "public" }],
+    ])("the administrator's doi/%s: 409", async (route, body) => {
+      const answer = await expectRefusedUntouched(() =>
+        post(`/admin/datasets/${ID}/doi/${route}`, body, { key: ADMIN_KEY }),
+      );
+      expect(answer.status).toBe(409);
+      expect(answer.body.code).toBe("prepublish_not_promotable");
+    });
+
+    test("the version webhook: skipped, so the workflow does not fail", async () => {
+      const { status, body } = await expectRefusedUntouched(versionWebhook);
+      expect(status).toBe(200);
+      expect(body).toMatchObject({ skipped: true, code: "prepublish_not_promotable" });
+      expect(rowsOf("manifest_jobs")).toBe(0);
+    });
+  });
+
+  test("a private dataset at its public root gets no version DOI either; a public one goes on", async () => {
+    addDataset(ID, "public", { is_sandbox: 0, concept_doi: "10.5072/FK2NEMAR.NM000779" });
+    const refused = await expectRefusedUntouched(versionWebhook);
+    expect(refused).toMatchObject({ status: 200, body: { skipped: true } });
+    expect(refused.body.error).toContain("not public");
+    db.query("UPDATE datasets SET visibility = 'public', concept_doi = NULL").run();
+    expect((await versionWebhook()).body.error).toContain("No concept DOI exists");
+  });
+
+  test("at its public root, doi/update still makes a reserved DOI public", async () => {
+    addDataset(ID, "public", { concept_doi: "10.5072/FK2NEMAR.NM000779", ezid_status: "reserved" });
+    const { status } = await post(
+      `/admin/datasets/${ID}/doi/update`,
+      { status: "public" },
+      { key: ADMIN_KEY },
+    );
+    expect(status).toBe(200);
+    expect(ezidStatuses).toEqual(["public"]);
   });
 
   test("the visibility service itself refuses public, for a caller that forgot to ask", async () => {

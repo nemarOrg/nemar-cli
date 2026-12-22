@@ -25,7 +25,9 @@ import {
   fetchS3Object,
   fetchSignedNoStore,
   getBucketPolicy,
+  s3OptionsFromEnv,
 } from "./s3.js";
+import { notifyStoragePolicyAlert } from "./storage-policy-alert.js";
 
 /**
  * The first CLI that stores a dataset where the server says. An older one builds `<id>/objects`
@@ -47,9 +49,17 @@ export function newDepositLocation(
   return env.PREPUBLISH_DEPOSITS_ENABLED === "1" ? "prepublish" : "public";
 }
 
-/** `prepublish/` was not shown to be private, so nothing that writes or reads there is issued. */
+/**
+ * `prepublish/` was not shown to be private, so nothing that writes or reads there is issued.
+ * `exposed` is true when it was shown to be open (no entry in the policy, or a stranger's read was
+ * answered 200), which an administrator has to correct; false when a request had no usable answer,
+ * which the next attempt may well get.
+ */
 export class PrepublishNotPrivateError extends Error {
-  constructor(reason: string) {
+  constructor(
+    readonly reason: string,
+    readonly exposed = false,
+  ) {
     super(`the storage of unpublished data could not be shown to be private: ${reason}`);
     this.name = "PrepublishNotPrivateError";
   }
@@ -122,6 +132,7 @@ export async function assertPrepublishPrivate(options: PresignedUrlOptions): Pro
   if (!excludesPrepublish(policy, options.bucket)) {
     throw new PrepublishNotPrivateError(
       `the bucket policy does not exclude ${PREPUBLISH_SEGMENT}/ from public read`,
+      true,
     );
   }
   await ensureProbeObject(options);
@@ -134,6 +145,7 @@ export async function assertPrepublishPrivate(options: PresignedUrlOptions): Pro
   if (anonymous !== 403) {
     throw new PrepublishNotPrivateError(
       `an anonymous read of the probe object answered ${anonymous}, not 403`,
+      anonymous === 200,
     );
   }
 }
@@ -142,21 +154,35 @@ export async function assertPrepublishPrivate(options: PresignedUrlOptions): Pro
 export interface NotPrivateRefusal {
   error: string;
   code: "prepublish_not_private";
-  dataset_id: string;
+  /** Absent when the refusal came before any id was claimed. */
+  dataset_id?: string;
   message: string;
 }
 
-/** The refusal of a failed proof, logged with its tag. */
-export function prepublishNotPrivateRefusal(datasetId: string, err: unknown): NotPrivateRefusal {
+/**
+ * The refusal of a failed proof, logged with its tag. When the storage was shown to be open the
+ * administrators are told, at most once a day, and the depositor is not told to retry: only an
+ * administrator can end that. `datasetId` is null before one is claimed.
+ */
+export async function prepublishNotPrivateRefusal(
+  env: Bindings,
+  datasetId: string | null,
+  err: unknown,
+): Promise<NotPrivateRefusal> {
   console.error(
-    `${PREPUBLISH_NOT_PRIVATE_TAG} ${datasetId}: ${err instanceof Error ? err.message : String(err)}`,
+    `${PREPUBLISH_NOT_PRIVATE_TAG} ${datasetId ?? "a new dataset"}: ${err instanceof Error ? err.message : String(err)}`,
   );
+  const exposed = err instanceof PrepublishNotPrivateError && err.exposed;
+  if (exposed) {
+    await notifyStoragePolicyAlert(env, { condition: "prepublish_exposed", reason: err.reason });
+  }
   return {
     error: "Failed to secure dataset storage",
     code: "prepublish_not_private",
-    dataset_id: datasetId,
-    message:
-      "NEMAR could not confirm that the storage for unpublished data is private, so it gave no access to it. Retry shortly; if this comes back, write to support@nemar.org.",
+    ...(datasetId === null ? {} : { dataset_id: datasetId }),
+    message: exposed
+      ? "The storage for unpublished data is not private at the moment, so NEMAR gave no access to it. A NEMAR administrator has to correct this, and trying again before then will not help. Write to support@nemar.org to ask when it is done."
+      : "NEMAR could not confirm that the storage for unpublished data is private, so it gave no access to it. Try again in a few minutes; if this comes back, write to support@nemar.org.",
   };
 }
 
@@ -165,15 +191,15 @@ export function prepublishNotPrivateRefusal(datasetId: string, err: unknown): No
  * whose carve-out was written when it was created, or a staged one just proven private.
  */
 export async function refuseUnlessStagedIsPrivate(
-  options: PresignedUrlOptions,
+  env: Bindings,
   root: StorageRoot,
 ): Promise<NotPrivateRefusal | null> {
   if (!isPrepublishRoot(root)) return null;
   try {
-    await assertPrepublishPrivate(options);
+    await assertPrepublishPrivate(s3OptionsFromEnv(env));
     return null;
   } catch (err) {
-    return prepublishNotPrivateRefusal(storageRootDatasetId(root), err);
+    return prepublishNotPrivateRefusal(env, storageRootDatasetId(root), err);
   }
 }
 
@@ -184,7 +210,9 @@ export async function refuseUnlessStagedIsPrivate(
  * it finds, as it does for an interrupted upload (ADR 0185).
  *
  * Read before it is written, and written only if still absent (`If-None-Match: *`), so of two
- * requests at once the second keeps the first's marker. No newline: git-annex compares the whole object.
+ * requests at once the second keeps the first's marker. S3 answers the second 412, or 409 when the two
+ * writes overlap and neither has won yet; after a 409 the marker is read again, and one that is there is
+ * the answer. No newline: git-annex compares the whole object.
  */
 export async function ensureAnnexMarker(
   options: PresignedUrlOptions,
@@ -197,12 +225,14 @@ export async function ensureAnnexMarker(
   }
   const key = annexMarkerKey(root);
   const signal = () => AbortSignal.timeout(PROOF_TIMEOUT_MS);
-  const read = await fetchS3Object(options, key, { method: "HEAD", signal: signal() });
-  await read.body?.cancel();
-  if (read.status === 200) return;
-  if (read.status !== 404) {
-    throw new Error(`reading the git-annex marker answered HTTP ${read.status}`);
-  }
+  const head = async () => {
+    const read = await fetchS3Object(options, key, { method: "HEAD", signal: signal() });
+    await read.body?.cancel();
+    return read.status;
+  };
+  const before = await head();
+  if (before === 200) return;
+  if (before !== 404) throw new Error(`reading the git-annex marker answered HTTP ${before}`);
   const response = await fetch(
     await createS3Client(options).sign(buildPublicObjectUrl(options, key), {
       method: "PUT",
@@ -212,6 +242,7 @@ export async function ensureAnnexMarker(
     { signal: signal() },
   );
   await response.body?.cancel();
+  if (response.status === 409 && (await head()) === 200) return;
   if (response.status !== 200 && response.status !== 412) {
     throw new Error(`storing the git-annex marker answered HTTP ${response.status}`);
   }

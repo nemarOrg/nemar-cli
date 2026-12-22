@@ -44,7 +44,6 @@ import type { CollaboratorReconcileResult } from "../../services/github/collabor
 import { preflightRecording, takePreflight } from "../../services/identifier-preflight";
 import {
   PREPUBLISH_MIN_CLI_VERSION,
-  PREPUBLISH_NOT_PRIVATE_TAG,
   PrepublishNotPrivateError,
   assertPrepublishPrivate,
   ensureAnnexMarker,
@@ -653,7 +652,7 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
           await secureDatasetStorage(c.env, root);
         } catch (s3Error) {
           if (s3Error instanceof PrepublishNotPrivateError) {
-            return c.json(prepublishNotPrivateRefusal(datasetId, s3Error), 503);
+            return c.json(await prepublishNotPrivateRefusal(c.env, datasetId, s3Error), 503);
           }
           const s3Msg = s3Error instanceof Error ? s3Error.message : String(s3Error);
           console.error(`Failed to mark resumed dataset ${datasetId} private:`, s3Msg);
@@ -709,6 +708,14 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
       if (staged) {
         const tooOld = refuseOldCli(c, PREPUBLISH_MIN_CLI_VERSION);
         if (tooOld) return tooOld;
+        // Before an id is claimed and a repository created, so that a prefix which is not private
+        // costs neither. It is proven again below, when the first URL is about to be issued.
+        try {
+          await assertPrepublishPrivate(s3OptionsFromEnv(c.env));
+        } catch (error) {
+          const refusal = await prepublishNotPrivateRefusal(c.env, null, error);
+          return c.json({ ...refusal, message: `No dataset was created. ${refusal.message}` }, 503);
+        }
       }
 
       // Bucket-policy headroom BEFORE anything is claimed or created (#2497). A
@@ -940,12 +947,13 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
         await secureDatasetStorage(c.env, root);
       } catch (s3Error) {
         const s3Msg = s3Error instanceof Error ? s3Error.message : String(s3Error);
-        const notPrivate = s3Error instanceof PrepublishNotPrivateError;
-        console.error(
-          notPrivate
-            ? `${PREPUBLISH_NOT_PRIVATE_TAG} ${datasetId}: ${s3Msg}`
-            : `Failed to mark new dataset ${datasetId} private: ${s3Msg}`,
-        );
+        const notPrivate =
+          s3Error instanceof PrepublishNotPrivateError
+            ? await prepublishNotPrivateRefusal(c.env, datasetId, s3Error)
+            : null;
+        if (!notPrivate) {
+          console.error(`Failed to mark new dataset ${datasetId} private: ${s3Msg}`);
+        }
         const leftovers = await rollBackNewDataset(
           c.env,
           datasetId,
@@ -956,12 +964,12 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
         return c.json(
           {
             error: "Failed to secure dataset storage",
-            ...(notPrivate ? { code: "prepublish_not_private" } : {}),
+            ...notPrivate,
             dataset_id: datasetId,
             rolled_back: leftovers.length === 0,
             note:
               leftovers.length === 0
-                ? "The dataset's S3 storage could not be marked private, so the dataset was not created and nothing was uploaded. Retry `nemar dataset upload`; an administrator should check the bucket policy if this persists."
+                ? `The dataset's S3 storage could not be marked private, so the dataset was not created and nothing was uploaded.${notPrivate ? "" : " Retry `nemar dataset upload`; an administrator should check the bucket policy if this persists."}`
                 : `The dataset's S3 storage could not be marked private, so nothing was uploaded, and the rollback could not remove: ${leftovers.join(", ")}. Administrators have been notified.`,
           },
           500,
@@ -1190,7 +1198,7 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
       }
 
       const root = storageRootOf(dataset);
-      const notPrivate = await refuseUnlessStagedIsPrivate(s3OptionsFromEnv(c.env), root);
+      const notPrivate = await refuseUnlessStagedIsPrivate(c.env, root);
       if (notPrivate) return c.json(notPrivate, 503);
 
       // Generate presigned URLs using backend credentials
@@ -1290,11 +1298,10 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
       if (isPrepublishRoot(root)) {
         const tooOld = refuseOldCli(c, PREPUBLISH_MIN_CLI_VERSION);
         if (tooOld) return tooOld;
-        const s3Options = s3OptionsFromEnv(c.env);
-        const notPrivate = await refuseUnlessStagedIsPrivate(s3Options, root);
+        const notPrivate = await refuseUnlessStagedIsPrivate(c.env, root);
         if (notPrivate) return c.json(notPrivate, 503);
         try {
-          await ensureAnnexMarker(s3Options, root);
+          await ensureAnnexMarker(s3OptionsFromEnv(c.env), root);
         } catch (error) {
           console.error(`Failed to prepare the git-annex marker of ${datasetId}:`, error);
           return c.json({ error: "Failed to generate upload credentials" }, 502);
@@ -1403,7 +1410,7 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
       }
 
       const root = storageRootOf(dataset);
-      const notPrivate = await refuseUnlessStagedIsPrivate(s3OptionsFromEnv(c.env), root);
+      const notPrivate = await refuseUnlessStagedIsPrivate(c.env, root);
       if (notPrivate) return c.json(notPrivate, 503);
       const policy = generateDownloadPolicy(c.env.S3_BUCKET, root);
 
