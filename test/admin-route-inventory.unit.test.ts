@@ -124,6 +124,9 @@ const EXPECTED_ENTRIES: Record<string, number> = {
   "POST /compute/derivatives/sync": 1,
   // ADR 0145, amendment of 2026-12-10: the derivative carve-outs rewritten on demand.
   "POST /storage/policy/rewrite": 1,
+  // ADR 0194, #3323: a private dataset's move to `prepublish/`. Admin-only through the router's middleware.
+  "GET /storage/migrations": 1,
+  "POST /storage/migrations/:id": 1,
   "POST /compute/derivatives/:key/retention": 1,
   // Plan derivative-store-direct card K2: the owner's takedown, whose owner check is the service's
   // (`takedownDerivative`, the rule of `published`), so no route carries an owner middleware.
@@ -495,7 +498,7 @@ describe("admin route inventory", () => {
   });
 
   test("entry total is pinned", () => {
-    expect(adminRoutes.routes.length).toBe(325);
+    expect(adminRoutes.routes.length).toBe(327);
   });
 
   // The count pin above can't see a SWAP of the router-level middleware

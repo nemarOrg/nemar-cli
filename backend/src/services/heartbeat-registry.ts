@@ -311,6 +311,8 @@ const ENTRIES: HeartbeatEntry[] = [
   worker("promotion-late-check", "daily"),
   // `[staged-cleanup]`: the delete of staged copies 14 days after their promotion (#3323).
   worker("staged-copy-cleanup", "daily"),
+  // `[storage-migration]`: the look at what datasets left at their public root when they moved (#3323).
+  worker("moved-datasets-look", "daily"),
   worker("citation-sync", "daily", "all"),
   worker("data-papers-sync", "daily", "all"),
   worker("ticket-retention", "daily", "all"),

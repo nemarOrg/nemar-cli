@@ -48,6 +48,7 @@ import { registerScreenBatchRoutes } from "./publish-screen-batch";
 import { registerPurgeGateRoutes } from "./purge-gate";
 import { registerQualityViewAdminRoutes } from "./quality-views";
 import type { AdminRouter } from "./shared";
+import { registerStorageMigrationRoutes } from "./storage-migration";
 import { registerStoragePolicyRoutes } from "./storage-policy";
 import { registerUnpublishRoutes } from "./unpublish";
 import { registerUpstreamAckRoutes } from "./upstream-ack";
@@ -151,3 +152,4 @@ registerComputeRunnerAdminRoutes(adminRoutes);
 registerComputeDerivativeAdminRoutes(adminRoutes);
 // The bucket policy's derivative carve-outs, rewritten on demand (ADR 0145, amendment of 2026-12-10).
 registerStoragePolicyRoutes(adminRoutes);
+registerStorageMigrationRoutes(adminRoutes);

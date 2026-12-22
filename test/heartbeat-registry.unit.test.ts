@@ -120,8 +120,8 @@ describe("the registry's entries", () => {
   test("Worker jobs are registered for each trigger, including the runner feed", () => {
     expect(workerJobIds("30m")).toHaveLength(19);
     // pr-merge-tag-sweep joined the daily trigger; availability-report-sweep left it for its own;
-    // promotion-late-check and staged-copy-cleanup joined it.
-    expect(workerJobIds("daily")).toHaveLength(30 + 1 - 1 + 1 + 1);
+    // promotion-late-check, staged-copy-cleanup and moved-datasets-look joined it.
+    expect(workerJobIds("daily")).toHaveLength(30 + 1 - 1 + 1 + 1 + 1);
     expect(workerJobIds("mesh")).toEqual(["mesh-sync"]);
     expect(workerJobIds("import-release")).toEqual([
       "import-release-sweep",
@@ -131,8 +131,8 @@ describe("the registry's entries", () => {
     expect(workerJobIds("availability-report")).toEqual(["availability-report-sweep"]);
     const workers = HEARTBEAT_REGISTRY.filter((e) => e.source === "worker");
     // The existing jobs and triggers, plus compute-runner-feed, tick-runner-feed, pr-merge-tag-sweep
-    // tick-availability-report, promotion-late-check and staged-copy-cleanup.
-    expect(workers).toHaveLength(56 + 2 + 1 + 1 + 1 + 1);
+    // tick-availability-report, promotion-late-check, staged-copy-cleanup and moved-datasets-look.
+    expect(workers).toHaveLength(56 + 2 + 1 + 1 + 1 + 1 + 1);
     expect(workers.filter((e) => e.crons).map((e) => e.id)).toEqual([
       "tick-30m",
       "tick-daily",

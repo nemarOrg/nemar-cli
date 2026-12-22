@@ -143,6 +143,7 @@ import {
 import { handleInboundEmail } from "./services/inbound-mail";
 import { manifestIntegritySweep } from "./services/manifest-sweep";
 import { MESH_SYNC_CRON, meshCronLogLine, runMeshSyncCron } from "./services/mesh/cron";
+import { runMovedDatasetsLook } from "./services/migration-entry";
 import { runNeurobagelReconcileCron } from "./services/neurobagel-hooks";
 import {
   runNeurobagelVerificationSweepCron,
@@ -2340,6 +2341,29 @@ const workerHandlers = recordHandlerFailures({
           .catch((err) =>
             console.error(
               "[staged-cleanup] run failed:",
+              err instanceof Error ? (err.stack ?? err.message) : err,
+            ),
+          ),
+      );
+
+      // #3323 (the same ADR): whether anything was stored at the public root of a private dataset after it
+      // moved to `prepublish/`, and whether the bucket policy still keeps private what has to be. It makes
+      // things private again by writing the policy, and mails the administrators; it never copies, deletes or
+      // makes anything public. PRODUCTION-ONLY, deliberately NOT in DEV_CRON_ALLOWLIST, and it refuses outside
+      // exact production on its own. At most 200 listings of one key and three D1 statements a run, and more
+      // only where something is wrong. It rejects, and so beats `failed`, when a dataset could not be looked at.
+      ctx.waitUntil(
+        beat("moved-datasets-look", () => runMovedDatasetsLook(env))
+          .then((r) => {
+            if (r.reopened + r.restored > 0) {
+              console.error(
+                `[storage-migration] looked at ${r.looked}; reopened ${r.reopened}, entries put back ${r.restored}`,
+              );
+            }
+          })
+          .catch((err) =>
+            console.error(
+              "[storage-migration] look failed:",
               err instanceof Error ? (err.stack ?? err.message) : err,
             ),
           ),

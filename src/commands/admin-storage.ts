@@ -1,7 +1,9 @@
 /**
- * `nemar admin storage`: the public S3 bucket's policy (ADR 0145, amendment of 2026-12-10).
+ * `nemar admin storage`: the public S3 bucket's policy (ADR 0145, amendment of 2026-12-10), and the move of
+ * private datasets to `prepublish/` (`admin-storage-migrate.ts`).
  *
  *   nemar admin storage policy rewrite [--dry-run] [--json]
+ *   nemar admin storage migrate <id>
  *
  * The bucket is public by default; its policy keeps private every private dataset's prefix and the
  * derivative folder (`<id>/nemar-derivatives/`) of every public dataset whose license tier is `noderiv`
@@ -21,6 +23,7 @@ import { request } from "../lib/api/client.js";
 import { computeRefusalCode } from "../lib/api/compute.js";
 import { writeJson } from "../lib/json-output.js";
 import { plain } from "../lib/terminal-text.js";
+import { storageMigrateCommand } from "./admin-storage-migrate.js";
 
 const REWRITE_HELP = `
 Rebuilds the bucket policy's derivative carve-outs from the database: one entry
@@ -114,6 +117,7 @@ storagePolicyCommand
   });
 
 export const storageCommand = new Command("storage").description(
-  "The public S3 bucket: its policy (admin)",
+  "The public S3 bucket: its policy, and where private datasets are stored (admin)",
 );
 storageCommand.addCommand(storagePolicyCommand);
+storageCommand.addCommand(storageMigrateCommand);

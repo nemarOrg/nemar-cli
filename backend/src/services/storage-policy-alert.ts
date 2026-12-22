@@ -1,7 +1,7 @@
 /**
  * Admin alerts about the shared S3 bucket policy (#2497, ADR 0145).
  *
- * Thirteen conditions, each logged with a stable tag every time and mailed to
+ * Fourteen conditions, each logged with a stable tag every time and mailed to
  * the admins at most once a day:
  *
  *  - `near_cap`: a policy write left it above 80% of AWS's 20,480-byte cap,
@@ -32,7 +32,9 @@
  *    counterpart does not answer for them (keyed per dataset), sent once for the same files as well;
  *  - `staged_copy_moved_back`: that job found the staged place on a dataset's git-annex branch again, and
  *    recorded the public one (keyed per dataset);
- *  - `staged_copy_failed`: it could not go through a dataset's staged copy (keyed per dataset).
+ *  - `staged_copy_failed`: it could not go through a dataset's staged copy (keyed per dataset);
+ *  - `old_storage_open`: private files of a dataset that moves, or moved, to `prepublish/` were at its public
+ *    root without a policy entry, and whether the entry could be put back (keyed per dataset and outcome).
  *
  * Each condition has its own daily key, so one never silences another.
  *
@@ -102,7 +104,8 @@ export type StoragePolicyAlert =
       }>;
     }
   | { condition: "staged_copy_moved_back"; datasetId: string }
-  | { condition: "staged_copy_failed"; datasetId: string; reason: string };
+  | { condition: "staged_copy_failed"; datasetId: string; reason: string }
+  | { condition: "old_storage_open"; datasetId: string; reason: string; restored: boolean };
 
 /** The conditions that are about one dataset, each mailed for each. */
 const PER_DATASET: ReadonlySet<StoragePolicyAlert["condition"]> = new Set([
@@ -112,6 +115,7 @@ const PER_DATASET: ReadonlySet<StoragePolicyAlert["condition"]> = new Set([
   "staged_copy_kept",
   "staged_copy_moved_back",
   "staged_copy_failed",
+  "old_storage_open",
 ]);
 
 /** Why a staged file stays, as the mail says it. */
@@ -126,6 +130,10 @@ const KEPT_WORDS = {
 } as const;
 
 function alertKey(alert: StoragePolicyAlert): string {
+  // An entry that could not be put back must be heard of, also on a day when one was.
+  if (alert.condition === "old_storage_open" && !alert.restored) {
+    return `${alert.condition}:open:${alert.datasetId}`;
+  }
   if (PER_DATASET.has(alert.condition) && "datasetId" in alert) {
     return `${alert.condition}:${alert.datasetId}`;
   }
@@ -283,6 +291,22 @@ function describe(alert: StoragePolicyAlert): {
         lines: [
           `What stopped it: ${alert.reason}.`,
           "Every file deleted before that had a public file that answers for it. The job tries again tomorrow.",
+        ],
+      };
+    case "old_storage_open":
+      return {
+        subject: alert.restored
+          ? `[NEMAR] ALERT: the old storage of ${alert.datasetId} was open for a time`
+          : `[NEMAR] ALERT: files of the unpublished dataset ${alert.datasetId} may be readable by anyone`,
+        headline: alert.restored
+          ? `The policy entry of ${alert.datasetId} was missing, and was put back`
+          : `The policy entry of ${alert.datasetId} is missing, and could not be put back`,
+        lines: [
+          `What was found: ${alert.reason}. The dataset is not published and moves, or moved, to prepublish/.`,
+          alert.restored
+            ? "Its public place is private again. Whatever was stored there may have been readable by a stranger who knew its name, since the entry went."
+            : "Until the entry is written, whatever is stored at its public place can be read by a stranger who knows its name. Free space in the bucket policy if it is full, then run the command below.",
+          `Go on with: nemar admin storage migrate ${alert.datasetId} --execute --confirm ${alert.datasetId}. It puts the entry back if it is missing, copies what arrived, and deletes nothing it has not compared. Section 16 of .context/sts-policy-canary-runbook.md.`,
         ],
       };
     case "rollback_incomplete":
