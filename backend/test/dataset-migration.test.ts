@@ -2138,35 +2138,43 @@ describe("a policy write that ends after it left another private dataset open", 
     await ends(() => dropIt(), "nothing more was written", true);
   });
 
-  test("the policy is full by now: it cannot be put back, and that is the alarm", async () => {
-    await world();
-    loseOther(2);
-    w.next(
-      "GetBucketPolicy",
-      () => {
-        let policy = w.policy();
-        for (let i = 100_000; ; i += 2) {
-          const next = addPrivateDataset(policy, BUCKET, `on${i}`);
-          if (policyByteSize(next) > MAX_BUCKET_POLICY_BYTES) break;
-          policy = next;
-        }
-        // Not a byte is left for one more entry of 32.
-        w.s3.setBucketPolicy(policy);
-      },
-      3,
-    );
-    const err = await ends(() => dropIt(), "Bucket policy full", false);
-    expect(err).toBeInstanceOf(BucketPolicyFullError);
-  });
-
-  test("a rewrite of the derivative entries does the same", async () => {
-    await world();
+  /** Something for a rewrite to do. */
+  const addsDerivative = () =>
     w.db.run(
       "INSERT INTO datasets (dataset_id, name, owner_user_id, visibility, license_tier) SELECT 'nm000333', 'x', owner_user_id, 'public', 'noderiv' FROM datasets LIMIT 1",
     );
+  /** Another writer again: not a byte is left for one more entry. */
+  const fill = () => {
+    let policy = w.policy();
+    for (let i = 100_000; ; i += 2) {
+      const next = addPrivateDataset(policy, BUCKET, `on${i}`);
+      if (policyByteSize(next) > MAX_BUCKET_POLICY_BYTES) break;
+      policy = next;
+    }
+    w.s3.setBucketPolicy(policy);
+  };
+  const rewrite = () =>
+    rewriteDerivativeCarveOuts(s3OptionsFromEnv(w.env()), policyWriteContext(w.env()));
+
+  test.each([
+    ["a drop", () => dropIt()],
+    ["a rewrite", rewrite],
+  ])(
+    "the policy is full by now: it cannot be put back, and that is the alarm: %s",
+    async (_name, act) => {
+      await world();
+      addsDerivative();
+      loseOther(2);
+      w.next("GetBucketPolicy", fill, 3);
+      const err = await ends(act, "Bucket policy full", false);
+      expect(err).toBeInstanceOf(BucketPolicyFullError);
+    },
+  );
+
+  test("a rewrite of the derivative entries does the same", async () => {
+    await world();
+    addsDerivative();
     loseOther(2, 4, 6);
-    const rewrite = () =>
-      rewriteDerivativeCarveOuts(s3OptionsFromEnv(w.env()), policyWriteContext(w.env()));
     await ends(rewrite, "after 3 attempts", true);
   });
 
