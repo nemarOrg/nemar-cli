@@ -801,6 +801,23 @@ describe("a source that moves", () => {
     expectAllCopied();
   });
 
+  test("a file that is written again before every copy stops it, and it goes on once that ends", async () => {
+    const busy = `${FROM}version/v1.0.0.json`;
+    stage(busy, text("0"));
+    let writing = true;
+    for (let nth = 1; nth <= 40; nth++) {
+      s3.beforeOp("CopyObject", () => writing && stage(busy, text(`${nth}`)), nth);
+    }
+    const stopped = await approve();
+    expect(stopped.status, JSON.stringify(stopped.body)).toBe(500);
+    expect(stopped.body.error).toContain("keep changing");
+    // Nobody has anything to repair.
+    expect(stopped.body.error).toContain("goes on from here");
+    writing = false;
+    expectPromoted((await approveThrough()).last);
+    expectAllCopied();
+  });
+
   test("a large file replaced between its parts starts again, and never mixes the two", async () => {
     const key = "WORM-s11534336-m1--big.bin";
     stageData(new Uint8Array(11 * MIB).fill(1), key);
