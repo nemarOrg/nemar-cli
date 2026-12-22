@@ -64,10 +64,16 @@ Compaction has bought time twice and cannot fix this, because the policy still g
 - `PREPUBLISH_DEPOSITS_ENABLED` decides where a dataset is created, and nothing else; every later step reads the row.
   Mirror imports and exemplars stay at `<id>/`.
 - Before any credential or URL for a staged dataset is issued, the Worker proves the prefix private, every time: the live policy holds the static entry, and an anonymous read of `prepublish/access-probe.txt`, an object the Worker has just confirmed with its own credentials, answers 403.
-  Any other answer, or none, refuses, and a creation is rolled back.
+  Any other answer, or none, refuses.
+  A creation is checked twice: before an id is claimed or a repository created, and again before its first URL, where a refusal rolls it back.
+  When the check shows the prefix open (no entry, or a stranger's read answered 200) the administrators are mailed, at most once a day, and the depositor is told that only they can end it.
   The object has to exist because S3 answers a stranger 403 for a missing key even in a public prefix.
-- Until promotion exists, every path that would make a staged dataset public refuses with `prepublish_not_promotable` before it changes anything.
+- Until promotion exists, every path that would make a staged dataset public refuses with `prepublish_not_promotable` before it changes anything, and so does every path that would reserve or publish a DOI for it.
 - The CLI accepts a remote under `prepublish/` only when a server answer names it, and stops a running copy when renewed credentials name another place.
+  The next `push` or `update` fetches origin's git-annex branch, where a promotion records the new `fileprefix`, before it compares the places.
+  Fetching is not enough on git-annex 10.20261113 and later: a clone that verified the remote goes on using the configuration it verified, and a plain `git annex enableremote nemar-s3` there writes the old `fileprefix` back to the branch.
+  So the CLI also has git-annex accept the change (`verifyremote --safe`), once it has compared the recorded place with the one the server names.
+- `/download-credentials` says the dataset's `storage_location`, for a public dataset beside its refusal, and a push with keys NEMAR did not issue sends data only where that answer names the clone's remote and is not `promoting`.
 
 ## Consequences
 
@@ -90,3 +96,4 @@ Compaction has bought time twice and cannot fix this, because the policy still g
 - #2497, #3209, #673, #3187 (the cap); #3308 (the key builders); #2938 (staged updates, which can use the same promotion later).
 - Policy sizes: `nemar admin storage policy rewrite --dry-run`, 2026-12-21, and the planner in `backend/src/services/bucket-policy.ts` run on a saved policy; it predicted 19,962 bytes.
 - The `fileprefix` change was tested on a local S3 stand-in with git-annex 10.20261215 on 2026-12-19; the test against Amazon is a gate of phase 4.
+- The verified configuration that outlives a merge, and the `enableremote` that writes it back, were measured on the same stand-in with git-annex 10.20261215 on 2026-12-21; `test/dataset-push-cli.test.ts` keeps the first measured.

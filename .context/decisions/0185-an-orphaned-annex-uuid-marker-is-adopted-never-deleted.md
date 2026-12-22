@@ -29,6 +29,17 @@ AWS credentials come from the environment.
 
 > Delete nothing. Once a person has confirmed that no clone records BUCKET_UUID for another remote, adopt it by hand in a clone of origin with its git-annex branch fetched: git annex initremote nemar-s3 ARGS uuid=BUCKET_UUID, then git push origin git-annex, then re-run. Otherwise reconcile per nemarOrg/nemar-cli#1320.
 
+## Amendment of 2026-12-21: a marker NEMAR assigned under `prepublish/` (#3321)
+
+For a dataset stored under `prepublish/<id>/`, the Worker writes the marker itself, before it issues the first upload credentials ([ADR 0194](0194-unpublished-data-lives-under-one-prepublish-prefix.md), and the amendment of 2026-12-21 in [ADR 0165](0165-session-credentials-list-only-their-own-prefix.md)).
+Such a marker is assigned, not orphaned, and there the CLI differs from the decision above in two ways:
+
+1. It adopts the marker also when origin has a git-annex branch that names no `nemar-s3`, which is what a deposit with no data file leaves.
+2. Where the decision above goes on with the comparison unchecked, it stops: when origin's git-annex branch cannot be fetched or merged, when the branch or the marker cannot be read, and when there is no marker.
+   A branch that names another uuid stops it too, as before, and so does a folder whose `nemar-s3` is already set up with another uuid than the marker's; that message names the ways forward.
+
+At a public root (`<id>/`) nothing changes.
+
 ## Consequences
 
 An interrupted first upload or failed prepare can resume from a fresh tree and reuse any uploaded objects by key.

@@ -25,6 +25,8 @@ The S3 credentials the CLI uses are Security Token Service (STS) sessions, minte
 AWS cannot revoke one session.
 So a revocation, the removal of a collaborator, or a collaborator's change from write to read stops every NEW credential at once, and a session issued before it stays valid until it expires: at most 7200 seconds, and only for the objects of the one dataset it was minted for.
 A presigned upload URL stays valid for 3600 seconds in the same way.
+One thing reaches further than the dataset: a session for a public root (`<id>/`) may list the whole bucket, so until #941 is finished it can still read the key names of every dataset, private ones included, though none of their content.
+A session for a dataset under `prepublish/` cannot: it lists only its own prefix (ADR 0165).
 The owner accepts that window.
 
 The verdict above stands: there is still one revocation action, and nothing it misses outlives two hours.

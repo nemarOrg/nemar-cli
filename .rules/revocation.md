@@ -28,6 +28,7 @@ A role demotion and an API key revocation deliberately leave `private` sessions 
 ## Storage credentials already issued run out on their own
 
 A Security Token Service session cannot be ended early, so a collaborator who is removed or moved to read, and an account that is revoked, keeps the storage credentials already issued until they expire: at most 7200 seconds for a session, 3600 for a presigned upload URL, and for one dataset's objects only.
+A session for a public root (`<id>/`) can also still list key names across the whole bucket until #941 is finished; a session for a dataset under `prepublish/` lists only its own prefix (ADR 0165).
 The owner accepted that window (ADR 0021, amendment of 2026-12-21, #3313); do not shorten the lifetimes or add a deny to close it.
 
 ## Compute follows the same rule
