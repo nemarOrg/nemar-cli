@@ -41,6 +41,7 @@ import {
   type PolicyWriteContext,
   type PolicyWriteSource,
   type PublicPolicyPreflight,
+  addPrivateDataset,
   areDerivativesClosed,
   derivativeStateKey,
   excludesPrepublish,
@@ -48,6 +49,7 @@ import {
   isDerivativesPrivate,
   isPolicyNearCap,
   listDerivativeCarveOuts,
+  listPrivateDatasets,
   planVisibilityTransition,
   policyByteSize,
   preflightPublicPolicySize,
@@ -2319,6 +2321,38 @@ export class NoBucketPolicyError extends Error {
   }
 }
 
+/**
+ * Private datasets at `<id>/` that `policy`, just written, leaves public by mistake: those of `dropped`
+ * (entries the write held and the read-back does not), and those created in the last 15 minutes. S3
+ * cannot refuse a policy write made from a stale read, so a rewrite can put back a policy without the
+ * entry a create wrote a moment before, and nothing in S3 shows it. The row does: it is claimed well
+ * before its entry is written. A dataset being published is left out, because its entry is taken out
+ * before its row changes.
+ */
+async function privateDatasetsLeftPublic(
+  db: D1Database,
+  policy: BucketPolicy | null,
+  bucket: string,
+  dropped: readonly string[],
+): Promise<string[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT d.dataset_id FROM datasets d
+        WHERE d.visibility = 'private' AND d.storage_location = 'public' AND d.status = 'active'
+          AND (d.created_at > datetime('now', '-15 minutes')
+               OR d.dataset_id IN (SELECT value FROM json_each(?)))
+          AND NOT EXISTS (
+            SELECT 1 FROM publication_requests pr
+             WHERE pr.dataset_id = d.dataset_id AND pr.status <> 'published'
+               AND (pr.status = 'approving' OR pr.steps_completed LIKE '%"s3_public_read"%'))`,
+    )
+    .bind(JSON.stringify(dropped))
+    .all<{ dataset_id: string }>();
+  return results
+    .map((r) => r.dataset_id)
+    .filter((id) => isValidDatasetId(id) && !isDatasetPrivate(policy, bucket, id));
+}
+
 /** What a rewrite of the derivative entries would change, or changed. */
 export interface DerivativeCarveOutRewrite {
   /** Ids whose exact derivative entry the rewrite adds, sorted. */
@@ -2355,7 +2389,9 @@ export interface DerivativeCarveOutRewrite {
  * Writes nothing when the entries are already current, or on a dry run. A
  * policy without the static `prepublish/*` entry is not current: this is how the
  * entry gets into the live policy before the first deposit is stored there (ADR 0194). A
- * write is read back and retried on a lost update, like the transitions.
+ * write is read back and retried on a lost update, like the transitions; the read-back also has to
+ * hold exactly the private datasets the policy held just before the write, and no private dataset may
+ * be left public ({@link privateDatasetsLeftPublic}); the next attempt puts such an entry back.
  */
 export async function rewriteDerivativeCarveOuts(
   options: PresignedUrlOptions,
@@ -2365,12 +2401,19 @@ export async function rewriteDerivativeCarveOuts(
   const { bucket } = options;
   const derivativeIds = await listDerivativeCarveOutCandidates(ctx.env.DB);
   const MAX_ATTEMPTS = 3;
+  let first: DerivativeCarveOutRewrite | null = null;
+  let leftPublic: string[] = [];
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     const current = await getBucketPolicy(options);
     // Never create a bucket policy from nothing: with no policy the bucket is
     // not public at all, and a written statement would make it public.
     if (current === null) throw new NoBucketPolicyError(bucket);
-    const next = withDerivativeCarveOuts(current, bucket, derivativeIds);
+    const toRestore = leftPublic.filter((id) => !isDatasetPrivate(current, bucket, id));
+    const next = withDerivativeCarveOuts(
+      toRestore.reduce<BucketPolicy>((p, id) => addPrivateDataset(p, bucket, id), current),
+      bucket,
+      derivativeIds,
+    );
     const before = listDerivativeCarveOuts(current, bucket);
     const after = listDerivativeCarveOuts(next, bucket);
     const beforeSet = new Set(before);
@@ -2388,10 +2431,12 @@ export async function rewriteDerivativeCarveOuts(
       written: false,
     };
     const isCurrent =
+      toRestore.length === 0 &&
       !plan.addsPrepublish &&
       derivativeStateKey(current, bucket) === derivativeStateKey(next, bucket);
     if (opts.dryRun || isCurrent) {
-      return plan;
+      // On a later attempt another writer left the policy as it should be; this rewrite did write.
+      return first ? { ...first, bytesAfter: plan.bytesBefore } : plan;
     }
     if (!plan.fits) {
       throw new BucketPolicyFullError(
@@ -2401,6 +2446,7 @@ export async function rewriteDerivativeCarveOuts(
       );
     }
     const written = await putBucketPolicy(options, next);
+    first ??= { ...plan, bytesAfter: written, written: true };
     if (plan.closed) {
       await reportDerivativesClosed(
         ctx,
@@ -2418,8 +2464,19 @@ export async function rewriteDerivativeCarveOuts(
       withDerivativeCarveOuts(verify, bucket, derivativeIds),
       bucket,
     );
-    if (derivativeStateKey(verify, bucket) === wanted && excludesPrepublish(verify, bucket)) {
-      return { ...plan, bytesAfter: written, written: true };
+    const wrote = listPrivateDatasets(next, bucket);
+    const holds = listPrivateDatasets(verify, bucket);
+    const held = new Set(holds);
+    const dropped = wrote.filter((id) => !held.has(id));
+    leftPublic = await privateDatasetsLeftPublic(ctx.env.DB, verify, bucket, dropped);
+    if (
+      derivativeStateKey(verify, bucket) === wanted &&
+      excludesPrepublish(verify, bucket) &&
+      dropped.length === 0 &&
+      holds.length === wrote.length &&
+      leftPublic.length === 0
+    ) {
+      return { ...first, bytesAfter: written };
     }
     console.warn(
       `[s3] Bucket-policy derivative rewrite did not persist (attempt ${attempt}/${MAX_ATTEMPTS}); likely a concurrent update, retrying`,

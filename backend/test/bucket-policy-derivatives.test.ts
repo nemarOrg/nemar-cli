@@ -169,6 +169,15 @@ function seedDataset(id: string, tier: string, visibility: "public" | "private")
   );
 }
 
+/** A publication under way: its request is `approving` until every step is done. */
+function seedApproval(id: string): void {
+  db.run(
+    `INSERT INTO publication_requests (dataset_id, requested_by, status, steps_completed)
+     VALUES (?, ?, 'approving', '["s3_public_read"]')`,
+    [id, ownerId],
+  );
+}
+
 function seedAdmin(): void {
   db.run(
     `INSERT INTO users (username, email, password_hash, status, role, email_verified)
@@ -494,6 +503,7 @@ describe("a license-tier change rewrites the policy", () => {
   test("a change rewrites whatever D1 says of visibility: a dataset the policy already shows gets its entry", async () => {
     // Mid-publication: the policy was written public, the D1 row not yet flipped.
     seedDataset("nm000206", "attribution", "private");
+    seedApproval("nm000206");
     s3.setBucketPolicy(buildPublicAccessPolicy(BUCKET, []));
     await writeDatasetCatalogFields(env().DB, "nm000206", { license: "CC-BY-ND-4.0" }, env());
     expect(puts()).toBe(1);
@@ -677,6 +687,84 @@ describe("the administrator's rewrite", () => {
       rewriteDerivativeCarveOuts(opts(), policyWriteContext(env())),
     ).rejects.toBeInstanceOf(BucketPolicyFullError);
     expect(puts()).toBe(0);
+  });
+});
+
+describe("a rewrite that overlaps another policy write", () => {
+  const realFetch = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+  });
+
+  /** Run `other` once, right after the first policy request with `method` was answered. */
+  function after(method: "GET" | "PUT", other: () => Promise<unknown>): void {
+    let armed = true;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = input instanceof Request ? input : new Request(String(input), init);
+      const isPolicy = new URL(req.url).searchParams.has("policy") && req.method === method;
+      const res = await realFetch(req);
+      if (!isPolicy || !armed) return res;
+      armed = false;
+      const answered = new Response(res.body === null ? null : await res.text(), res);
+      await other();
+      return answered;
+    }) as typeof fetch;
+  }
+
+  const rewrite = () => rewriteDerivativeCarveOuts(opts(), policyWriteContext(env()));
+  const markPrivate = (id: string) => markDatasetPrivate(opts(), id, policyWriteContext(env()));
+  const markPublic = (id: string) => markDatasetPublic(opts(), id, policyWriteContext(env()));
+  const priv = () => listPrivateDatasets(stored(), BUCKET);
+  /** Not a dataset the rewrite would take for a new one. */
+  const age = (id: string) =>
+    db.run("UPDATE datasets SET created_at = datetime('now', '-1 day') WHERE dataset_id = ?", [id]);
+
+  beforeEach(() => {
+    seedDataset("nm000201", "noderiv", "public");
+    seedDataset("nm000204", "attribution", "private");
+    age("nm000204");
+    s3.setBucketPolicy(buildPublicAccessPolicy(BUCKET, ["nm000204"]));
+  });
+
+  test("a create that wrote its entry between the read and the write keeps it", async () => {
+    after("GET", async () => {
+      seedDataset("nm000222", "attribution", "private");
+      await markPrivate("nm000222");
+    });
+    const done = await rewrite();
+    expect(done).toMatchObject({ written: true, added: ["nm000201"] });
+    expect(priv()).toEqual(["nm000204", "nm000222"]);
+    expect(done.bytesAfter).toBe(policyByteSize(stored()));
+  });
+
+  test("a create that landed after the write is kept, and the answer says what was written", async () => {
+    after("PUT", async () => {
+      seedDataset("nm000222", "attribution", "private");
+      await markPrivate("nm000222");
+    });
+    const done = await rewrite();
+    expect(done).toMatchObject({ written: true, added: ["nm000201"] });
+    expect(priv()).toEqual(["nm000204", "nm000222"]);
+    expect(done.bytesAfter).toBe(policyByteSize(stored()));
+  });
+
+  test("a stale write that drops an older private dataset's entry is put right", async () => {
+    after("PUT", async () => {
+      const stale = withDerivativeCarveOuts(buildPublicAccessPolicy(BUCKET, []), BUCKET, [
+        "nm000201",
+      ]);
+      s3.setBucketPolicy(stale);
+    });
+    await rewrite();
+    expect(priv()).toEqual(["nm000204"]);
+  });
+
+  test("a publication that landed after the write is not undone", async () => {
+    seedApproval("nm000204");
+    after("PUT", () => markPublic("nm000204"));
+    await rewrite();
+    expect(priv()).toEqual([]);
+    expect(listDerivativeCarveOuts(stored(), BUCKET)).toEqual(["nm000201"]);
   });
 });
 
