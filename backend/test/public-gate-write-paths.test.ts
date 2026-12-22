@@ -195,10 +195,20 @@ const DYNAMIC: Readonly<Record<string, { count: number; reason: string }>> = {
     reason:
       "markAnonymous's concealment: the interpolation is the list of enrichment paths `json_remove` blinds; it sets anonymous, authors and enrichment_json, never visibility",
   },
+  "services/dataset-migration.ts": {
+    count: 2,
+    reason:
+      "a private dataset's move: both interpolate the archive columns `NO_ARCHIVE_SQL` clears, and set storage_location, never visibility",
+  },
   "services/identifier-sweep.ts": {
     count: 3,
     reason:
       "the identifier sweep's stamps: interpolated json paths and failure-count expressions inside `sweep_stamps` only",
+  },
+  "services/promotion.ts": {
+    count: 1,
+    reason:
+      "the end of a promotion interpolates `NO_ARCHIVE_SQL`, the archive columns it clears, and sets storage_location, never visibility",
   },
   "services/zarr-fidelity-sweep.ts": {
     count: 1,
@@ -222,6 +232,10 @@ const FRAGMENTS: Readonly<Record<string, { count: number; reason: string }>> = {
   "routes/admin/fleet.ts": {
     count: 2,
     reason: "WHERE filters of the fleet listings' SELECTs (`?visibility=`), never a SET",
+  },
+  "services/public-root-entry.ts": {
+    count: 1,
+    reason: "a condition of SELECTs: which private datasets need their own policy entry",
   },
 };
 

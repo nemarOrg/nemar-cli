@@ -1202,3 +1202,28 @@ describe("runStagedCleanup is wired production-only, on the daily tick", () => {
     expect(allowlist).not.toContain("staged-copy-cleanup");
   });
 });
+
+// The look at datasets that moved to `prepublish/` (#3323), whose name carries neither word either. It writes the
+// bucket policy, only to make something private again, and mails administrators; dataset-migration.test.ts runs
+// its own refusal.
+describe("runMovedDatasetsLook is wired production-only, on the daily tick", () => {
+  const NAME = "runMovedDatasetsLook";
+
+  test("is called exactly once in scheduled(), inside the prod-only block", () => {
+    expect(callCount(allCode, NAME)).toBe(1);
+    expect(callCount(prodOnlyCode, NAME)).toBe(1);
+  });
+
+  test("reports under its heartbeat id, with the raw job inside beat", () => {
+    const body = waitUntilBody(prodOnlyCode, `beat("moved-datasets-look"`);
+    expect(body).toMatch(
+      /beat\("moved-datasets-look",\s*\(\)\s*=>\s*runMovedDatasetsLook\(env\)\)/,
+    );
+  });
+
+  test("it is NOT in DEV_CRON_ALLOWLIST", () => {
+    const allowlist = /DEV_CRON_ALLOWLIST[^;]*;/s.exec(allowlistCode)?.[0] ?? "";
+    expect(allowlist).not.toContain(NAME);
+    expect(allowlist).not.toContain("moved-datasets-look");
+  });
+});
