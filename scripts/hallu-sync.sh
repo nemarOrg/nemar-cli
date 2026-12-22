@@ -210,7 +210,7 @@ discover_datasets() {
     # suppress the exit, but that overwrote $? with `true`'s status (0), so
     # the jq_status check that followed was always 0 and a malformed
     # response silently looked like "no more datasets" and ended discovery.
-    if ! rows=$(echo "$response" | jq -r '.datasets[] | [.dataset_id, (.visibility // "unknown"), (.latest_version // "")] | @tsv' 2>"$jq_err"); then
+    if ! rows=$(echo "$response" | jq -r '.datasets[] | [.dataset_id, (.visibility | if type == "string" and length > 0 then . else error("a row has no visibility") end), (.latest_version // "")] | @tsv' 2>"$jq_err"); then
       local jq_status=$?
       log_error "jq parse failed at offset=${offset} (exit=${jq_status}): $(cat "$jq_err"); aborting discovery"
       rm -f "$jq_err"
@@ -223,7 +223,8 @@ discover_datasets() {
     fi
 
     # Everything below reads the public root, `<id>/`, with no credentials. The listing should
-    # hold public datasets only; one that is not is left alone (ADR 0194).
+    # hold public datasets only; one that is not is left alone (ADR 0194). A row that does not say
+    # failed the parse above: the listing changed shape, and skipping it would sync nothing quietly.
     local id visibility version
     while IFS=$'\t' read -r id visibility version; do
       if [[ "$visibility" != "public" ]]; then
