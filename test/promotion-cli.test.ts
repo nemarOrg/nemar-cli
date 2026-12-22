@@ -68,6 +68,18 @@ async function expectPublicData(repo: string): Promise<void> {
   expect(await recorded(bare())).toBe(NEW);
 }
 
+/** A publication request whose identifier screen is clear for what is on `main` now. */
+async function requestPublication(): Promise<void> {
+  local.db.run("DELETE FROM publication_requests");
+  local.db
+    .query(
+      "INSERT INTO publication_requests (dataset_id, status, requested_by, requested_at, steps_completed, identifier_screen_status) VALUES (?, 'approving', ?, datetime('now'), '[]', 'exempt')",
+    )
+    .run(ID, local.userId);
+  const { markDatasetScreensClean } = await import("../backend/test/helpers/identifier-screen");
+  markDatasetScreensClean(local.db, ID, await git(bare(), "rev-parse", "main"));
+}
+
 beforeAll(async () => {
   if (!HAVE_GIT_ANNEX) return;
   local = await startLocalNemar("nemar-promotion-cli", {
@@ -149,14 +161,39 @@ describe.skipIf(!HAVE_GIT_ANNEX)("a staged dataset is published", () => {
     local.db.run("UPDATE datasets SET storage_location = 'prepublish'");
   });
 
+  test("a staged file of the wrong size is refused, and the push the refusal names sends it again", async () => {
+    const key = `${OLD}${annexKey}`;
+    const objects = () => ({
+      size: local.s3.current(BUCKET, key)?.data.length,
+      where: (local.db.query("SELECT storage_location AS l FROM datasets").get() as { l: string })
+        .l,
+    });
+    const approve = () =>
+      nemar(
+        local.scratch.root,
+        ["admin", "dataset", "publish", "approve", ID, "--resume", "--skip-ci-check", "--yes"],
+        { NEMAR_APPROVE_RETRY_DELAY_MS: "0", CI: "", GITHUB_ACTIONS: "" },
+      );
+    await requestPublication();
+    // Cut short behind git-annex's back: its record still says that the file is there.
+    local.s3.putObject(BUCKET, key, CONTENT.subarray(0, 100));
+    const refused = await approve();
+    expect(refused.exitCode, refused.output).toBe(1);
+    expect(refused.output).toContain("sent again first: nemar dataset push");
+    expect(refused.output).toContain(`File: ${key}`);
+    expect(objects()).toEqual({ size: 100, where: "prepublish" });
+
+    await ok(nemar(place("deposit"), ["dataset", "push"]));
+    expect(objects()).toEqual({ size: CONTENT.length, where: "prepublish" });
+    // A file that is there in full is not sent again, whatever checksum S3 has of it.
+    const puts = local.s3.opCount("PutObject");
+    local.s3.putObject(BUCKET, key, CONTENT, { noChecksum: true });
+    await ok(nemar(place("deposit"), ["dataset", "push"]));
+    expect(local.s3.opCount("PutObject")).toBe(puts);
+  });
+
   test("the administrator's approval moves it, in several calls it follows by itself", async () => {
-    local.db
-      .query(
-        "INSERT INTO publication_requests (dataset_id, status, requested_by, requested_at, steps_completed, identifier_screen_status) VALUES (?, 'approving', ?, datetime('now'), '[]', 'exempt')",
-      )
-      .run(ID, local.userId);
-    const { markDatasetScreensClean } = await import("../backend/test/helpers/identifier-screen");
-    markDatasetScreensClean(local.db, ID, await git(bare(), "rev-parse", "main"));
+    await requestPublication();
     const calls: string[] = [];
     local.s3.beforeOp("CopyObject", () => {
       calls.push(

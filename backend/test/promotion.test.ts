@@ -1011,6 +1011,9 @@ describe("before anything is changed", () => {
     const key = stageData(text("short"), sha256Key(text("the whole of it")));
     const answer = await refused("promotion_file_not_right");
     expect(answer.body.error).toContain("its key says 15");
+    // A push does send it again: test/promotion-cli.test.ts.
+    expect(answer.body.error).toContain("sent again first: nemar dataset push");
+    expect(answer.body.error).not.toContain("administrator");
     expect(answer.body.error).not.toContain("SHA256E");
     expect(answer.body.promotion?.key).toBe(`${FROM}objects/${key}`);
     await expectDeniable();
@@ -1035,6 +1038,11 @@ describe("before anything is changed", () => {
     stage(`${FROM}objects/${key}`, data, { noChecksum: true });
     const answer = await refused("promotion_file_not_right");
     expect(answer.body.error).toContain("no checksum");
+    // It is there in full, so a push would find nothing to send.
+    expect(answer.body.error).toContain("does not help");
+    expect(answer.body.error).toContain("administrator has to store it again with a CRC64NVME");
+    expect(answer.body.error).toContain("section 9");
+    expect(answer.body.error).not.toContain("sent again first");
     expect(answer.body.promotion?.key).toBe(`${FROM}objects/${key}`);
     // With one it is taken, as is a file whose key's own digest is enough.
     stage(`${FROM}objects/${key}`, data);
@@ -1344,15 +1352,68 @@ describe("the look afterwards", () => {
     },
   );
 
-  test("a public file deleted on purpose is not brought back, and one that arrived late is copied", async () => {
+  /** The text of each mail to the administrators. */
+  const mailed = (calls: Parameters<typeof sendsTo>[0]) =>
+    sendsTo(calls, ADMIN_MAIL).map((m) => JSON.stringify(m));
+
+  test("a public file that is missing is not brought back: a person says whether it was deleted on purpose", async () => {
     await promoted(200);
     age(`${FROM}${VERSION}`);
     s3.putDeleteMarker(BUCKET, `${TO}${VERSION}`);
     stage(`${FROM}qa/late.html`, text("<p>late"));
-    expect(await checkLatePromotions(env())).toMatchObject({ checked: 1, copied: 1, kept: 0 });
+    await withMailCapture(async (calls) => {
+      expect(await checkLatePromotions(env())).toMatchObject({ checked: 0, copied: 1, kept: 1 });
+      const [mail, ...more] = mailed(calls);
+      expect(more).toEqual([]);
+      expect(mail).toContain(`The public file is missing: ${FROM}${VERSION}.`);
+      expect(mail).not.toContain("other content");
+    });
     expect(at(`${TO}${VERSION}`)?.deleteMarker ?? true).toBe(true);
+    // One that was written since is copied, as before.
     expect(bytesAt(`${TO}qa/late.html`)).toBe("<p>late");
+    expect(record().late_checked_at).toBeNull();
+    expect(JSON.parse(record().late_kept as string).files).toMatchObject([
+      { key: `${FROM}${VERSION}`, public: "missing" },
+    ]);
+    // Told once.
+    db.run("UPDATE audit_log SET timestamp = datetime(timestamp, '-2 days')");
+    await withMailCapture(async (calls) => {
+      expect(await checkLatePromotions(env())).toMatchObject({ checked: 0, kept: 1 });
+      expect(mailed(calls)).toEqual([]);
+    });
+    // It was on purpose: the staged one goes too, and the look finishes.
+    s3.putDeleteMarker(BUCKET, `${FROM}${VERSION}`);
+    expect(await checkLatePromotions(env())).toMatchObject({ checked: 1, kept: 0 });
     expect(record().late_checked_at).toBeTruthy();
+    expect(at(`${TO}${VERSION}`)?.deleteMarker ?? true).toBe(true);
+  });
+
+  test("a file that landed late under the date its upload began is not lost: it is settled by copying it", async () => {
+    await promoted(200);
+    // Never at the public root, and dated before the promotion.
+    const landed = "zarr/store/c/0";
+    stage(`${FROM}${landed}`, text("landed late"));
+    age(`${FROM}${landed}`);
+    expect(await checkLatePromotions(env())).toMatchObject({ checked: 0, copied: 0, kept: 1 });
+    expect(at(`${TO}${landed}`)).toBeUndefined();
+    expect(record().late_checked_at).toBeNull();
+    s3.putObject(BUCKET, `${TO}${landed}`, text("landed late"));
+    expect(await checkLatePromotions(env())).toMatchObject({ checked: 1, kept: 0 });
+    expect(record().late_checked_at).toBeTruthy();
+  });
+
+  test("what a promotion leaves behind by design is never reported", async () => {
+    stage(`${FROM}archives/${ID}_v1.0.0.zip`, text("zip"));
+    await promoted(200);
+    // One from before, and one that was written since.
+    age(`${FROM}archives/${ID}_v1.0.0.zip`);
+    stage(`${FROM}archives/${ID}_v1.0.1.zip`, text("another zip"));
+    await withMailCapture(async (calls) => {
+      expect(await checkLatePromotions(env())).toMatchObject({ checked: 1, copied: 0, kept: 0 });
+      expect(mailed(calls)).toEqual([]);
+    });
+    expect(record().late_checked_at).toBeTruthy();
+    expect(s3.keys(BUCKET, `${TO}archives/`)).toEqual([]);
   });
 
   test.each([
@@ -1370,7 +1431,7 @@ describe("the look afterwards", () => {
       };
       const newDay = () =>
         db.run("UPDATE audit_log SET timestamp = datetime(timestamp, '-2 days')");
-      const subject = `[NEMAR] ALERT: late files of ${ID} differ from the published ones`;
+      const subject = `[NEMAR] ALERT: staged files of ${ID} need a decision after its publication`;
 
       await withMailCapture(async (calls) => {
         expect(await look({ checked: 0, kept: 1 })(calls)).toEqual([subject]);
@@ -1379,7 +1440,7 @@ describe("the look afterwards", () => {
       expect(record()).toMatchObject({ late_checked_at: null, late_cursor: null });
       expect(JSON.parse(record().late_kept as string)).toMatchObject({
         count: 1,
-        files: [{ key: `${FROM}${VERSION}` }],
+        files: [{ key: `${FROM}${VERSION}`, public: "differs" }],
         told: true,
       });
       // The next days it is looked at again, and nobody is mailed again.
