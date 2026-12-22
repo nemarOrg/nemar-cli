@@ -79,6 +79,7 @@ import { licenseNoticeLines, permissionFactOf } from "../../services/license-per
 import { bidsValidationGatesPublication } from "../../services/mirror-bids-validation";
 import { readReviewIntent } from "../../services/pr-review-eligibility";
 import { ownedHere } from "../../services/pr-review-queue";
+import { refuseUnpromoted } from "../../services/prepublish";
 import { isAnsweredDenial } from "../../services/previous-denial";
 import { errorWords } from "../../services/publication-review-log";
 import { ROW_COLUMNS, rowViewOf, toRow } from "../../services/publication-review-rows";
@@ -1590,6 +1591,9 @@ export function registerPublicationRoutes(datasetRoutes: DatasetsRouter): void {
         409,
       );
     }
+
+    const unpromoted = refuseUnpromoted(dataset);
+    if (unpromoted) return c.json(unpromoted, 409);
 
     // Validate GitHub repo exists
     if (!dataset.github_repo) {

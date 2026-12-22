@@ -48,6 +48,7 @@ import {
   screenView,
   startIdentifierScreen,
 } from "../../services/identifier-screen";
+import { refuseUnpromotedId } from "../../services/prepublish";
 import { restorePublicationRequest } from "../../services/publication-auto-deny";
 import { denyPublicationRequest } from "../../services/publication-deny";
 import {
@@ -524,6 +525,9 @@ export function registerPublishRoutes(admin: AdminRouter): void {
    *                         `approving` (when caught by preflight), and admins were alerted. Body is
    *                         `{ error: <sentence>, code: "bucket_policy_full", projected_bytes,
    *                         current_bytes?, max_bytes }`.
+   *   409 prepublish_not_promotable  the dataset's data is under `prepublish/` and this Worker cannot
+   *                         promote it (ADR 0194). Body `{ error: <sentence>, code, dataset_id }`;
+   *                         nothing was changed.
    *   409 approval_closed_during_run  the request was closed (denied, blocked again or filed
    *                         again) while the run ran, or when a resumed run whose steps are all
    *                         done found a request that is not `approving`: the steps HAVE run, the
@@ -604,6 +608,8 @@ export function registerPublishRoutes(admin: AdminRouter): void {
    *   404 not_found         no active request for the dataset, or it stopped
    *                         being one (published or denied) before the claim
    *   409 not_dispatchable  the newest active request is `blocked`
+   *   409 prepublish_not_promotable  the dataset's data is under `prepublish/` and this Worker
+   *                         cannot promote it (ADR 0194); refused before the gates and the claim
    *   409 already_in_flight a run is live (services/approval-dispatch.ts), a
    *                         failed run inside its short grace window included
    *   409 identifier_screen_not_clear  the request's identifier screen does not
@@ -711,6 +717,13 @@ export function registerPublishRoutes(admin: AdminRouter): void {
         },
         409,
       );
+    }
+
+    // Refused before the gates and the claim, as `/approve` would refuse the run it starts. This
+    // route's shape: the word in `error`, the sentence in `message`.
+    const unpromoted = await refuseUnpromotedId(db, datasetId);
+    if (unpromoted) {
+      return c.json({ error: unpromoted.code, message: unpromoted.error }, 409);
     }
 
     // A request already `approving` has done part of the work, and some of it

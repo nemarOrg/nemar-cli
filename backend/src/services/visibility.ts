@@ -28,6 +28,7 @@
  * the withdraw service).
  */
 
+import { parseStorageLocation } from "../../../shared/storage-location.js";
 import type { Bindings } from "../types/bindings.js";
 import { FIRST_PUBLICATION_STAMP_SQL, expectedRepoVisibility } from "./anonymity.js";
 import { centralCheckDispatchOn } from "./central-check-dispatch";
@@ -36,6 +37,7 @@ import { getDatasetsToken } from "./github-auth.js";
 import { ensureRepoToSpec, getRepoPrivate, setRepoVisibility } from "./github.js";
 import { bidsValidationGatesPublication } from "./mirror-bids-validation.js";
 import { readReviewIntent } from "./pr-review-eligibility.js";
+import { refuseUnpromoted } from "./prepublish.js";
 import { type GateDefer, type GatePurgeOutcome, purgePublicGate } from "./public-gate.js";
 import { mirrorReconcileRemovals, resolveRepoCollaborators } from "./repo-spec.js";
 import {
@@ -64,7 +66,12 @@ export type VisibilityTransitionResult =
        */
       gatePurge?: GatePurgeOutcome;
     }
-  | { ok: false; stage: "not_found" | "no_repo" | "invalid_repo" | "github"; error: string }
+  | {
+      ok: false;
+      /** `not_promotable`: its data is under `prepublish/`, so it cannot be public (ADR 0194). */
+      stage: "not_found" | "no_repo" | "invalid_repo" | "not_promotable" | "github";
+      error: string;
+    }
   | { ok: false; stage: "s3"; error: string; githubReverted: boolean; revertError?: string }
   | {
       ok: false;
@@ -121,11 +128,12 @@ export async function applyDatasetVisibility(
 
   const dataset = await db
     .prepare(
-      "SELECT dataset_id, github_repo, visibility, anonymous, source FROM datasets WHERE dataset_id = ?",
+      "SELECT dataset_id, storage_location, github_repo, visibility, anonymous, source FROM datasets WHERE dataset_id = ?",
     )
     .bind(datasetId)
     .first<{
       dataset_id: string;
+      storage_location: string;
       github_repo: string | null;
       source: string | null;
       visibility: string;
@@ -142,6 +150,15 @@ export async function applyDatasetVisibility(
   if (!repoName) {
     return { ok: false, stage: "invalid_repo", error: "Invalid repository format" };
   }
+
+  if (visibility === "public") {
+    const refusal = refuseUnpromoted(dataset);
+    if (refusal) return { ok: false, stage: "not_promotable", error: refusal.error };
+  }
+  // A dataset at `prepublish` is private by the policy's static entry and has nothing under `<id>/`,
+  // so making it private writes no policy: an entry for it would only take up the cap. One that is
+  // being promoted may have files at `<id>/`, and gets its carve-out like any other.
+  const hasOwnCarveOut = parseStorageLocation(dataset.storage_location) !== "prepublish";
 
   // The repository does not always mirror the catalog row. An anonymous
   // deposit (#1407) is public in the catalog and private on GitHub, so taking
@@ -170,7 +187,7 @@ export async function applyDatasetVisibility(
   const priorRepoPrivate = ghPrior.isPrivate;
   let priorS3Private: boolean;
   try {
-    priorS3Private = !(await hasPublicRead(s3Options(env), datasetId));
+    priorS3Private = !hasOwnCarveOut || !(await hasPublicRead(s3Options(env), datasetId));
   } catch (s3ReadError) {
     const msg = s3ReadError instanceof Error ? s3ReadError.message : String(s3ReadError);
     // Nothing has been changed yet, so there is nothing to revert.

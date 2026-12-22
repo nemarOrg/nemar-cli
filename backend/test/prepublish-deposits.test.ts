@@ -1,0 +1,698 @@
+/**
+ * New deposits under `prepublish/<id>/`, behind the owner's switch (ADR 0194, #3321).
+ *
+ * Every case drives the real routes: Hono dispatch, the auth middleware, bun:sqlite with every
+ * migration behind realD1. S3 is the local stand-in, which here judges an unsigned read by the bucket
+ * policy it holds, as S3 does; GitHub is a local server. AWS STS has no endpoint override, so a canned
+ * HTTP answer stands for that one host and records the session policy it was sent.
+ *
+ * CI TIER: unit-pure. Offline: no request leaves the machine.
+ */
+
+import type { Database } from "bun:sqlite";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import type { Server } from "bun";
+import worker from "../src/index";
+import {
+  type BucketPolicy,
+  MAX_BUCKET_POLICY_BYTES,
+  buildPublicAccessPolicy,
+  isDatasetPrivate,
+  policyByteSize,
+  prefixArn,
+} from "../src/services/bucket-policy";
+import { deleteDatasetCascade } from "../src/services/deletion";
+import { markDatasetPrivate, s3OptionsFromEnv } from "../src/services/s3";
+import { policyWriteContext } from "../src/services/storage-policy-alert";
+import { hashApiKey } from "../src/services/token";
+import { issueSession } from "../src/services/web-session";
+import type { Bindings } from "../src/types/bindings";
+import { freshDb, realD1 } from "./helpers/d1";
+import {
+  type S3ManifestStandin,
+  anonymousMayRead,
+  startS3ManifestStandin,
+} from "./helpers/s3-manifest-standin";
+
+const BUCKET = "nemar";
+const OWNER_KEY = "prepub-owner-key-0123456789abcdef0123456789abcdef01";
+const ADMIN_KEY = "prepub-admin-key-0123456789abcdef0123456789abcdef01";
+const PROBE = "/prepublish/access-probe.txt";
+const STATIC_ENTRY = "arn:aws:s3:::nemar/prepublish/*";
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+let db: Database;
+let s3: S3ManifestStandin;
+let github: Server;
+let githubLog: string[];
+let ownerId: number;
+let sessionPolicies: Array<{ Statement: Array<Record<string, unknown>> }>;
+let logged: string[];
+const realFetch = globalThis.fetch;
+const realError = console.error;
+const ctx = {
+  waitUntil: (p: Promise<unknown>) => {
+    p.catch(() => {});
+  },
+  passThroughOnException: () => {},
+} as unknown as ExecutionContext;
+
+async function addUser(name: string, role: string, key: string): Promise<number> {
+  const { id } = db
+    .query<{ id: number }, [string, string, string, string]>(
+      `INSERT INTO users (username, email, password_hash, github_username, status, role, email_verified, service_access, sandbox_completed)
+       VALUES (?, ?, 'x', ?, 'approved', ?, 1, 1, 1) RETURNING id`,
+    )
+    .get(name, `${name}@example.org`, `${name}-gh`, role) as { id: number };
+  db.query("INSERT INTO tokens (user_id, api_key_hash, api_key_prefix) VALUES (?, ?, ?)").run(
+    id,
+    await hashApiKey(key),
+    key.slice(0, 8),
+  );
+  return id;
+}
+
+beforeEach(async () => {
+  db = freshDb();
+  ownerId = await addUser("prepub-owner", "member", OWNER_KEY);
+  await addUser("prepub-admin", "admin", ADMIN_KEY);
+  s3 = startS3ManifestStandin();
+  s3.enforceBucketPolicy();
+  s3.setBucketPolicy(buildPublicAccessPolicy(BUCKET, ["nm000111"]));
+  githubLog = [];
+  github = Bun.serve({
+    port: 0,
+    async fetch(req) {
+      const path = new URL(req.url).pathname;
+      githubLog.push(`${req.method} ${path}`);
+      if (req.method === "POST" && path === "/orgs/nemarDatasets/repos") {
+        const { name } = (await req.json()) as { name: string };
+        return Response.json(
+          {
+            name,
+            full_name: `nemarDatasets/${name}`,
+            html_url: `https://github.invalid/nemarDatasets/${name}`,
+            ssh_url: `git@github.invalid:nemarDatasets/${name}.git`,
+            private: true,
+          },
+          { status: 201 },
+        );
+      }
+      if (req.method === "DELETE") return new Response(null, { status: 204 });
+      return Response.json({ private: true }, { status: req.method === "GET" ? 200 : 201 });
+    },
+  });
+  (globalThis as { NEMAR_GITHUB_API_URL?: string }).NEMAR_GITHUB_API_URL =
+    `http://127.0.0.1:${github.port}`;
+  sessionPolicies = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (!/^sts\.[a-z0-9-]+\.amazonaws\.com$/.test(url.hostname)) return realFetch(input, init);
+    sessionPolicies.push(JSON.parse(url.searchParams.get("Policy") ?? "null"));
+    return new Response(
+      "<Credentials><AccessKeyId>ASIADUMMY</AccessKeyId><SecretAccessKey>dummy</SecretAccessKey><SessionToken>dummy</SessionToken><Expiration>2030-01-01T00:00:00Z</Expiration></Credentials>",
+    );
+  }) as typeof fetch;
+  logged = [];
+  console.error = (...args: unknown[]) => {
+    logged.push(args.map(String).join(" "));
+  };
+});
+
+afterEach(() => {
+  console.error = realError;
+  globalThis.fetch = realFetch;
+  (globalThis as { NEMAR_GITHUB_API_URL?: string }).NEMAR_GITHUB_API_URL = undefined;
+  github.stop(true);
+  s3.stop();
+  db.close(false);
+});
+
+function env(enabled = true): Bindings {
+  return {
+    DB: realD1(db),
+    ENVIRONMENT: "test",
+    SANDBOX_ID_FLOOR: "90001",
+    S3_BUCKET: BUCKET,
+    AWS_REGION: "us-east-2",
+    AWS_ACCESS_KEY_ID: "ASIASTANDINONLY00000",
+    AWS_SECRET_ACCESS_KEY: "standin-secret-never-real",
+    S3_ENDPOINT_URL: s3.url,
+    GITHUB_ADMIN_PAT: "ghp_standin_only_never_real",
+    ...(enabled ? { PREPUBLISH_DEPOSITS_ENABLED: "1" } : {}),
+  } as Bindings;
+}
+
+interface Answer {
+  status: number;
+  body: Record<string, unknown> & {
+    dataset?: { dataset_id: string; s3_prefix: string };
+    upload_urls?: Record<string, string>;
+    s3?: { prefix: string };
+  };
+}
+
+async function post(
+  path: string,
+  body: unknown,
+  opts: { enabled?: boolean; version?: string | null; key?: string } = {},
+): Promise<Answer> {
+  const version = opts.version === undefined ? "0.10.80" : opts.version;
+  const res = await worker.fetch(
+    new Request(`https://api.nemar.org${path}`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${opts.key ?? OWNER_KEY}`,
+        "Content-Type": "application/json",
+        ...(version === null ? {} : { "X-CLI-Version": version }),
+      },
+      body: JSON.stringify(body),
+    }),
+    env(opts.enabled ?? true),
+    ctx,
+  );
+  return { status: res.status, body: (await res.json()) as Answer["body"] };
+}
+
+const FILE = "sub-01/eeg/sub-01_task-rest_eeg.set";
+const create = (name: string, opts?: Parameters<typeof post>[2]) =>
+  post("/datasets", { name, files: [{ path: FILE, size: 10, type: "data" }] }, opts);
+
+const policy = () => s3.getBucketPolicy() as BucketPolicy;
+const policyPuts = () => s3.log.filter((r) => r.method === "PUT" && r.path === "/").length;
+const rowsOf = (table: string) =>
+  db.query<{ n: number }, []>(`SELECT COUNT(*) AS n FROM ${table}`).get()?.n;
+const locationOf = (id: string) =>
+  db
+    .query<{ storage_location: string }, [string]>(
+      "SELECT storage_location FROM datasets WHERE dataset_id = ?",
+    )
+    .get(id)?.storage_location;
+
+function addDataset(id: string, location: string, extra: Record<string, string | number> = {}) {
+  const row: Record<string, string | number> = {
+    dataset_id: id,
+    name: `Fixture ${id}`,
+    owner_user_id: ownerId,
+    github_repo: `nemarDatasets/${id}`,
+    is_sandbox: 1,
+    visibility: "private",
+    status: "active",
+    storage_location: location,
+    ...extra,
+  };
+  db.query(
+    `INSERT INTO datasets (${Object.keys(row).join(", ")}) VALUES (${Object.keys(row)
+      .map(() => "?")
+      .join(", ")})`,
+  ).run(...Object.values(row));
+  db.query("INSERT INTO user_s3_permissions (user_id, s3_prefix) VALUES (?, ?)").run(ownerId, id);
+}
+
+/** Take the static entry out, as in a policy written before it existed. */
+function dropStaticEntry(): void {
+  const live = policy();
+  const stmt = live.Statement[0] as { NotResource: string[] };
+  stmt.NotResource = stmt.NotResource.filter((arn) => arn !== STATIC_ENTRY);
+  s3.setBucketPolicy(live);
+}
+
+describe("creating a dataset with the switch on", () => {
+  test("the row says prepublish, the answer names the staged root, and no policy is written", async () => {
+    const before = policy();
+    const { status, body } = await create("Staged");
+    expect(status).toBe(201);
+    const id = body.dataset?.dataset_id as string;
+    expect(locationOf(id)).toBe("prepublish");
+    expect(body.dataset?.s3_prefix).toBe(`prepublish/${id}`);
+    expect(new URL(body.upload_urls?.[FILE] as string).pathname).toBe(
+      `/prepublish/${id}/objects/${FILE}`,
+    );
+    expect(policyPuts()).toBe(0);
+    expect(policy()).toEqual(before);
+    // The proof: the probe was stored and read by the Worker, then refused to a stranger.
+    const probe = s3.log.filter((r) => r.path === PROBE);
+    expect(probe.map((r) => [r.method, r.signed, r.status])).toEqual([
+      ["HEAD", true, 404],
+      ["PUT", true, 200],
+      ["HEAD", true, 200],
+      ["GET", false, 403],
+    ]);
+  });
+
+  test("50 creates and a policy write after them leave the policy the size it was", async () => {
+    const before = policyByteSize(policy());
+    const ids: string[] = [];
+    for (let i = 0; i < 50; i++) {
+      const { status, body } = await create(`Staged ${i}`);
+      expect(status).toBe(201);
+      ids.push(body.dataset?.dataset_id as string);
+    }
+    expect(new Set(ids).size).toBe(50);
+    expect(policyPuts()).toBe(0);
+    // A new deposit's license tier is `unknown`, which gives a dataset at `<id>/` a derivative entry at
+    // the next write of any other dataset. That write is where 50 staged ones would show up.
+    addDataset("nm000222", "public");
+    const written = await markDatasetPrivate(
+      s3OptionsFromEnv(env()),
+      "nm000222",
+      policyWriteContext(env()),
+    );
+    expect(written).toBe(before + `,"${prefixArn(BUCKET, "nm000222")}"`.length);
+    for (const id of ids) expect(JSON.stringify(policy())).not.toContain(id);
+  });
+
+  test("two at once both end private: with one static entry there is none to lose", async () => {
+    const answers = await Promise.all([create("Racing A"), create("Racing B")]);
+    expect(answers.map((a) => a.status)).toEqual([201, 201]);
+    expect(policyPuts()).toBe(0);
+    for (const { body } of answers) {
+      const id = body.dataset?.dataset_id as string;
+      const key = `prepublish/${id}/objects/x`;
+      s3.put(`/${key}`, "private data");
+      expect((await realFetch(`${s3.url}/${key}`)).status).toBe(403);
+      expect(anonymousMayRead(JSON.stringify(policy()), key)).toBe(false);
+    }
+  });
+
+  test("a policy with no room for one more entry does not refuse it", async () => {
+    let n = 1;
+    const full = (k: number) =>
+      buildPublicAccessPolicy(
+        BUCKET,
+        Array.from({ length: k }, (_, i) => `nm${String(i * 10).padStart(6, "0")}`),
+      );
+    while (policyByteSize(full(n + 1)) <= MAX_BUCKET_POLICY_BYTES) n++;
+    s3.setBucketPolicy(full(n));
+    expect((await create("Refused", { enabled: false })).status).toBe(503);
+    expect((await create("Staged")).status).toBe(201);
+  });
+});
+
+describe("the prefix is not proven private: nothing is issued", () => {
+  /** Each way the proof can fail, and what the log says about it. */
+  const FAULTS: Array<[string, () => void, string]> = [
+    ["the policy lacks the static entry", dropStaticEntry, "does not exclude prepublish/"],
+    ["there is no policy", () => s3.setBucketPolicy(null), "does not exclude prepublish/"],
+    [
+      "a stranger can read the probe",
+      () => s3.setFixedStatus(PROBE, 200, "GET"),
+      "anonymous read of the probe object answered 200, not 403",
+    ],
+    [
+      "the stranger's read is answered 404",
+      () => s3.setFixedStatus(PROBE, 404, "GET"),
+      "answered 404, not 403",
+    ],
+    [
+      "the stranger's read is answered 503",
+      () => s3.setFixedStatus(PROBE, 503, "GET"),
+      "answered 503, not 403",
+    ],
+    [
+      "the Worker cannot tell whether the probe exists",
+      () => s3.setMissingKeyStatus(403),
+      "a signed read of the probe object answered 403",
+    ],
+    [
+      "the probe cannot be stored",
+      () => s3.setFixedStatus(PROBE, 500, "PUT"),
+      "storing the probe object answered 500",
+    ],
+    [
+      "the probe is not there after it was stored",
+      () => s3.setFixedStatus(PROBE, 404, "HEAD"),
+      "just stored answered 404",
+    ],
+  ];
+
+  test.each(FAULTS)("create, %s: rolled back", async (_name, fault, reason) => {
+    fault();
+    const { status, body } = await create("Unproven");
+    expect(status).toBe(500);
+    expect(body).toMatchObject({
+      error: "Failed to secure dataset storage",
+      code: "prepublish_not_private",
+      rolled_back: true,
+    });
+    expect(body.upload_urls).toBeUndefined();
+    expect(rowsOf("datasets")).toBe(0);
+    expect(rowsOf("user_s3_permissions")).toBe(0);
+    expect(githubLog).toContain(`DELETE /repos/nemarDatasets/${body.dataset_id}`);
+    expect(logged.some((l) => l.startsWith("[prepublish:not-private]") && l.includes(reason))).toBe(
+      true,
+    );
+  });
+
+  const ISSUERS: Array<[string, (id: string) => Promise<Answer>]> = [
+    ["upload-credentials", (id) => post(`/datasets/${id}/upload-credentials`, {})],
+    ["download-credentials", (id) => post(`/datasets/${id}/download-credentials`, {})],
+    ["upload-urls", (id) => post(`/datasets/${id}/upload-urls`, { files: [FILE] })],
+    ["a resumed create", (id) => create(`Fixture ${id}`)],
+  ];
+  const CASES = ISSUERS.flatMap(([route, ask]) =>
+    FAULTS.map(([fault, plant]) => [route, fault, ask, plant] as const),
+  );
+
+  test.each(CASES)("%s, %s: 503 and nothing issued", async (_r, _f, ask, plant) => {
+    addDataset("xx090500", "prepublish");
+    plant();
+    const { status, body } = await ask("xx090500");
+    expect(status).toBe(503);
+    expect(body).toMatchObject({ code: "prepublish_not_private", dataset_id: "xx090500" });
+    expect(body.upload_urls ?? body.credentials ?? body.s3).toBeUndefined();
+    expect(sessionPolicies).toEqual([]);
+  });
+
+  test("S3 that does not answer is a refusal, not a pass", async () => {
+    addDataset("xx090500", "prepublish");
+    s3.put(PROBE, "probe");
+    const dead = Bun.serve({ port: 0, fetch: () => new Response() });
+    const gone = `http://127.0.0.1:${dead.port}`;
+    dead.stop(true);
+    // The Worker's signed requests reach S3; only the stranger's read gets no answer.
+    const stubbed = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = input instanceof Request ? input : new Request(String(input), init);
+      return new URL(req.url).pathname === PROBE && !req.headers.has("authorization")
+        ? realFetch(gone)
+        : stubbed(input, init);
+    }) as typeof fetch;
+    const { status, body } = await post("/datasets/xx090500/upload-credentials", {});
+    expect(status).toBe(503);
+    expect(body.code).toBe("prepublish_not_private");
+    expect(logged.join("\n")).toContain("an anonymous read of the probe object got no answer");
+  });
+
+  test("a dataset at its public root asks none of it", async () => {
+    addDataset("xx090501", "public");
+    dropStaticEntry();
+    expect((await post("/datasets/xx090501/upload-credentials", {})).status).toBe(200);
+    expect(s3.log).toEqual([]);
+  });
+});
+
+describe("the row's location decides, not the switch", () => {
+  test("resuming a staged dataset with the switch off stays staged and writes no policy", async () => {
+    addDataset("xx090500", "prepublish");
+    const { status, body } = await create("Fixture xx090500", { enabled: false });
+    expect(status).toBe(200);
+    expect(body.dataset?.s3_prefix).toBe("prepublish/xx090500");
+    expect(new URL(body.upload_urls?.[FILE] as string).pathname).toStartWith(
+      "/prepublish/xx090500/objects/",
+    );
+    expect(policyPuts()).toBe(0);
+  });
+
+  test("resuming a dataset at its public root with the switch on keeps it and its own entry", async () => {
+    addDataset("xx090501", "public");
+    const { status, body } = await create("Fixture xx090501", { version: "0.10.79" });
+    expect(status).toBe(200);
+    expect(body.dataset?.s3_prefix).toBe("xx090501");
+    expect(isDatasetPrivate(policy(), BUCKET, "xx090501")).toBe(true);
+  });
+});
+
+describe("the CLI version a staged dataset asks for", () => {
+  const OLD = ["0.10.79", "0.9.16"] as const;
+
+  test.each(OLD)("creating with %s is 426, and nothing is created", async (version) => {
+    const { status, body } = await create("Old client", { version });
+    expect(status).toBe(426);
+    expect(body).toEqual({
+      error: "CLI version too old",
+      message: `Your CLI version (${version}) is below the minimum required (0.10.80). Run: bun install -g nemar-cli@latest`,
+      minimum_version: "0.10.80",
+      current_version: version,
+    });
+    expect(rowsOf("datasets")).toBe(0);
+    expect(githubLog).toEqual([]);
+  });
+
+  test("upload credentials and a resume of a staged dataset are 426 to an old one", async () => {
+    addDataset("xx090500", "prepublish");
+    const old = { version: "0.10.79", enabled: false };
+    expect((await post("/datasets/xx090500/upload-credentials", {}, old)).status).toBe(426);
+    expect((await create("Fixture xx090500", old)).status).toBe(426);
+    expect(sessionPolicies).toEqual([]);
+  });
+
+  test.each(["0.10.80", "0.10.80-dev1", "0.11.0"])("%s is let through", async (version) => {
+    const { status, body } = await create("New client", { version });
+    expect(status).toBe(201);
+    const id = body.dataset?.dataset_id;
+    const creds = await post(`/datasets/${id}/upload-credentials`, {}, { version });
+    expect(creds.status).toBe(200);
+  });
+
+  test("the website, which sends no version, is let through and writes only to the URLs it is given", async () => {
+    const { cookieIdRaw } = await issueSession(env(), ownerId, false, null, null, "email_code");
+    const res = await worker.fetch(
+      new Request("https://api.nemar.org/datasets", {
+        method: "POST",
+        headers: {
+          Cookie: `nemar_session=${cookieIdRaw}`,
+          Origin: "https://app.nemar.org",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          name: "From the website",
+          files: [{ path: FILE, size: 10, type: "data" }],
+        }),
+      }),
+      env(),
+      ctx,
+    );
+    expect(res.status).toBe(201);
+    const { dataset, upload_urls } = (await res.json()) as Answer["body"];
+    expect(locationOf(dataset?.dataset_id as string)).toBe("prepublish");
+    expect(new URL(upload_urls?.[FILE] as string).pathname).toBe(
+      `/prepublish/${dataset?.dataset_id}/objects/${FILE}`,
+    );
+  });
+
+  test("an old client is still served with the switch off, and at a public root", async () => {
+    const old = { version: "0.10.79" };
+    const { status, body } = await create("Old and off", { ...old, enabled: false });
+    expect(status).toBe(201);
+    const id = body.dataset?.dataset_id;
+    expect((await post(`/datasets/${id}/upload-credentials`, {}, old)).status).toBe(200);
+  });
+});
+
+describe("upload credentials for a staged dataset", () => {
+  test("the git-annex marker is written once and kept", async () => {
+    addDataset("xx090500", "prepublish");
+    const marker = "/prepublish/xx090500/objects/annex-uuid";
+    const read = () => new TextDecoder().decode(s3.objects.get(marker)?.body);
+    const answers = await Promise.all(
+      [1, 2].map(() => post("/datasets/xx090500/upload-credentials", {})),
+    );
+    expect(answers.map((a) => a.status)).toEqual([200, 200]);
+    expect(answers[0]?.body.s3?.prefix).toBe("prepublish/xx090500/objects");
+    const first = read();
+    expect(first).toMatch(UUID);
+    expect((await post("/datasets/xx090500/upload-credentials", {})).status).toBe(200);
+    expect(read()).toBe(first);
+    const stored = s3.log.filter((r) => r.path === marker && r.method === "PUT");
+    expect(stored.filter((r) => r.status === 200)).toHaveLength(1);
+  });
+
+  test("a marker that cannot be written issues nothing", async () => {
+    addDataset("xx090500", "prepublish");
+    s3.setFixedStatus("/prepublish/xx090500/objects/annex-uuid", 500, "PUT");
+    expect((await post("/datasets/xx090500/upload-credentials", {})).status).toBe(502);
+    expect(sessionPolicies).toEqual([]);
+  });
+
+  test("a dataset at its public root gets no marker from the server", async () => {
+    addDataset("xx090501", "public");
+    expect((await post("/datasets/xx090501/upload-credentials", {})).status).toBe(200);
+    expect(s3.objects.size).toBe(0);
+  });
+});
+
+describe("a staged dataset cannot be made public before promotion", () => {
+  const ID = "nm000779";
+
+  async function expectRefusedUntouched(ask: () => Promise<Answer>): Promise<Answer> {
+    const snapshot = () => ({
+      dataset: db.query("SELECT * FROM datasets WHERE dataset_id = ?").get(ID),
+      requests: db.query("SELECT * FROM publication_requests").all(),
+      policy: policy(),
+    });
+    const before = snapshot();
+    const answer = await ask();
+    expect(snapshot()).toEqual(before);
+    expect(githubLog.filter((l) => !l.startsWith("GET "))).toEqual([]);
+    expect(policyPuts()).toBe(0);
+    return answer;
+  }
+
+  const request = (status = "requested") =>
+    db
+      .query(
+        "INSERT INTO publication_requests (dataset_id, requested_by, status, steps_completed) VALUES (?, ?, ?, '[]')",
+      )
+      .run(ID, ownerId, status);
+
+  describe.each(["prepublish", "promoting"])("at %s", (location) => {
+    beforeEach(() => addDataset(ID, location, { is_sandbox: 0 }));
+
+    test("approve: 409 with the typed reason", async () => {
+      request();
+      const { status, body } = await expectRefusedUntouched(() =>
+        post(`/admin/publish/${ID}/approve`, {}, { key: ADMIN_KEY }),
+      );
+      expect(status).toBe(409);
+      expect(body).toMatchObject({ code: "prepublish_not_promotable", dataset_id: ID });
+    });
+
+    test("approve --resume of a run already started: the same", async () => {
+      request("approving");
+      const { status, body } = await expectRefusedUntouched(() =>
+        post(`/admin/publish/${ID}/approve`, { resume: true }, { key: ADMIN_KEY }),
+      );
+      expect(status).toBe(409);
+      expect(body.code).toBe("prepublish_not_promotable");
+    });
+
+    test("approve-dispatch, the web's approval: refused before any claim", async () => {
+      request();
+      const { status, body } = await expectRefusedUntouched(() =>
+        post(`/admin/publish/${ID}/approve-dispatch`, {}, { key: ADMIN_KEY }),
+      );
+      expect(status).toBe(409);
+      expect(body.error).toBe("prepublish_not_promotable");
+    });
+
+    test("the administrator's direct publish", async () => {
+      const { status, body } = await expectRefusedUntouched(() =>
+        post(`/datasets/${ID}/publish`, {}, { key: ADMIN_KEY }),
+      );
+      expect(status).toBe(409);
+      expect(body.code).toBe("prepublish_not_promotable");
+    });
+
+    test.each([true, false])("restore of a withdrawn one, dry_run %p", async (dry_run) => {
+      db.query(
+        "UPDATE datasets SET concept_doi = '10.5072/FK2X', withdrawn_at = datetime('now') WHERE dataset_id = ?",
+      ).run(ID);
+      const { status, body } = await expectRefusedUntouched(() =>
+        post(`/admin/datasets/${ID}/restore`, { dry_run }, { key: ADMIN_KEY }),
+      );
+      expect(status).toBe(dry_run ? 200 : 409);
+      expect(body.visibility).toMatchObject({ status: "failed", stage: "not_promotable" });
+    });
+  });
+
+  test("the visibility service itself refuses public, for a caller that forgot to ask", async () => {
+    addDataset(ID, "prepublish", { is_sandbox: 0 });
+    const { applyDatasetVisibility } = await import("../src/services/visibility");
+    expect(await applyDatasetVisibility(env(), ID, "public")).toMatchObject({
+      ok: false,
+      stage: "not_promotable",
+    });
+    expect(githubLog).toEqual([]);
+    expect(policyPuts()).toBe(0);
+  });
+});
+
+describe("the other callers of the policy functions", () => {
+  test("making a staged dataset private writes no entry of its own", async () => {
+    addDataset("nm000779", "prepublish", { is_sandbox: 0, visibility: "public" });
+    const { applyDatasetVisibility } = await import("../src/services/visibility");
+    // Public with its data staged is a state no flow makes; the flip to private is what is asked here.
+    // The visibility service takes its S3 options without the endpoint override, so a policy request
+    // of any kind would leave for the real host: this stands there and records it.
+    const real: string[] = [];
+    const stubbed = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.hostname.endsWith("amazonaws.com")) {
+        real.push(url.href);
+        return new Response(null, { status: 500 });
+      }
+      return stubbed(input, init);
+    }) as typeof fetch;
+    const result = await applyDatasetVisibility(env(), "nm000779", "private");
+    expect(result.ok).toBe(true);
+    expect(real).toEqual([]);
+    expect(policyPuts()).toBe(0);
+  });
+
+  test("deleting a staged dataset writes no policy and keeps the static entry", async () => {
+    addDataset("xx090500", "prepublish");
+    const before = policy();
+    await deleteDatasetCascade(realD1(db), env(), "xx090500");
+    expect(locationOf("xx090500")).toBeUndefined();
+    expect(policyPuts()).toBe(0);
+    expect(policy()).toEqual(before);
+  });
+});
+
+describe("a mirror import and an exemplar with the switch on", () => {
+  test("are stored at the public root", async () => {
+    const mirror = await worker.fetch(
+      new Request("https://api.nemar.org/admin/datasets/import", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${ADMIN_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          dataset_id: "on099321",
+          name: "Mirror",
+          source: "openneuro",
+          source_id: "ds099321",
+        }),
+      }),
+      { ...env(), ENVIRONMENT: "production" }, // The import route is production-only.
+      ctx,
+    );
+    expect(mirror.status).toBe(201);
+    expect(locationOf("on099321")).toBe("public");
+    const exemplar = await post(
+      "/admin/datasets/exemplar",
+      { dataset_id: "xx099950", source_id: "nm000132" },
+      { key: ADMIN_KEY },
+    );
+    expect(exemplar.status).toBe(201);
+    expect(locationOf("xx099950")).toBe("public");
+  });
+});
+
+describe("the switch off", () => {
+  test("a create is what it was: the public root, its own entry, the same answer", async () => {
+    const { status, body } = await create("Off", { enabled: false, version: "0.9.16" });
+    expect(status).toBe(201);
+    const id = body.dataset?.dataset_id as string;
+    expect(locationOf(id)).toBe("public");
+    expect(body).toEqual({
+      message: "Dataset created successfully",
+      resumed: false,
+      identifier_preflight_recorded: false,
+      dataset: {
+        id,
+        dataset_id: id,
+        name: "Off",
+        description: null,
+        github_repo: `nemarDatasets/${id}`,
+        github_url: `https://github.invalid/nemarDatasets/${id}`,
+        ssh_url: `git@github.invalid:nemarDatasets/${id}.git`,
+        s3_prefix: id,
+      },
+      upload_urls: { [FILE]: expect.stringContaining(`/${id}/objects/${FILE}?`) },
+      s3_config: {
+        bucket: BUCKET,
+        region: "us-east-2",
+        public_url: "https://nemar.s3.us-east-2.amazonaws.com",
+      },
+    });
+    expect(policy().Statement[0]?.NotResource).toEqual([
+      "arn:aws:s3:::nemar/staging/*",
+      STATIC_ENTRY,
+      "arn:aws:s3:::nemar/nm000111/*",
+      `arn:aws:s3:::nemar/${id}/*`,
+    ]);
+    // Only the policy was asked of S3: no probe, no marker.
+    expect(new Set(s3.log.map((r) => r.path))).toEqual(new Set(["/"]));
+  });
+});

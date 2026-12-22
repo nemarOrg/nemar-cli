@@ -118,6 +118,7 @@ import { generateManifest } from "./manifest";
 import { bidsValidationGatesPublication } from "./mirror-bids-validation";
 import { scheduleNeurobagelSync } from "./neurobagel-hooks.js";
 import { readReviewIntent } from "./pr-review-eligibility.js";
+import { refuseUnpromotedId } from "./prepublish.js";
 import { addPublicationLicense } from "./publication-license";
 import {
   evaluateApprovalReviewGate,
@@ -3151,6 +3152,14 @@ export async function runPublicationApproval(args: ApproveRunArgs): Promise<Resp
       },
       409,
     );
+  }
+
+  // Data under `prepublish/` has to be promoted first (ADR 0194). Asked before every gate and write,
+  // so a refused approval leaves the request, its claim and the dataset as they were.
+  const unpromoted = await refuseUnpromotedId(db, datasetId);
+  if (unpromoted) {
+    console.warn(`[publish] ${datasetId}: approval refused, its data is not in public storage`);
+    return c.json(unpromoted, 409);
   }
 
   const stepsCompleted: PublicationStep[] = resume

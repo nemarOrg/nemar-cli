@@ -709,7 +709,11 @@ export interface DoiStepResult {
 export type VisibilityStepResult =
   | { status: "planned" }
   | { status: "ok" }
-  | { status: "failed"; stage: "not_found" | "no_repo" | "invalid_repo" | "github"; error: string }
+  | {
+      status: "failed";
+      stage: "not_found" | "no_repo" | "invalid_repo" | "not_promotable" | "github";
+      error: string;
+    }
   | { status: "failed"; stage: "s3"; error: string; githubReverted: boolean; revertError?: string }
   | {
       status: "failed";
