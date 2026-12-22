@@ -25,6 +25,11 @@ The tests that drive these paths through their real routes are `backend/test/adm
 
 A role demotion and an API key revocation deliberately leave `private` sessions alone; `PRIVATE_REVOKE_ALL_SQL` says why.
 
+## Storage credentials already issued run out on their own
+
+A Security Token Service session cannot be ended early, so a collaborator who is removed or moved to read, and an account that is revoked, keeps the storage credentials already issued until they expire: at most 7200 seconds for a session, 3600 for a presigned upload URL, and for one dataset's objects only.
+The owner accepted that window (ADR 0021, amendment of 2026-12-21, #3313); do not shorten the lifetimes or add a deny to close it.
+
 ## Compute follows the same rule
 
 `services/compute-release.ts` does the same for an account's compute: three callers, `finalizeRevocation`, `tombstoneUserCascade` and the compute access path (`endComputeStatements` in `services/compute-access.ts`, an administrator's suspension or revocation of compute access, which ends compute and nothing else), a role demotion and a key revocation deliberately outside it, and `backend/test/compute-end-callers.test.ts` fails when a new path that revokes all of a user's keys and sessions through the statement shapes it recognises (named in its header) runs neither those statements nor a named exception.

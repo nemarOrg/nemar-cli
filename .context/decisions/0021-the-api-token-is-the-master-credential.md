@@ -19,6 +19,18 @@ The **API token is the master credential**. The GitHub PAT and S3 credentials ar
 - Losing the API token means losing access to all three, so regeneration has to reissue the whole set rather than just the top-level token.
 - The token is a genuine single point of failure. Accepted deliberately: one credential that definitely revokes beats three that individually might not.
 
+## Amendment of 2026-12-21: storage credentials already issued run out on their own (#3313)
+
+The S3 credentials the CLI uses are Security Token Service (STS) sessions, minted per dataset by `/upload-credentials` and `/download-credentials`.
+AWS cannot revoke one session.
+So a revocation, the removal of a collaborator, or a collaborator's change from write to read stops every NEW credential at once, and a session issued before it stays valid until it expires: at most 7200 seconds, and only for the objects of the one dataset it was minted for.
+A presigned upload URL stays valid for 3600 seconds in the same way.
+The owner accepts that window.
+
+The verdict above stands: there is still one revocation action, and nothing it misses outlives two hours.
+Not done, and why: a deny on `aws:TokenIssueTime` attached to the Worker's IAM user would end every session of every depositor, running uploads included; a role per grant is a second credential system for a window of two hours; and shorter lifetimes would make every long upload renew more often.
+[A collaborator grant records what GitHub confirmed](0167-a-collaborator-grant-records-what-github-confirmed.md) states the same window for a tier change, and `nemar dataset collaborator-access --help` tells the dataset owner.
+
 ## Alternatives considered
 
 - **Independent credentials with a documented offboarding checklist:** simpler to issue, and depends on a human remembering three steps under time pressure. Rejected — this is exactly where checklists fail.

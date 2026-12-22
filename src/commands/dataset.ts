@@ -4670,6 +4670,16 @@ datasetCommand
   )
   .option("--attest", COLLABORATOR_ATTEST_OPTION)
   .addHelpText("before", COLLABORATOR_ATTEST_HELP)
+  .addHelpText(
+    "after",
+    `
+When a change to read takes effect:
+  NEMAR gives no new upload access from that moment. Storage credentials the
+  person already holds keep working until they expire, at most two hours
+  after they were issued, because Amazon cannot end a single session early.
+  In that time they can still upload to this dataset, and to no other.
+  Removing a collaborator works the same way.`,
+  )
   .action(
     async (rawDatasetId, username, access: CollaboratorAccess, options: { attest?: boolean }) => {
       const datasetId = String(rawDatasetId).toLowerCase();
