@@ -21,7 +21,7 @@
 -- `publication_intended` is how the depositor said that the dataset will be published, for one without an open
 -- publication request. `progress` is how far an unfinished pass got, `multipart` the one unfinished multipart
 -- copy, `stopped_*` what the last call stopped at (a key is named here and in the administrator's answer only).
--- `lease` keeps two calls from working on one dataset at a time.
+-- `lease` keeps two calls from working on one dataset at a time; the call that holds it renews it while it works.
 -- `branch_looked_at` is when the daily look last read the dataset's git-annex branch.
 CREATE TABLE dataset_migrations (
   dataset_id TEXT PRIMARY KEY NOT NULL,

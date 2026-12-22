@@ -254,16 +254,18 @@ export async function dropEntries(
   io: S3Io,
   actor: Actor,
   datasetIds: readonly string[],
-  opts: { mayGrow: boolean; dryRun: boolean },
+  opts: { mayGrow: boolean; dryRun: boolean; stillOurs: () => Promise<void> },
 ): Promise<EntriesDropped> {
   let result: Awaited<ReturnType<typeof dropMovedEntries>>;
   try {
     result = await dropMovedEntries(s3OptionsFromEnv(env), policyWriteContext(env), datasetIds, {
-      ...opts,
+      mayGrow: opts.mayGrow,
+      dryRun: opts.dryRun,
       beforeWrite: async () => {
         for (const id of datasetIds) {
           if (await isOldPlaceOccupied(io, id)) throw new OldPlaceOccupied(id);
         }
+        await opts.stillOurs();
       },
     });
   } catch (err) {

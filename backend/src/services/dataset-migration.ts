@@ -51,9 +51,14 @@ import {
 } from "./migration-entry.js";
 import {
   type Actor,
+  HELD_SQL,
+  Hold,
+  LeaseLost,
   type Move,
   NOT_STOPPED_SQL,
   beginMove,
+  copiesOf,
+  forgetCopies,
   leaseMove,
   phaseOf,
   readCandidate,
@@ -67,6 +72,7 @@ import {
 import { OldFilesStay, type OldKeptBecause, annexedAt, deleteOldFiles } from "./old-files.js";
 import { PrepublishNotPrivateError, assertPrepublishPrivate } from "./prepublish.js";
 import {
+  BoundedRun,
   type CopyCursor,
   CopyRun,
   FIRST_CURSOR,
@@ -92,8 +98,15 @@ import {
   uncoveredAtSource,
 } from "./promotion.js";
 import { type ListedObject, type S3Io, listObjectsAfter } from "./s3-object-copy.js";
-import { getBucketPolicy, s3OptionsFromEnv } from "./s3.js";
-import { FILES_AT_ONCE, StagedFileError, atMostAtOnce } from "./staged-copy.js";
+import { EntriesLostError, getBucketPolicy, s3OptionsFromEnv } from "./s3.js";
+import {
+  FILES_AT_ONCE,
+  type KeptBecause,
+  StagedFileError,
+  atMostAtOnce,
+  judgeStaged,
+} from "./staged-copy.js";
+import { loadStorageRoot } from "./storage-root.js";
 
 /** Nothing under `prepublish/` is ever locked, and nothing of an unpublished dataset is. */
 const MOVE: MoveKind = { locks: false, which: "stored", place: "the new storage" };
@@ -124,12 +137,15 @@ class Refused extends Error {
   }
 }
 
+const NOT_ANSWERED = "at the old place are not answered for by the new one, and stay";
+
 /** Files that only a person can settle. */
 class FilesKept extends Error {
-  constructor(readonly kept: KeptFiles<OldKeptBecause>) {
-    super(
-      `${kept.count} file(s) at the old place are not answered for by the new one, and stay. Nothing goes on before each is settled`,
-    );
+  constructor(
+    readonly kept: KeptFiles<OldKeptBecause>,
+    what = NOT_ANSWERED,
+  ) {
+    super(`${kept.count} file(s) ${what}. Nothing goes on before each is settled`);
     this.name = "FilesKept";
   }
 }
@@ -166,6 +182,14 @@ export async function migrationCall(call: MigrationCall): Promise<MigrationResul
           ...(err.key === null ? {} : { key: err.key }),
         },
       };
+    }
+    // A copy's or a delete's error carries it as its cause. The record is the other call's now.
+    const lost = err instanceof LeaseLost ? err : err instanceof Error ? err.cause : null;
+    if (lost instanceof LeaseLost) {
+      // Datasets that a write of the policy left open are named in the outer one.
+      const error = err instanceof EntriesLostError ? err.message : lost.message;
+      console.error(`${TAG} ${error}`);
+      return { status: 409, body: { error, code: "migration_taken_over" } };
     }
     return stopped(call, execute, err);
   }
@@ -242,6 +266,7 @@ interface Work {
   move: Move;
   repo: string;
   pat: string;
+  hold: Hold;
 }
 
 /**
@@ -269,7 +294,8 @@ async function leased(
     assertStillPrivate(move);
     const repo = move.github_repo?.split("/")[1];
     if (!repo) throw new Refused("not_movable", "it has no repository");
-    return await work({ call, move, repo, pat: await getDatasetsToken(env) });
+    const hold = new Hold(env.DB, datasetId, lease, move.storage_location);
+    return await work({ call, move, repo, pat: await getDatasetsToken(env), hold });
   } finally {
     await releaseMove(env.DB, datasetId, lease);
   }
@@ -287,28 +313,82 @@ function assertStillPrivate(move: Move): void {
   );
 }
 
-/** The copying of one call, `from` one root `to` the other, while the row says `location`. */
+/**
+ * The copying of one call, `from` one root `to` the other, while the row says `location`. Every write it makes asks
+ * `hold` first; a run without one is for reading.
+ */
 function moveRun(
   env: Bindings,
   datasetId: string,
   way: "there" | "back",
   location: "migrating" | "returning",
+  hold: Hold | null,
 ): CopyRun {
   const roots = migrationRoots(datasetId);
   const [from, to] =
     way === "there" ? [roots.source, roots.destination] : [roots.destination, roots.source];
-  return new CopyRun(
+  const ledger = d1Ledger(env.DB, "dataset_migrations", datasetId);
+  const run = new CopyRun(
     s3OptionsFromEnv(env),
     from,
     to,
-    d1Ledger(env.DB, "dataset_migrations", datasetId),
+    {
+      load: () => ledger.load(),
+      save: async (copy) => {
+        await hold?.still();
+        await ledger.save(copy);
+      },
+    },
     copyLimits(env),
     async () => {
       const move = await readMove(env.DB, datasetId);
       return move?.storage_location === location && move.visibility === "private";
     },
     MOVE,
+    { copies: copiesOf(env.DB, datasetId), back: way === "back", kept: { count: 0, files: [] } },
   );
+  run.io.beforeWrite = async () => {
+    if (hold === null) throw new Error("this call only reads");
+    await hold.still();
+  };
+  return run;
+}
+
+/**
+ * Record `root` on origin's git-annex branch, and then change the row to it: in this order, so that a client that
+ * reads the row finds the branch agreeing with it. No command repairs a branch that names a place the files have
+ * left, so this asks first, not trusting a proof a minute old; and when the row does not change after all, the
+ * branch is put to the place the row names.
+ */
+async function recordAndTurn(
+  { call, repo, pat, hold }: Work,
+  dataset: Parameters<typeof recordPlace>[2],
+  root: Parameters<typeof recordPlace>[3],
+  turn: () => Promise<boolean>,
+): Promise<void> {
+  await hold.check();
+  await recordPlace(repo, pat, dataset, root);
+  try {
+    if (!(await turn())) throw new LeaseLost(call.datasetId);
+  } catch (err) {
+    await recordPlaceOfRow(call, repo, pat);
+    throw err;
+  }
+}
+
+/** Best effort: the error that led here is the one to answer with. */
+async function recordPlaceOfRow({ env, datasetId }: MigrationCall, repo: string, pat: string) {
+  try {
+    // A promotion records the place itself when it is done.
+    if ((await readMove(env.DB, datasetId))?.storage_location === "promoting") return;
+    const root = await loadStorageRoot(env.DB, datasetId);
+    await recordPlace(repo, pat, await annexedAt(ioOf(env), root), root);
+  } catch (err) {
+    console.error(
+      `${TAG} ${datasetId}: could not put its git-annex branch back to the place its row names:`,
+      err,
+    );
+  }
 }
 
 /** What `progress` holds, tagged with what it belongs to, so that one step never goes on from another's. */
@@ -390,14 +470,9 @@ async function goOn(call: MigrationCall, move: Move, execute: boolean): Promise<
           "Its public place is empty. A job that began before the move may still write there, so the policy entry stays until none can.",
         );
       }
-      return execute ? leased(call, move, (work) => drop(work, false)) : drop({ call }, true);
+      return execute ? leased(call, move, drop) : priceDrop(call);
     case "done":
-      return {
-        state: "done",
-        step: "over",
-        message:
-          "It is stored under prepublish/, nothing is left at its public place, and its policy entry is gone.",
-      };
+      return execute ? leased(call, move, lookAgain) : lookAgain({ call, move });
     default:
       throw new Refused(
         "being_taken_back",
@@ -421,7 +496,7 @@ async function begin(call: MigrationCall, execute: boolean): Promise<Said> {
     );
   }
 
-  const run = moveRun(env, datasetId, "there", "migrating");
+  const run = moveRun(env, datasetId, "there", "migrating", null);
   const repo = candidate.github_repo?.split("/")[1] as string;
   await checkPlaces(call, run, repo);
   const from = decoded(request.continuation, checkContinuationSchema);
@@ -547,17 +622,18 @@ async function assertAllCovered(env: Bindings, run: CopyRun): Promise<void> {
 }
 
 /** Step 4: copy until nothing is new, record the new place, and take the row to `prepublish`. */
-async function copyThere({ call, move, repo, pat }: Work): Promise<Said> {
+async function copyThere(work: Work): Promise<Said> {
+  const { call, move, hold } = work;
   const { env, datasetId, actor } = call;
   const db = env.DB;
-  const run = moveRun(env, datasetId, "there", "migrating");
+  const run = moveRun(env, datasetId, "there", "migrating", hold);
   await assertPrepublishPrivate(run.options);
   await holdEntry(env, datasetId);
   const uuid = await promoteMarker(run);
   const from = progressOf(move, "copy")?.cursor ?? FIRST_CURSOR;
   const { done, cursor } = await copyStagedFiles(run, from);
   // At the end from the start again: when what follows fails, the next call looks at the source once more.
-  await saveProgress(db, datasetId, { at: "copy", cursor: done ? FIRST_CURSOR : cursor });
+  await saveProgress(db, hold, { at: "copy", cursor: done ? FIRST_CURSOR : cursor });
   if (!done) {
     return {
       state: "more",
@@ -567,30 +643,29 @@ async function copyThere({ call, move, repo, pat }: Work): Promise<Said> {
     };
   }
   await assertAllCovered(env, run);
-  // Before the row says so: a client that reads the row finds the branch agreeing with it.
-  await recordPlace(repo, pat, await annexedDataset(run, uuid), run.destination);
-  const moved = await step(
-    db,
-    actor,
-    "moved",
-    datasetId,
-    db
-      .prepare(
-        `UPDATE datasets SET storage_location = 'prepublish', ${NO_ARCHIVE_SQL}, updated_at = datetime('now')
-          WHERE dataset_id = ? AND storage_location = 'migrating' AND visibility = 'private'`,
-      )
-      .bind(datasetId),
-    [
+  const turn = () =>
+    step(
+      db,
+      actor,
+      "moved",
+      datasetId,
       db
         .prepare(
-          `UPDATE dataset_migrations SET migrated_at = datetime('now'), progress = NULL, multipart = NULL
-            WHERE dataset_id = ? AND changes() > 0`,
+          `UPDATE datasets SET storage_location = 'prepublish', ${NO_ARCHIVE_SQL}, updated_at = datetime('now')
+            WHERE dataset_id = ?1 AND storage_location = 'migrating' AND visibility = 'private' AND ${HELD_SQL}`,
         )
-        .bind(datasetId),
-    ],
-    copied(cursor),
-  );
-  if (!moved) throw new Error("its row is not being moved any more");
+        .bind(datasetId, hold.lease),
+      [
+        db
+          .prepare(
+            `UPDATE dataset_migrations SET migrated_at = datetime('now'), progress = NULL, multipart = NULL
+              WHERE dataset_id = ? AND changes() > 0`,
+          )
+          .bind(datasetId),
+      ],
+      copied(cursor),
+    );
+  await recordAndTurn(work, await annexedDataset(run, uuid), run.destination, turn);
   console.log(`${TAG} ${datasetId}: moved, ${cursor.objects} files, ${cursor.pass} passes`);
   const now = (await readMove(db, datasetId)) as Move;
   return {
@@ -604,12 +679,13 @@ async function copyThere({ call, move, repo, pat }: Work): Promise<Said> {
 }
 
 /** Step 6: copy what came late, delete what is answered for, and record that `<id>/` is empty. */
-async function clear({ call, move, repo, pat }: Work): Promise<Said> {
+async function clear(work: Work): Promise<Said> {
+  const { call, move, repo, pat, hold } = work;
   const { env, datasetId, actor } = call;
   const db = env.DB;
   await holdEntry(env, datasetId);
-  const run = moveRun(env, datasetId, "there", "migrating");
-  const save = (progress: Progress | null) => saveProgress(db, datasetId, progress);
+  const run = moveRun(env, datasetId, "there", "migrating", hold);
+  const save = (progress: Progress | null) => saveProgress(db, hold, progress);
   let at = progressOf(move, "late", "delete") ?? {
     at: "late" as const,
     round: 1,
@@ -664,6 +740,7 @@ async function clear({ call, move, repo, pat }: Work): Promise<Said> {
       run.moved = true;
       const group: ListedObject[] = page.objects.slice(next, next + FILES_AT_ONCE);
       let verdicts: Awaited<ReturnType<typeof deleteOldFiles>>;
+      await hold.check();
       try {
         verdicts = await deleteOldFiles(
           { db, io: run.io, pat },
@@ -674,7 +751,7 @@ async function clear({ call, move, repo, pat }: Work): Promise<Said> {
         );
       } catch (err) {
         if (!(err instanceof OldFilesStay) || err.how !== "moved-back") throw err;
-        return recordAgain(run, repo, pat);
+        return recordAgain(work, run);
       }
       const progress = at;
       group.forEach((file, i) => {
@@ -715,9 +792,9 @@ async function clear({ call, move, repo, pat }: Work): Promise<Said> {
   // Once more, and last: the end is recorded only while clones are sent to the new place.
   const dataset = await annexedAt(run.io, run.destination);
   if ((await checkRecordedPlace(repo, pat, dataset, run.destination)) === "elsewhere") {
-    return recordAgain(run, repo, pat);
+    return recordAgain(work, run);
   }
-  await step(
+  const emptied = await step(
     db,
     actor,
     "emptied",
@@ -725,19 +802,22 @@ async function clear({ call, move, repo, pat }: Work): Promise<Said> {
     db
       .prepare(
         `UPDATE dataset_migrations SET emptied_at = datetime('now'), progress = NULL, ${NOT_STOPPED_SQL}
-          WHERE dataset_id = ? AND emptied_at IS NULL AND entry_dropped_at IS NULL`,
+          WHERE dataset_id = ?1 AND lease = ?2 AND emptied_at IS NULL AND entry_dropped_at IS NULL`,
       )
-      .bind(datasetId),
-    [],
+      .bind(datasetId, hold.lease),
+    [forgetCopies(db, datasetId)],
     deleted,
   );
+  if (!emptied) throw new LeaseLost(datasetId);
   console.log(`${TAG} ${datasetId}: its public place is empty, ${at.files} files deleted`);
   return more("Its public place is empty. The policy entry is what is left.");
 }
 
 /** An older CLI, or git-annex by hand, had written the old place back to origin's git-annex branch. */
-async function recordAgain(run: CopyRun, repo: string, pat: string): Promise<Said> {
-  await recordPlace(repo, pat, await annexedAt(run.io, run.destination), run.destination);
+async function recordAgain({ repo, pat, hold }: Work, run: CopyRun): Promise<Said> {
+  const dataset = await annexedAt(run.io, run.destination);
+  await hold.check();
+  await recordPlace(repo, pat, dataset, run.destination);
   return {
     state: "more",
     step: "clear",
@@ -746,11 +826,55 @@ async function recordAgain(run: CopyRun, repo: string, pat: string): Promise<Sai
   };
 }
 
-/** Step 7, for this dataset alone. With `dryRun` it only prices the policy. */
-async function drop({ call }: Pick<Work, "call">, dryRun: boolean): Promise<Said> {
-  const { env, datasetId, actor } = call;
-  const io: S3Io = { options: s3OptionsFromEnv(env), onRequest: () => {} };
-  const result = await dropEntries(env, io, actor, [datasetId], { mayGrow: false, dryRun });
+/**
+ * After the move: whether origin's git-annex branch still sends clones to the new place, which a push from a clone
+ * that is older than the move can undo at any time. With `hold` the place is recorded again.
+ */
+async function lookAgain({
+  call,
+  move,
+  hold,
+}: Pick<Work, "call" | "move"> & Partial<Pick<Work, "hold">>): Promise<Said> {
+  const { env, datasetId } = call;
+  const { destination } = migrationRoots(datasetId);
+  const repo = move.github_repo?.split("/")[1];
+  if (!repo) throw new Refused("not_movable", "it has no repository");
+  const pat = await getDatasetsToken(env);
+  const dataset = await annexedAt(ioOf(env), destination);
+  const over =
+    "It is stored under prepublish/, nothing is left at its public place, and its policy entry is gone.";
+  if ((await checkRecordedPlace(repo, pat, dataset, destination)) !== "elsewhere") {
+    return { state: "done", step: "over", message: over };
+  }
+  if (hold === undefined) {
+    return wouldBe(
+      "record",
+      `${over} But its git-annex branch names the old place again, from a clone that is older than the move, so a new clone finds no files. The new place would be recorded there once more.`,
+    );
+  }
+  await hold.check();
+  await recordPlace(repo, pat, dataset, destination);
+  console.log(`${TAG} ${datasetId}: its new place is recorded once more`);
+  return {
+    state: "done",
+    step: "over",
+    message: `${over} Its git-annex branch named the old place again, from a clone that is older than the move, and the new one is recorded there once more.`,
+  };
+}
+
+/** Step 7, for this dataset alone. */
+async function drop({ call, hold }: Work): Promise<Said> {
+  return saidOfDrop(call, false, () => hold.check());
+}
+const priceDrop = (call: MigrationCall): Promise<Said> => saidOfDrop(call, true, async () => {});
+
+async function saidOfDrop(
+  { env, datasetId, actor }: MigrationCall,
+  dryRun: boolean,
+  stillOurs: () => Promise<void>,
+): Promise<Said> {
+  const opts = { mayGrow: false, dryRun, stillOurs };
+  const result = await dropEntries(env, ioOf(env), actor, [datasetId], opts);
   if (result.kind === "occupied") return arrivedAgain(result.datasetId);
   const { bytesBefore, bytesAfter } = result;
   const sizes = `${bytesBefore} bytes with it, ${bytesAfter} without`;
@@ -801,8 +925,7 @@ async function dropDecade(call: MigrationCall, move: Move, execute: boolean): Pr
     if (other.visibility === "private") ready.push(dataset_id);
   }
 
-  const io: S3Io = { options: s3OptionsFromEnv(env), onRequest: () => {} };
-  const held: Array<{ id: string; lease: string }> = [];
+  const held: Hold[] = [];
   try {
     if (execute) {
       for (const id of ready) {
@@ -810,12 +933,16 @@ async function dropDecade(call: MigrationCall, move: Move, execute: boolean): Pr
         if (lease === null) {
           throw new Refused("migration_busy", `another call is working on ${id}; try again later`);
         }
-        held.push({ id, lease });
+        held.push(new Hold(env.DB, id, lease, "prepublish"));
       }
     }
     // Only a whole decade may make the policy larger, once, when it is taken out of a hundred.
     const mayGrow = ready.length === 10;
-    const result = await dropEntries(env, io, actor, ready, { mayGrow, dryRun: !execute });
+    const stillOurs = async () => {
+      for (const hold of held) await hold.check();
+    };
+    const opts = { mayGrow, dryRun: !execute, stillOurs };
+    const result = await dropEntries(env, ioOf(env), actor, ready, opts);
     if (result.kind === "occupied") return arrivedAgain(result.datasetId);
     const sizes = `${result.bytesBefore} bytes with them, ${result.bytesAfter} without`;
     const named = `${ready.length} of its decade: ${ready.join(", ")}`;
@@ -835,7 +962,7 @@ async function dropDecade(call: MigrationCall, move: Move, execute: boolean): Pr
       message: `The policy entries of ${named} are gone (${sizes}).`,
     };
   } finally {
-    for (const { id, lease } of held) await releaseMove(env.DB, id, lease);
+    for (const { datasetId: id, lease } of held) await releaseMove(env.DB, id, lease);
   }
 }
 
@@ -844,6 +971,7 @@ async function dropDecade(call: MigrationCall, move: Move, execute: boolean): Pr
 async function takeBack(call: MigrationCall, move: Move, execute: boolean): Promise<Said> {
   switch (phaseOf(move)) {
     case "public":
+      if (move.rolled_back_at !== null) return leftover(call, move);
       throw new Refused("nothing_to_take_back", "it is at its public root, and not being moved");
     case "copy":
       if (!execute) {
@@ -875,14 +1003,12 @@ async function takeBack(call: MigrationCall, move: Move, execute: boolean): Prom
 }
 
 /** Before the row said `prepublish`: nothing was written there but copies. */
-async function abandon({ call, repo, pat }: Work): Promise<Said> {
-  const { env, datasetId, actor } = call;
-  const db = env.DB;
+async function abandon(work: Work): Promise<Said> {
+  const { env, datasetId } = work.call;
   await holdEntry(env, datasetId);
   const { source } = migrationRoots(datasetId);
-  const io: S3Io = { options: s3OptionsFromEnv(env), onRequest: () => {} };
-  await recordPlace(repo, pat, await annexedAt(io, source), source);
-  await rowToPublic(db, actor, datasetId, "migrating", "");
+  const turn = () => rowToPublic(work, "migrating", "");
+  await recordAndTurn(work, await annexedAt(ioOf(env), source), source, turn);
   return takenBack();
 }
 
@@ -890,17 +1016,16 @@ const takenBack = (): Said => ({
   state: "done",
   step: "over",
   message:
-    "Taken back: it is at its public root again, private by its policy entry, and takes uploads. The copy under prepublish/ stays for a person to delete.",
+    "Taken back: it is at its public root again, private by its policy entry, and takes uploads. The copy under prepublish/ stays: run this once more, seven hours from now, to see whether a person may delete it.",
 });
 
 /** The row to `public` from `location`, with `also` set beside it, and the end of the record. */
 async function rowToPublic(
-  db: D1Database,
-  actor: Actor,
-  datasetId: string,
+  { call: { env, datasetId, actor }, hold }: Work,
   location: "migrating" | "returning",
   also: string,
-): Promise<void> {
+): Promise<boolean> {
+  const db = env.DB;
   const back = await step(
     db,
     actor,
@@ -909,9 +1034,9 @@ async function rowToPublic(
     db
       .prepare(
         `UPDATE datasets SET storage_location = 'public', ${also} updated_at = datetime('now')
-          WHERE dataset_id = ? AND storage_location = ? AND visibility = 'private'`,
+          WHERE dataset_id = ?1 AND storage_location = ?3 AND visibility = 'private' AND ${HELD_SQL}`,
       )
-      .bind(datasetId, location),
+      .bind(datasetId, hold.lease, location),
     [
       db
         .prepare(
@@ -919,17 +1044,19 @@ async function rowToPublic(
             WHERE dataset_id = ? AND changes() > 0`,
         )
         .bind(datasetId),
+      forgetCopies(db, datasetId),
     ],
   );
-  if (!back) throw new Error("its row is not being moved any more");
-  console.log(`${TAG} ${datasetId}: taken back`);
+  if (back) console.log(`${TAG} ${datasetId}: taken back`);
+  return back;
 }
 
 /** The entry first, then the proof, and only then the row to `returning`. Nothing is copied yet. */
-async function closeForReturn({ call }: Work): Promise<Said> {
+async function closeForReturn({ call, hold }: Work): Promise<Said> {
   const { env, datasetId, actor } = call;
   const db = env.DB;
   await assertRoomForEntry(env, datasetId);
+  await hold.check();
   // The record asks for the entry from here on, before it is written: see `migration-entry.ts`.
   await step(
     db,
@@ -949,6 +1076,7 @@ async function closeForReturn({ call }: Work): Promise<Said> {
   );
   await writeEntry(env, datasetId);
   await proveOldPlacePrivate(env, ioOf(env), datasetId);
+  await hold.check();
   const closed = await step(
     db,
     actor,
@@ -957,11 +1085,11 @@ async function closeForReturn({ call }: Work): Promise<Said> {
     db
       .prepare(
         `UPDATE datasets SET storage_location = 'returning', updated_at = datetime('now')
-          WHERE dataset_id = ?1 AND storage_location = 'prepublish' AND visibility = 'private'
+          WHERE dataset_id = ?1 AND storage_location = 'prepublish' AND visibility = 'private' AND ${HELD_SQL}
             AND EXISTS (SELECT 1 FROM dataset_migrations m
                          WHERE m.dataset_id = ?1 AND m.rollback_at IS NOT NULL AND m.rolled_back_at IS NULL)`,
       )
-      .bind(datasetId),
+      .bind(datasetId, hold.lease),
     [
       db
         .prepare(
@@ -981,16 +1109,26 @@ async function closeForReturn({ call }: Work): Promise<Said> {
 }
 
 /** Copy back until nothing is new, record the public place, and take the row to `public`. */
-async function copyBack({ call, move, repo, pat }: Work): Promise<Said> {
-  const { env, datasetId, actor } = call;
+async function copyBack(work: Work): Promise<Said> {
+  const { call, move, hold } = work;
+  const { env, datasetId } = call;
   const db = env.DB;
-  const run = moveRun(env, datasetId, "back", "returning");
+  const run = moveRun(env, datasetId, "back", "returning", hold);
   // Private files are about to be copied to a place that only this entry closes.
   if (await holdEntry(env, datasetId)) await proveOldPlacePrivate(env, run.io, datasetId);
   const uuid = await promoteMarker(run);
   const from = progressOf(move, "return")?.cursor ?? FIRST_CURSOR;
   const { done, cursor } = await copyStagedFiles(run, from);
-  await saveProgress(db, datasetId, { at: "return", cursor: done ? FIRST_CURSOR : cursor });
+  const kept = run.old?.kept;
+  if (kept !== undefined && kept.count > 0) {
+    // From the start again: a pass that is over does not come back to them.
+    await saveProgress(db, hold, { at: "return", cursor: FIRST_CURSOR });
+    throw new FilesKept(
+      kept,
+      "were stored at its public place after they had been copied from there, and are not what prepublish/ has. They were not replaced",
+    );
+  }
+  await saveProgress(db, hold, { at: "return", cursor: done ? FIRST_CURSOR : cursor });
   if (!done) {
     return {
       state: "more",
@@ -1000,9 +1138,73 @@ async function copyBack({ call, move, repo, pat }: Work): Promise<Said> {
     };
   }
   await assertAllCovered(env, run);
-  await recordPlace(repo, pat, await annexedDataset(run, uuid), run.destination);
-  await rowToPublic(db, actor, datasetId, "returning", `${NO_ARCHIVE_SQL},`);
+  const turn = () => rowToPublic(work, "returning", `${NO_ARCHIVE_SQL},`);
+  await recordAndTurn(work, await annexedDataset(run, uuid), run.destination, turn);
   return { ...takenBack(), progress: copied(cursor) };
+}
+
+const JOBS =
+  "A job that began before it was taken back may still write under prepublish/ for some hours, so the copy there has to stay.";
+
+/**
+ * After the move was taken back: whether a person may delete what stayed under `prepublish/`. Not before every job
+ * is over that may have asked for that place, and not while a file there has other bytes than its counterpart, or
+ * none: it may be the only one of its kind. It reads, whether or not `--apply` was given, and deletes nothing.
+ */
+async function leftover({ env, datasetId, request }: MigrationCall, move: Move): Promise<Said> {
+  if (!move.leftover_now) return waiting("leftover", move.leftover_from, JOBS);
+  const { source, destination } = migrationRoots(datasetId);
+  const run = new BoundedRun(s3OptionsFromEnv(env), copyLimits(env));
+  const from = decoded(request.continuation, checkContinuationSchema);
+  const cursor =
+    from?.checking === `leftover ${datasetId}`
+      ? from.cursor
+      : { after: null, objects: 0, bytes: 0 };
+  const kept: KeptFiles<KeptBecause> = { count: 0, files: [] };
+  const forEachFile = atMostAtOnce(copyLimits(env).inFlight);
+  for (let more = true; more && !run.spent; ) {
+    const page = await listObjectsAfter(run.io, destination, cursor.after, FILES_AT_ONCE);
+    run.moved = true;
+    const verdicts = await judgeStaged(
+      run.io,
+      { source: destination, destination: source },
+      0,
+      page.objects,
+      cursor.after,
+      forEachFile,
+      { locked: false, knownBytes: async () => false },
+    );
+    page.objects.forEach((file, i) => {
+      cursor.after = file.key;
+      cursor.objects += 1;
+      cursor.bytes += file.size;
+      const verdict = verdicts[i];
+      // One that changed while it was looked at is still being written.
+      if (verdict) keep(kept, file, verdict === "gone" ? "differs" : verdict);
+    });
+    more = page.more;
+    if (!more && kept.count === 0) {
+      return {
+        state: "done",
+        step: "leftover",
+        message: `Every file under prepublish/ has one with the same bytes at its public place (${cursor.objects} looked at), so a person may delete that copy: ${RUNBOOK}.`,
+        progress: { files: cursor.objects, bytes: cursor.bytes },
+      };
+    }
+  }
+  if (kept.count > 0) {
+    throw new FilesKept(
+      kept,
+      "under prepublish/ are not at its public place with the same bytes. Do not delete that copy",
+    );
+  }
+  return {
+    state: "more",
+    step: "leftover",
+    message: `Comparing what stayed under prepublish/: ${cursor.objects} files done.`,
+    continuation: encodeContinuation({ checking: `leftover ${datasetId}`, cursor }),
+    progress: { files: cursor.objects, bytes: cursor.bytes },
+  };
 }
 
 const ioOf = (env: Bindings): S3Io => ({ options: s3OptionsFromEnv(env), onRequest: () => {} });

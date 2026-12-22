@@ -56,6 +56,11 @@ export interface S3Io {
   options: PresignedUrlOptions;
   /** Called before each request leaves, retries included. */
   onRequest: () => void;
+  /**
+   * Asked before each try of a request that changes the bucket. When it throws, that request is not made and the
+   * error is the caller's: a call that lost its hold on a dataset must not go on writing (`migration-record.ts`).
+   */
+  beforeWrite?: () => Promise<void>;
 }
 
 /**
@@ -99,6 +104,7 @@ async function send(
   }
   const aws = createS3Client(io.options);
   for (let attempt = 1; ; attempt++) {
+    if (init.method !== "GET" && init.method !== "HEAD") await io.beforeWrite?.();
     let problem: string;
     try {
       const signed = await aws.sign(url, {

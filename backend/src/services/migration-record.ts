@@ -27,8 +27,14 @@ export const SESSION_WAIT = "+130 minutes";
  */
 export const JOB_WAIT = "+7 hours";
 
-/** How long one call may hold a dataset before another may take it up. A copy of 5 GiB may take 10 minutes. */
+/**
+ * How long a dataset is held by a call that says nothing more: then another may take it up. A {@link Hold} renews it.
+ * A single copy is given up after 10 minutes, so one that began while the hold was sure ends within this.
+ */
 const LEASE = "+15 minutes";
+
+/** How old the proof of a hold may be, in milliseconds, for one more write of a file. */
+const SURE_MS = 60_000;
 
 /**
  * Whether the dataset, or any version of it, was ever published, by everything that would show it. Its files
@@ -132,6 +138,8 @@ export interface Move {
   drop_now: number | null;
   return_from: string | null;
   return_now: number | null;
+  leftover_from: string | null;
+  leftover_now: number | null;
 }
 
 const wait = (name: string, since: string, length: string) =>
@@ -141,7 +149,8 @@ const MOVE_COLUMNS = `d.dataset_id, d.storage_location, d.github_repo, d.visibil
   m.run_id, m.started_at, m.migrated_at, m.clearing_at, m.emptied_at, m.entry_dropped_at, m.rollback_at,
   m.returning_at, m.rolled_back_at, m.progress, m.stopped_at, m.stopped_step, m.stopped_key, m.stopped_reason,
   ${wait("copy", "started_at", SESSION_WAIT)}, ${wait("clear", "migrated_at", SESSION_WAIT)},
-  ${wait("drop", "migrated_at", JOB_WAIT)}, ${wait("return", "returning_at", SESSION_WAIT)}`;
+  ${wait("drop", "migrated_at", JOB_WAIT)}, ${wait("return", "returning_at", SESSION_WAIT)},
+  ${wait("leftover", "rolled_back_at", JOB_WAIT)}`;
 
 export async function readMove(db: D1Database, datasetId: string): Promise<Move | null> {
   const row = await db
@@ -295,23 +304,76 @@ export async function releaseMove(db: D1Database, datasetId: string, lease: stri
   }
 }
 
+/** Another call holds the dataset by now, or its row is at another place. Nothing more is written by this one. */
+export class LeaseLost extends Error {
+  constructor(datasetId: string) {
+    super(
+      `another call took the move of ${datasetId} over, because this one was slower than its lease; run the command again`,
+    );
+    this.name = "LeaseLost";
+  }
+}
+
+/** Over a statement about dataset `?1`: the call that has lease `?2` holds its move. */
+export const HELD_SQL =
+  "EXISTS (SELECT 1 FROM dataset_migrations h WHERE h.dataset_id = ?1 AND h.lease = ?2)";
+
+/**
+ * What a call has while it works on a dataset's move. It must stop when another call took over, or it would undo
+ * what that one did: put the git-annex branch at a place the files have left, or replace and delete files of a
+ * dataset that is back at its public root.
+ */
+export class Hold {
+  private sureSince = Date.now();
+
+  constructor(
+    private readonly db: D1Database,
+    readonly datasetId: string,
+    readonly lease: string,
+    /** Where the row says the dataset is, for as long as this call works on it. */
+    private readonly location: StorageLocation,
+  ) {}
+
+  /** Renew the lease if it is this call's still and the row is where it was; {@link LeaseLost} if not. */
+  async check(): Promise<void> {
+    const now = Date.now();
+    const renewed = await this.db
+      .prepare(
+        `UPDATE dataset_migrations SET lease_until = datetime('now', '${LEASE}')
+          WHERE dataset_id = ?1 AND lease = ?2
+            AND EXISTS (SELECT 1 FROM datasets d WHERE d.dataset_id = ?1 AND d.storage_location = ?3
+                         AND d.visibility = 'private')`,
+      )
+      .bind(this.datasetId, this.lease, this.location)
+      .run();
+    if ((renewed.meta.changes ?? 0) === 0) throw new LeaseLost(this.datasetId);
+    this.sureSince = now;
+  }
+
+  /** {@link check}, unless it was done within the last minute: for each of many files. */
+  async still(): Promise<void> {
+    if (Date.now() - this.sureSince >= SURE_MS) await this.check();
+  }
+}
+
 /** As terms of a SET: what the last call stopped at is history once something went on. */
 export const NOT_STOPPED_SQL =
   "stopped_at = NULL, stopped_step = NULL, stopped_key = NULL, stopped_reason = NULL";
 
 export async function saveProgress(
   db: D1Database,
-  datasetId: string,
+  { datasetId, lease }: Hold,
   progress: unknown,
 ): Promise<void> {
-  await db
+  const saved = await db
     .prepare(
       `UPDATE dataset_migrations
           SET progress = ?, ${NOT_STOPPED_SQL}
-        WHERE dataset_id = ?`,
+        WHERE dataset_id = ? AND lease = ?`,
     )
-    .bind(progress === null ? null : JSON.stringify(progress), datasetId)
+    .bind(progress === null ? null : JSON.stringify(progress), datasetId, lease)
     .run();
+  if ((saved.meta.changes ?? 0) === 0) throw new LeaseLost(datasetId);
 }
 
 // --- Which old bytes the new place has had ----------------------------------------------------------
