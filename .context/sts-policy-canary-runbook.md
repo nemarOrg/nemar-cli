@@ -380,8 +380,98 @@ aws s3api list-objects-v2 --bucket nemar-dev --prefix <the xx id>/ --query 'Cont
 Expected: the training completes and the download gets the file, the first list shows `annex-uuid` and one or more annexed keys, and the second is `null`.
 The dataset stays staged after the switch is off, because its row says so; the sandbox cleanup removes it.
 
+Section 8 has to pass as well before the switch goes on in production: a deposit that cannot be promoted cannot be published.
+
 ### What only Amazon can show
 
 The local tests (`test/prepublish-deposit-cli.test.ts`, `test/sts-policy-canary.test.ts`) run the real CLI, the real Worker and real git-annex against a stand-in that evaluates the minted session policy and the bucket policy as they are written.
 They show that nothing asks for more than the policy grants.
 They cannot show how Amazon evaluates it: that a list with no prefix does not meet a `StringLike` condition on `s3:prefix`, what a `HEAD` of a missing key answers, that `If-None-Match: *` is honored, that the static entry refuses a stranger, and that the Worker's IAM user is allowed under `prepublish/`.
+
+## 8. The promotion on Amazon (ADR 0194, #3322)
+
+A publication copies a staged dataset from `prepublish/<id>/` to `<id>/`, and relies on what Amazon documents about checksums, copies in parts, conditions and locks.
+`scripts/promotion-canary.ts` runs the Worker's own copying over a few small objects it makes itself, on the dev bucket, and then moves a git-annex remote.
+The local tests run the same script against a stand-in; only this shows Amazon's answers.
+
+Time: about 10 minutes, and as long again with `--large-gib`.
+It leaves about 14 small objects under `prepublish/<id>/` and `<id>/` of one `xx` id, **five or six of them locked for a hundred years**, as a promotion locks them.
+Step 4 removes them.
+
+### 1. Choose an id and rehearse
+
+Take an `xx` id between `xx090001` and `xx099899` that has nothing on the dev bucket; the script refuses one that has.
+Production's bucket is always refused.
+
+```bash
+bun run scripts/promotion-canary.ts --bucket nemar-dev --dataset xx099801
+```
+
+Expected: `Dry run`, and twelve numbered checks.
+
+### 2. Run it
+
+With the credentials of the dev Worker's own user, as in section 4, because what that user may do is part of the question:
+
+```bash
+infisical run --env=<dev> --path=<backend folder> -- \
+  bun run scripts/promotion-canary.ts --bucket nemar-dev --dataset xx099801 --large-gib 4.8 --execute
+```
+
+Unlike the session canary this one is started with every secret of that folder in its environment; it reads the two AWS variables, passes on only those, and prints none.
+
+Expected: twelve lines that end in `ok`, one line with the time of the large copy, and `Every check passed.`
+
+| Check | If it does not say `ok` |
+| --- | --- |
+| 1 | the id is in use, or an earlier run was not cleaned up: step 4, or another id |
+| 2 | the reason names the step. HTTP 403 on a copy or a lock: the Worker's user lacks a permission the plan measured on 2026-12-21; read its policy again |
+| 3, 4 | Amazon does not state the SHA-256 or the MD5 the verification reads: do not turn the switch on; every such file would be refused |
+| 5 | Amazon gave a plain upload no CRC64NVME: files whose key holds no digest would be refused. Report it before the switch goes on |
+| 6 | the checksum of a copy in parts is not the whole file's: no file over 5 GiB could be published. Do not turn the switch on |
+| 7 | published version files would lose their content type or metadata: do not turn the switch on |
+| 8 | something deleted a staged file: do not turn the switch on |
+| 9 | a corrupted copy is not refused: do not turn the switch on |
+| 10 | the file was taken without a comparable checksum: do not turn the switch on |
+| 11 | a source that changes under a copy is not noticed: do not turn the switch on |
+| 12 | git-annex does not take the new place, or a stranger cannot read it there: do not turn the switch on |
+
+The time of the large copy is a measurement, not a check.
+A single request copies up to 5 GiB, and the CLI, the Worker and the network between them have to wait for it.
+If 4.8 GiB takes longer than about 60 seconds, lower `singleCopyMaxBytes` in `COPY_LIMITS` (`backend/src/services/promotion-copy.ts`), so that such files are copied in parts, before the switch goes on.
+
+### 3. One publication on staging
+
+This needs the release that carries the promotion on the dev Worker, a CLI of the same release, and a dataset staged by section 7, step 6.
+The script above covers the storage; this covers the approval, its continuation and `publish status`.
+A sandbox dataset cannot be requested for publication by its depositor, so this step is only possible with a non-sandbox dataset of staging that is the owner's to publish; without one, say in ADR 0194 that it was not done.
+
+```bash
+NEMAR_CONFIG_DIR=<staging config directory> nemar admin dataset publish approve <id> --sandbox
+NEMAR_CONFIG_DIR=<staging config directory> nemar dataset publish status <id>
+```
+
+Stop it once with Ctrl-C while it says `Moving to public storage`, look at the status, and approve again with `--resume`.
+Expected: the status says `Moving to public storage: running`, and the second approval goes on and finishes.
+
+### 4. Clean up
+
+With an administrator's credentials, because the copies are locked and the Worker may not remove a lock.
+List first, read the list, then delete exactly what it names; once for `prepublish/xx099801/` and once for `xx099801/`:
+
+```bash
+aws s3api list-object-versions --bucket nemar-dev --prefix xx099801/ \
+  --query '{Objects: [Versions, DeleteMarkers][][].{Key: Key, VersionId: VersionId}}' --output json \
+  > /path/to/scratch/promotion-canary-versions.json
+cat /path/to/scratch/promotion-canary-versions.json
+aws s3api delete-objects --bucket nemar-dev --bypass-governance-retention \
+  --delete file:///path/to/scratch/promotion-canary-versions.json
+```
+
+Every key in the file must start with the prefix that was asked for; if one does not, stop.
+These commands were not run against Amazon when this was written.
+
+### What is not measured here
+
+How long a dataset of thousands of files takes, and whether the web approval's job, which ends after 350 minutes, is long enough for the largest staged one.
+A job that ends early loses nothing: the approval is started again and goes on.
