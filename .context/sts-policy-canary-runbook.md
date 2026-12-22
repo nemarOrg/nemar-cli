@@ -407,7 +407,7 @@ Production's bucket is always refused.
 bun run scripts/promotion-canary.ts --bucket nemar-dev --dataset xx099801
 ```
 
-Expected: `Dry run`, and twelve numbered checks.
+Expected: `Dry run`, and thirteen numbered checks.
 
 ### 2. Run it
 
@@ -420,7 +420,7 @@ infisical run --env=<dev> --path=<backend folder> -- \
 
 Unlike the session canary this one is started with every secret of that folder in its environment; it reads the two AWS variables, passes on only those, and prints none.
 
-Expected: twelve lines that end in `ok`, one line with the time of the large copy, and `Every check passed.`
+Expected: thirteen lines that end in `ok`, one line with the time of the large copy, and `Every check passed.`
 
 | Check | If it does not say `ok` |
 | --- | --- |
@@ -434,7 +434,8 @@ Expected: twelve lines that end in `ok`, one line with the time of the large cop
 | 9 | a corrupted copy is not refused: do not turn the switch on |
 | 10 | the file was taken without a comparable checksum: do not turn the switch on |
 | 11 | a source that changes under a copy is not noticed: do not turn the switch on |
-| 12 | git-annex does not take the new place, or a stranger cannot read it there: do not turn the switch on |
+| 12 | a copy or a delete would hit a file that somebody else has just written: do not turn the switch on |
+| 13 | git-annex does not take the new place, or a stranger cannot read it there: do not turn the switch on |
 
 The time of the large copy is a measurement, not a check.
 A single request copies up to 5 GiB, and the CLI, the Worker and the network between them have to wait for it.
@@ -475,3 +476,103 @@ These commands were not run against Amazon when this was written.
 
 How long a dataset of thousands of files takes, and whether the web approval's job, which ends after 350 minutes, is long enough for the largest staged one.
 A job that ends early loses nothing: the approval is started again and goes on.
+
+## 9. A promotion that stopped and does not go on by itself
+
+The approval says that "this does not pass by itself", and the dataset stays `promoting`: private, readable for those who may read it, closed for uploads, and its request cannot be denied.
+Nothing is lost, because the staged copy is complete.
+What stopped it, and at which file:
+
+```bash
+nemar dataset publish status <id>
+```
+
+The file is named as `prepublish/<id>/objects/<key>`.
+Do not put that name, or this output, into a public issue: the dataset is not published.
+
+### The copy's checksum is not the one in the file's key
+
+The staged object is not the file its name says it is, or, much less likely, Amazon's copy went wrong.
+Tell the two apart first, with an administrator's credentials for the bucket (never the depositor's: uploads are closed, and a session could not be issued):
+
+```bash
+KEY='<the key after prepublish/<id>/objects/>'
+aws s3api get-object --bucket nemar --key "prepublish/<id>/objects/$KEY" /path/to/scratch/staged-file
+shasum -a 256 /path/to/scratch/staged-file
+```
+
+For a key that starts with `MD5E`, use `md5 -q` instead (`md5sum` on Linux).
+If the digest is the one in the key (the hexadecimal word after `--`), the staged object is right: approve again with `--resume`.
+
+If it is another one, the staged object has to be replaced by the right file:
+
+1. Get the file from the depositor, or from a clone that has it (`git annex find --in here`, then `git annex contentlocation "$KEY"`).
+2. Check it before it goes anywhere.
+   Its digest is the one in the key, and its size in bytes is the number after `-s`:
+
+   ```bash
+   shasum -a 256 /path/to/right-file
+   wc -c < /path/to/right-file
+   ```
+
+3. Put it over the staged object. Staged objects are never locked, and the bucket keeps the old version:
+
+   ```bash
+   aws s3api put-object --bucket nemar --key "prepublish/<id>/objects/$KEY" \
+     --body /path/to/right-file --checksum-algorithm CRC64NVME
+   ```
+
+   A file over 5 GiB takes `aws s3 cp /path/to/right-file "s3://nemar/prepublish/<id>/objects/$KEY" --checksum-algorithm CRC64NVME`.
+4. Verify what is stored now: the length is the file's, and `ChecksumType` is `FULL_OBJECT`:
+
+   ```bash
+   aws s3api head-object --bucket nemar --key "prepublish/<id>/objects/$KEY" --checksum-mode ENABLED
+   ```
+
+5. Go on: `nemar admin dataset publish approve <id> --resume`.
+   The promotion copies that file again and compares it with its key.
+
+When nobody has the right file, stop here and bring it to the owner.
+This phase has no way back from `promoting`: some of the dataset is already readable at `<id>/`.
+
+### The git-annex branch, the policy, or a file that arrived meanwhile
+
+These are checked before a promotion begins, so they stop one only when they changed after that.
+
+- "the git-annex branch ...": correct `remote.log` on origin's `git-annex` branch, so that it names one `nemar-s3` with the uuid that `prepublish/<id>/objects/annex-uuid` holds.
+- "bucket policy": free space in it first (ADR 0145).
+- A file that is not as long as its key says, or that has no checksum: replace it as above.
+- Something a publication does not know how to move: find out what wrote it under `prepublish/<id>/`, and delete it there if it is not the dataset's.
+
+Then approve again with `--resume`.
+
+## 10. A late file that differs from the published one
+
+The mail "late files of ... differ from the published ones" is sent once for the same files.
+A staged file outside `objects/` was written after the promotion had begun, and the public file of that name has other bytes, usually because the publication made it anew.
+Neither was touched.
+The staged copy of the dataset is not deleted until each such file is settled; `dataset_promotions.late_kept` holds the list.
+
+Compare the two, with an administrator's credentials:
+
+```bash
+aws s3 cp "s3://nemar/prepublish/<id>/<file>" /path/to/scratch/staged
+aws s3 cp "s3://nemar/<id>/<file>" /path/to/scratch/public
+diff /path/to/scratch/staged /path/to/scratch/public
+```
+
+- **The public one is right** (the usual case): delete the staged one.
+  Without a version id this only adds a delete marker, and the version stays:
+
+  ```bash
+  aws s3api delete-object --bucket nemar --key "prepublish/<id>/<file>"
+  ```
+
+- **The staged one is right**: copy it over the public one.
+
+  ```bash
+  aws s3 cp "s3://nemar/prepublish/<id>/<file>" "s3://nemar/<id>/<file>" --copy-props metadata-directive
+  ```
+
+Either way the next daily look finds nothing to report and finishes.
+The commands of sections 9 and 10 were not run against Amazon when this was written.

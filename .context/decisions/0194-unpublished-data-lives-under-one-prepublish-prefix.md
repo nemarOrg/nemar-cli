@@ -83,7 +83,15 @@ Compaction has bought time twice and cannot fix this, because the policy still g
 - **The row is the lock.**
   It goes to `promoting` before the first copy and to `public` after the last check, each in one conditional update.
   Meanwhile nothing is written to the staged storage (409 `promotion_running`), and every reader goes on reading it.
-- **Before the row changes**, the prefix is proven private, the destination holds nothing but what an earlier run copied, the staged storage holds no folder a promotion does not know, and the policy has room where an entry is needed.
+- **Everything that can be known is asked before the row changes**, because from then on the request cannot be denied and nothing can be uploaded.
+  The prefix is proven private, the destination holds nothing but what an earlier run copied (another git-annex marker included), the staged storage holds no folder a promotion does not know, the policy has room where an entry is needed, and origin's git-annex branch is one the new place can be recorded on.
+  Then every data file is looked at: it has the size its key declares, and S3 states a checksum its copy can be compared with.
+  A large dataset takes several calls for that, and each leaves the row `prepublish` and the request deniable.
+- **One defect shows only in the copy: a staged file whose bytes are not its key's.**
+  S3 computes the checksum while it copies.
+  The bad copy is deleted, the row stays `promoting`, and the approval says that approving again does not help before a person has repaired it.
+  An administrator puts the right bytes over the staged object and approves again (runbook section 9).
+  There is no command for it: it needs somebody who has the right file, and it is not expected to happen.
 - **One policy entry, for two license tiers.**
   A dataset whose tier is `noderiv` or `unknown` gets `<id>/nemar-derivatives/*` in the policy, written and read back before anything is copied.
   So the policy grows with such publications, as it did before this decision, and a full policy refuses them.
@@ -97,8 +105,14 @@ Compaction has bought time twice and cannot fix this, because the policy still g
   A copy of any other folder is compared with its source on every run.
 - **The new `fileprefix` is recorded before the row is `public`**, as one more line for the same remote, with a later date than any it has.
 - **A file can arrive after the last listing**, through a session issued before the promotion, which lives for at most two hours.
-  A daily job looks at each promoted dataset once, two hours after it finished or later, and copies what is new by the same rules.
+  A daily job looks at each promoted dataset once, two hours after it finished or later, and copies what is new.
   It never deletes, and the staged copy may not be deleted before that look has succeeded (`dataset_promotions.late_checked_at`).
+- **The publication's own files are never written over.**
+  Outside `objects/` nothing in a public file's name says what its bytes are, and the later steps of a publication make some of them anew.
+  So the daily look copies such a file only if it was written since the promotion began and has no public one; it does not bring back an older one, which was deleted on purpose.
+  Where a late staged file and the public one differ, it keeps the public one, leaves `late_checked_at` empty, and tells the administrators once.
+  They settle it in the bucket, which is the acknowledgment (runbook section 10); the next look then finishes.
+  During the promotion a copy replaces only the object that was listed, by a condition S3 checks, and only while the row says `promoting`, so a second approval that is still copying cannot undo what the first one's publication wrote.
 - **An old clone could undo the move.**
   `git annex enableremote` writes what the clone records back with today's date, and git-annex goes by the latest line.
   So the CLI takes origin's record before it enables the remote, and corrects a clone where that has already happened.
