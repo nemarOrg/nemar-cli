@@ -24,9 +24,14 @@ import {
   isDatasetPrivate,
   planVisibilityTransition,
 } from "./bucket-policy.js";
-import { type Actor, NOT_STOPPED_SQL, step } from "./migration-record.js";
+import { type Actor, NOT_STOPPED_SQL, phaseOf, readMove, step } from "./migration-record.js";
 import { assertPublicRootPrivate } from "./prepublish.js";
-import { ENTRY_MUST_STAY_SQL, NEEDS_OWN_ENTRY_SQL } from "./public-root-entry.js";
+import {
+  ENTRY_MUST_STAY_SQL,
+  EntryMustStayError,
+  NEEDS_OWN_ENTRY_SQL,
+  entriesThatMustStay,
+} from "./public-root-entry.js";
 import { isExactProduction } from "./repull-switches.js";
 import { type S3Io, headObject, hideObject, listObjectsAfter } from "./s3-object-copy.js";
 import {
@@ -132,10 +137,17 @@ export async function proveOldPlacePrivate(
   }
 }
 
+/** What the administrators are told of an entry that had gone when a file was found. */
+const ARRIVED = "a file was stored at its public place after its move";
+
 /**
- * When something is stored at `<id>/` of a dataset whose old place had been empty: open its move again, put the
- * entry back if it had gone, and tell the administrators. The next `--apply` copies what arrived and goes on from
- * there. False when nothing is there, or when the dataset is being published by now and the files are its own.
+ * When something is stored at `<id>/` of a dataset that is at `prepublish`: open its move again, put the entry
+ * back if it had gone, and tell the administrators. The next `--apply` copies what arrived and goes on from there.
+ * False only when nothing is there, or when the dataset is not at `prepublish` any more: it is being published,
+ * and the files are its own.
+ *
+ * The entry is looked at also when the move was open already. Another call may have opened it, and may have seen
+ * the entry in the policy, a moment before a write that took it out.
  */
 export async function reopenIfOccupied(
   env: Bindings,
@@ -155,12 +167,47 @@ export async function reopenIfOccupied(
                        WHERE d.dataset_id = ?1 AND d.storage_location = 'prepublish')`,
     ).bind(datasetId),
   );
-  if (!reopened) return false;
-  console.warn(
-    `${TAG} ${datasetId}: something is stored at its public place again; its move goes on`,
-  );
-  await holdEntry(env, datasetId, "a file was stored at its public place after its move");
+  if (reopened) {
+    console.warn(
+      `${TAG} ${datasetId}: something is stored at its public place again; its move goes on`,
+    );
+  } else if ((await readMove(env.DB, datasetId))?.storage_location !== "prepublish") {
+    return false;
+  }
+  await holdEntry(env, datasetId, ARRIVED);
   return true;
+}
+
+/**
+ * Whether the entry of a dataset is needed after all, now that the policy was written without it: something is
+ * stored at its old place, or its record asks for the entry, because another call found something there. It is in
+ * the policy again then.
+ */
+async function neededAfterAll(env: Bindings, io: S3Io, datasetId: string): Promise<boolean> {
+  if (await reopenIfOccupied(env, io, datasetId)) return true;
+  if ((await entriesThatMustStay(env.DB, [datasetId])).length === 0) return false;
+  await holdEntry(env, datasetId, ARRIVED);
+  return true;
+}
+
+/** The first of `datasetIds` whose entry is needed after all. Every one is looked at, whatever the others say. */
+async function firstNeeded(
+  env: Bindings,
+  io: S3Io,
+  datasetIds: readonly string[],
+): Promise<string | null> {
+  let first: string | null = null;
+  const failures: unknown[] = [];
+  for (const id of datasetIds) {
+    try {
+      if (await neededAfterAll(env, io, id)) first ??= id;
+    } catch (err) {
+      failures.push(err);
+      console.error(`${TAG} ${id}: could not look at its public place after the write:`, err);
+    }
+  }
+  if (failures.length > 0) throw failures[0];
+  return first;
 }
 
 /** Something is at the old place of this dataset, so no entry was dropped. */
@@ -179,6 +226,9 @@ export type EntriesDropped =
  * Drop the policy entries of datasets whose old place was found empty: each is listed once more right before the
  * write, the policy is read back, the end is recorded, and each is listed once again after that, for what
  * arrived in between. An entry that is gone already, of a call that was cut off, is recorded the same way.
+ *
+ * `dropped` is answered only when, after the write, each old place was listed as empty and then each record said
+ * that its move is over. A daily look, or a call after this one's lease ended, can have opened a record again.
  */
 export async function dropEntries(
   env: Bindings,
@@ -198,14 +248,19 @@ export async function dropEntries(
       },
     });
   } catch (err) {
-    if (!(err instanceof OldPlaceOccupied)) throw err;
-    await reopenIfOccupied(env, io, err.datasetId);
-    return { kind: "occupied", datasetId: err.datasetId };
+    if (opts.dryRun) throw err;
+    // An attempt before the one that failed may have written the policy without them.
+    const needed = await firstNeeded(env, io, datasetIds).catch(() => null);
+    // When it is an `EntriesLostError`, what it says of other datasets has to be read, and the next call goes on.
+    const stays = err instanceof OldPlaceOccupied || err instanceof EntryMustStayError;
+    if (stays && needed !== null) return { kind: "occupied", datasetId: needed };
+    throw err;
   }
   const { outcome, bytesBefore, bytesAfter } = result;
   if (outcome === "grows") return { kind: "grows", bytesBefore, bytesAfter };
   if (opts.dryRun) return { kind: "planned", bytesBefore, bytesAfter };
   for (const id of datasetIds) {
+    // No row is changed when the record was opened again meanwhile: what follows sees that.
     await step(
       env.DB,
       actor,
@@ -219,8 +274,13 @@ export async function dropEntries(
       { bytes_before: bytesBefore, bytes_after: bytesAfter },
     );
   }
+  const needed = await firstNeeded(env, io, datasetIds);
+  if (needed !== null) return { kind: "occupied", datasetId: needed };
   for (const id of datasetIds) {
-    if (await reopenIfOccupied(env, io, id)) return { kind: "occupied", datasetId: id };
+    const move = await readMove(env.DB, id);
+    if (move === null || phaseOf(move) !== "done") {
+      throw new Error(`the policy has no entry of ${id} any more, and its record does not say so`);
+    }
   }
   return { kind: "dropped", bytesBefore, bytesAfter };
 }
