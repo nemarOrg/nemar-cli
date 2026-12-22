@@ -6736,11 +6736,14 @@ Examples:
         // is not, nothing needs a place to go to, and git is pushed as it would be after a copy.
         let nothingToSend = false;
         if (!pushCreds) {
-          const stop = (reason: string, advice: string): never => {
+          const explain = (reason: string, advice: string): void => {
             console.log(chalk.red(`Error: ${reason}`));
             console.log(
               `  Nothing was copied or pushed. ${advice ? `${advice} ` : ""}To push the git changes without the data, run 'nemar dataset push --no-s3'.`,
             );
+          };
+          const stop = (reason: string, advice: string): never => {
+            explain(reason, advice);
             process.exit(1);
           };
           let held: Awaited<ReturnType<typeof listUnsentHere>>;
@@ -6765,10 +6768,11 @@ Examples:
               `If this is not a NEMAR dataset, copy the data with 'git annex copy --to ${remoteName}'.`,
             );
           } else if (!isAuthenticated()) {
-            stop(
+            explain(
               `${held.unsent.length} data file(s) are not at ${remoteName} yet, and you are not signed in.`,
               "Sign in with 'nemar auth login' and run the push again.",
             );
+            process.exit(1);
           } else if (
             credError instanceof ApiError &&
             credError.statusCode === 403 &&
