@@ -11,6 +11,7 @@ import { type StorageLocation, parseStorageLocation } from "../../../shared/stor
 import { AUDIT_IF_PREVIOUS_CHANGED_SQL, auditLogParams } from "../db/audit-log.js";
 import type { Bindings } from "../types/bindings.js";
 import { DIRECT_PUBLICATION_SQL } from "./direct-publication.js";
+import type { OldCopies } from "./promotion-copy.js";
 import { isExactProduction } from "./repull-switches.js";
 
 /**
@@ -312,6 +313,46 @@ export async function saveProgress(
     .bind(progress === null ? null : JSON.stringify(progress), datasetId)
     .run();
 }
+
+// --- Which old bytes the new place has had ----------------------------------------------------------
+
+/** Names in one statement: a parameter holds 2 MB, and a key 1 KB. */
+const NAMES_AT_ONCE = 500;
+
+/** `dataset_migration_copies` for the one move of a dataset that is under way: see migration 0214. */
+export function copiesOf(db: D1Database, datasetId: string): OldCopies {
+  const ofRun = "(SELECT run_id FROM dataset_migrations WHERE dataset_id = ?1)";
+  return {
+    async remember(files) {
+      for (let i = 0; i < files.length; i += NAMES_AT_ONCE) {
+        await db
+          .prepare(
+            `INSERT OR IGNORE INTO dataset_migration_copies (run_id, name, etag, dataset_id)
+             SELECT ${ofRun}, json_extract(value, '$.name'), json_extract(value, '$.etag'), ?1
+               FROM json_each(?2)`,
+          )
+          .bind(datasetId, JSON.stringify(files.slice(i, i + NAMES_AT_ONCE)))
+          .run();
+      }
+    },
+    async knows({ name, etag }) {
+      const row = await db
+        .prepare(
+          `SELECT 1 AS known FROM dataset_migration_copies
+            WHERE run_id = ${ofRun} AND name = ?2 AND etag = ?3`,
+        )
+        .bind(datasetId, name, etag)
+        .first<{ known: number }>();
+      return row !== null;
+    },
+  };
+}
+
+/** Forget them, as the last statement of a batch whose first changed a row. */
+export const forgetCopies = (db: D1Database, datasetId: string): D1PreparedStatement =>
+  db
+    .prepare("DELETE FROM dataset_migration_copies WHERE dataset_id = ? AND changes() > 0")
+    .bind(datasetId);
 
 export async function recordStop(
   db: D1Database,

@@ -8,9 +8,10 @@
  *  - of the dataset: its row says `prepublish`; the record of its move is open and not being taken back; it is
  *    private and was never published; the sessions and signed URLs from before are over; and origin's git-annex
  *    branch sends its clones to `prepublish/<id>/`;
- *  - of each file: the one under `prepublish/` is there and has the same size and the same bytes, or was
- *    written later (`judgeStaged` of `staged-copy.ts`, which a promotion's cleanup asks too), and the old one
- *    carries no lock. A dataset's archive zip needs no counterpart, because it is built again and not copied.
+ *  - of each file: the one under `prepublish/` is there and has the same size and the same bytes, or was written
+ *    over those bytes, which the record of the move names (`dataset_migration_copies`); and the old one carries no
+ *    lock. No date answers for a file. `judgeStaged` of `staged-copy.ts` asks, as for a promotion's cleanup.
+ *    A dataset's archive zip needs no counterpart, because it is built again and not copied.
  *
  * A plain delete, of the object that was listed: its version stays in the bucket's history. Messages carry no key.
  */
@@ -23,8 +24,8 @@ import {
   parseStorageLocation,
 } from "../../../shared/storage-location.js";
 import { type AnnexedDataset, checkRecordedPlace } from "./annex-repoint.js";
-import { EVER_PUBLISHED_SQL, SESSION_WAIT } from "./migration-record.js";
-import { hasDataFiles } from "./promotion-copy.js";
+import { EVER_PUBLISHED_SQL, SESSION_WAIT, copiesOf } from "./migration-record.js";
+import { type OldCopy, hasDataFiles } from "./promotion-copy.js";
 import {
   type ListedObject,
   type S3Io,
@@ -32,15 +33,7 @@ import {
   hideObject,
   readSmallObject,
 } from "./s3-object-copy.js";
-import {
-  type CounterpartRules,
-  type ForEachFile,
-  type KeptBecause,
-  judgeStaged,
-} from "./staged-copy.js";
-
-/** What answers for an old file: nothing under `prepublish/` is ever locked, and all of it can be compared. */
-const MOVED_COUNTERPART: CounterpartRules = { locked: false, compared: true };
+import { type ForEachFile, type KeptBecause, judgeStaged } from "./staged-copy.js";
 
 /** Why an old file stays. `locked`: it carries a lock itself, which only published data does. */
 export type OldKeptBecause = KeptBecause | "locked";
@@ -92,6 +85,11 @@ function whyTheyStay(standing: Standing | null): string | null {
   return null;
 }
 
+const fileOf = (root: StorageRoot, { key, etag }: ListedObject): OldCopy => ({
+  name: key.slice(root.length),
+  etag,
+});
+
 /** The dataset as origin's git-annex branch has to know it, by the marker at `root`, where its files are now. */
 export async function annexedAt(io: S3Io, root: StorageRoot): Promise<AnnexedDataset> {
   return {
@@ -127,6 +125,7 @@ export async function deleteOldFiles(
   const movedAt = Date.parse(`${(standing.migrated_at as string).replace(" ", "T")}Z`);
   if (Number.isNaN(movedAt)) throw new Error("the end of the move could not be read");
   const roots = { source, destination };
+  const copies = copiesOf(db, datasetId);
   const verdicts = await judgeStaged(
     io,
     roots,
@@ -134,7 +133,8 @@ export async function deleteOldFiles(
     group,
     after,
     forEachFile,
-    MOVED_COUNTERPART,
+    // Nothing under `prepublish/` is ever locked.
+    { locked: false, knownBytes: (file) => copies.knows(fileOf(source, file)) },
   );
   const answered = new Set(group.filter((_, i) => verdicts[i] === null));
   const went = await forEachFile(group, async (file): Promise<OldVerdict | null> => {

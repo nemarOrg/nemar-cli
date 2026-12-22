@@ -325,6 +325,7 @@ export async function deleteDatasetCascade(
       db
         .prepare("DELETE FROM dataset_migrations WHERE dataset_id = ?")
         .bind(datasetId),
+      db.prepare("DELETE FROM dataset_migration_copies WHERE dataset_id = ?").bind(datasetId),
       // The record of an upstream re-pull has no foreign key to `datasets` (migration 0105), so it
       // is deleted here, its screens first (migration 0106): their foreign key cascades on D1, but
       // the delete does not rely on the pragma. Placed after the indexed results above so their

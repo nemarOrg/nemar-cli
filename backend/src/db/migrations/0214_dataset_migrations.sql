@@ -50,6 +50,20 @@ CREATE TABLE dataset_migrations (
 CREATE INDEX idx_dataset_migrations_open ON dataset_migrations(dataset_id)
   WHERE entry_dropped_at IS NULL AND rolled_back_at IS NULL;
 
+-- Which bytes of `<id>/` have been under `prepublish/<id>/`: one row for a file, by its name under the root and its
+-- ETag at `<id>/`, written after the two were compared. A dataset writes a file of any folder but
+-- `objects/` anew under one name, so an old one may differ from its counterpart, and a date does not show which was meant:
+-- S3 dates a multipart object from the beginning of its upload. An old file that differs may be deleted, or written
+-- over when the move is taken back, only when it is named here. A `run_id` belongs to one move. Emptied when `<id>/`
+-- was found empty and when the move was taken back: no file there is an old one then.
+CREATE TABLE dataset_migration_copies (
+  run_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  etag TEXT NOT NULL,
+  dataset_id TEXT NOT NULL,
+  PRIMARY KEY (run_id, name, etag)
+) WITHOUT ROWID;
+
 -- A publication without an approval that is under way: an administrator's direct publish, or a withdrawn dataset
 -- put back. An approval is seen in `publication_requests`; these change GitHub and the bucket policy before any
 -- row says so. The beginning of a move asks for a row here that is not over, in the statement that changes the

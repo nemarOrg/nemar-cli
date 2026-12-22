@@ -65,12 +65,16 @@ export interface PromotedRoots extends MovedRoots {
 export interface CounterpartRules {
   /** A data file's carries the archival lock. */
   locked: boolean;
-  /** A pair of other files that S3 states nothing to compare is no answer, however new the counterpart is. */
-  compared: boolean;
+  /**
+   * How a file of another folder is answered for by a counterpart that is not shown to have its bytes. Null: by
+   * one that was written after the promotion ended, by its date. Otherwise only when this says that its bytes
+   * were at the counterpart's place before, so that the counterpart was written over them.
+   */
+  knownBytes: ((file: ListedObject) => Promise<boolean>) | null;
 }
 
 /** What answers for a staged file after a promotion. */
-export const PUBLISHED_COUNTERPART: CounterpartRules = { locked: true, compared: false };
+export const PUBLISHED_COUNTERPART: CounterpartRules = { locked: true, knownBytes: null };
 
 // --- Of the dataset ---------------------------------------------------------------------------------
 
@@ -223,6 +227,10 @@ async function judgeDataFile(
  * The publication writes such files anew, so a public one written after the promotion ended, and after the
  * staged one, counts whatever it holds. Any other has to have the same size and the same bytes; when S3
  * states nothing to compare, it has to be newer than the staged one, as a copy of it is.
+ *
+ * After a move no date is believed ({@link CounterpartRules.knownBytes}): the late files are copied after its end,
+ * and S3 dates a multipart object from the beginning of its upload, so one that landed on a copied file can look
+ * older than the copy.
  */
 async function judgeOther(
   io: S3Io,
@@ -233,6 +241,13 @@ async function judgeOther(
   rules: CounterpartRules,
 ): Promise<Verdict> {
   const newer = counterpart.lastModified > staged.lastModified;
+  const { knownBytes } = rules;
+  if (knownBytes !== null) {
+    if (sameMd5(staged, counterpart)) return null;
+    const verdict = await compareOther(io, { source, destination }, staged, counterpart);
+    if (verdict === null || verdict === "missing" || verdict === "gone") return verdict;
+    return newer && (await knownBytes(staged)) ? null : verdict;
+  }
   // The whole second the row names may still have been before the end.
   if (newer && counterpart.lastModified >= finishedAt + 1000) return null;
   if (counterpart.size !== staged.size) return "differs";
@@ -243,8 +258,23 @@ async function judgeOther(
   if (original?.etag !== staged.etag) return "gone";
   if (copy.size !== original.size) return "differs";
   const same = sameBytes(copy, original);
-  if (same === null && rules.compared) return "unverified";
   return same === true || (same === null && newer) ? null : "differs";
+}
+
+/** What S3 states of the bytes of the two, and nothing else. */
+async function compareOther(
+  io: S3Io,
+  { source, destination }: MovedRoots,
+  staged: ListedObject,
+  counterpart: ListedObject,
+): Promise<Verdict> {
+  if (counterpart.size !== staged.size) return "differs";
+  const copy = await headObject(io, `${destination}${staged.key.slice(source.length)}`);
+  if (copy === null) return "missing";
+  const original = await headObject(io, staged.key);
+  if (original?.etag !== staged.etag) return "gone";
+  const same = copy.size === original.size ? sameBytes(copy, original) : false;
+  return same === null ? "unverified" : same ? null : "differs";
 }
 
 /** Runs `work` for each of some files, and answers in their order. */

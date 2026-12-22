@@ -262,6 +262,29 @@ export interface MoveKind {
   place: string;
 }
 
+/** A file of `<id>/`, as a move knows it: its name under the root, and its ETag there. */
+export interface OldCopy {
+  name: string;
+  etag: string;
+}
+
+/** Which bytes of `<id>/` have been at the other place of a move, for the files a dataset writes anew. */
+export interface OldCopies {
+  remember(files: readonly OldCopy[]): Promise<void>;
+  knows(file: OldCopy): Promise<boolean>;
+}
+
+/** What the run of a private dataset's move has besides a promotion's. */
+export interface OldPlace {
+  copies: OldCopies;
+  /**
+   * The destination is `<id>/`: the move is taken back. A file there whose bytes were never at the new place
+   * arrived after the copy. It is put into `kept` and not replaced.
+   */
+  back: boolean;
+  kept: KeptPublic;
+}
+
 export const PROMOTION: MoveKind = { locks: true, which: "staged", place: "public storage" };
 
 /** What the copying needs. One per call. */
@@ -275,8 +298,29 @@ export class CopyRun extends BoundedRun {
     /** Whether the copying is under way at this moment, so that a file at the destination may be replaced. */
     readonly promoting: () => Promise<boolean>,
     readonly kind: MoveKind = PROMOTION,
+    readonly old: OldPlace | null = null,
   ) {
     super(options, limits);
+  }
+
+  private compared: OldCopy[] = [];
+  /** The two were compared and have the same bytes: `etag` is what the one at `<id>/` has. */
+  same(source: ListedObject, etag: string): void {
+    this.compared.push({ name: source.key.slice(this.source.length), etag });
+  }
+  /** Record them, before anything says how far the run got. */
+  async rememberCompared(): Promise<void> {
+    const files = this.compared;
+    this.compared = [];
+    if (this.old !== null && files.length > 0) await this.old.copies.remember(files);
+  }
+  /** Whether what is at the destination arrived at `<id>/` unseen, and may not be replaced. */
+  async arrivedUnseen(source: ListedObject, present: ListedObject): Promise<boolean> {
+    if (this.old === null || !this.old.back) return false;
+    const name = source.key.slice(this.source.length);
+    if (await this.old.copies.knows({ name, etag: present.etag })) return false;
+    keep(this.old.kept, present, "differs");
+    return true;
   }
 
   /** The destination of a key of the source. */
@@ -655,6 +699,15 @@ async function settleAnnexed(
     keep(late.kept, source, "differs");
     return "held";
   }
+  if (present !== undefined && run.old?.back) {
+    // The file whose bytes are the ones its key names may replace any other. Of two that no digest tells apart,
+    // the one at `<id>/` may be the only one of its kind.
+    const original = await headObject(run.io, source.key);
+    if (original === null || original.etag !== source.etag) return "changed";
+    if (matchesKey(annexKey, original) !== true && (await run.arrivedUnseen(source, present))) {
+      return "held";
+    }
+  }
 
   if (needsChecksum(run, annexKey, source)) {
     // Known before a byte is copied to where anyone can read it.
@@ -665,7 +718,9 @@ async function settleAnnexed(
     }
   }
   const algorithm = digestOfKey(annexKey)?.algorithm === "SHA256" ? "SHA256" : "CRC64NVME";
-  const { how } = await copyWhole(run, source, algorithm);
+  // Without locks the destination can be the dataset itself: an upload since the listing is not written over.
+  const replaces = run.kind.locks ? undefined : (present?.etag ?? null);
+  const { how } = await copyWhole(run, source, algorithm, replaces);
   if (how !== "whole") return how;
   const copy = await headObject(run.io, destination);
   if (copy === null) {
@@ -674,6 +729,7 @@ async function settleAnnexed(
   const problem = await problemWithAnnexed(run, annexKey, source, copy);
   if (problem) return refuseCopy(run, "objects", source, copy, problem.why);
   if (run.kind.locks) await lockCopy(run, source, copy);
+  run.same(source, run.old?.back ? copy.etag : source.etag);
   return "copied";
 }
 
@@ -698,13 +754,21 @@ async function settleOther(
     return "held";
   }
   const destination = run.to(source.key);
+  // The ETag at `<id>/`, whichever way the files go.
+  const atOld = (there: string) => (run.old?.back ? there : source.etag);
   if (present?.size === source.size) {
-    if (sameMd5(source, present)) return "held";
+    if (sameMd5(source, present)) {
+      run.same(source, atOld(present.etag));
+      return "held";
+    }
     const copy = await headObject(run.io, destination);
     const original = await headObject(run.io, source.key);
     if (copy !== null && original !== null && copy.size === original.size) {
       const same = sameBytes(copy, original);
-      if (same === true) return "held";
+      if (same === true) {
+        if (original.etag === source.etag) run.same(source, atOld(copy.etag));
+        return "held";
+      }
       if (
         run.kind.locks &&
         same === null &&
@@ -720,6 +784,7 @@ async function settleOther(
       keep(late.kept, source, "differs");
       return "held";
     }
+    if (await run.arrivedUnseen(source, present)) return "held";
     // Asked after the listing, so what the end of the promotion let in since fails the condition below.
     if (!(await run.promoting())) return "held";
   }
@@ -745,6 +810,7 @@ async function settleOther(
   if (same === null && !run.kind.locks) {
     return refuseCopy(run, phase, source, copy, uncheckableWords(run.kind));
   }
+  if (same === true) run.same(source, atOld(copy.etag));
   return "copied";
 }
 
@@ -903,6 +969,18 @@ export async function copyStagedFiles(
   cursor: CopyCursor,
   late: LateLook | null = null,
 ): Promise<{ done: boolean; cursor: CopyCursor }> {
+  try {
+    return await copyPasses(run, cursor, late);
+  } finally {
+    await run.rememberCompared();
+  }
+}
+
+async function copyPasses(
+  run: CopyRun,
+  cursor: CopyCursor,
+  late: LateLook | null,
+): Promise<{ done: boolean; cursor: CopyCursor }> {
   const at = { ...cursor };
   while (at.pass <= MAX_PASSES) {
     for (; at.folder < PROMOTED_FOLDERS.length; at.folder++, at.after = null) {
@@ -915,6 +993,7 @@ export async function copyStagedFiles(
     at.after = null;
     at.changed = 0;
     if (late !== null) Object.assign(late.kept, { count: 0, files: [] });
+    if (run.old !== null) Object.assign(run.old.kept, { count: 0, files: [] });
   }
   throw new PromotionStop("objects", null, `the ${run.kind.which} files keep changing`, true);
 }
