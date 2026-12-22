@@ -7,7 +7,11 @@
  */
 
 import { AwsClient } from "aws4fetch";
-import { type StorageRoot, objectsPrefix } from "../../../shared/storage-location.js";
+import {
+  type StorageRoot,
+  isPrepublishRoot,
+  objectsPrefix,
+} from "../../../shared/storage-location.js";
 
 interface StsConfig {
   accessKeyId: string;
@@ -84,15 +88,30 @@ export async function getFederationToken(
 }
 
 /**
- * Generate a scoped IAM policy for dataset S3 operations.
+ * `s3:ListBucket` on the objects of one root and nothing else (#941). A request that carries no prefix
+ * does not match: that is the enumeration of the bucket, and also the one bucket-level request
+ * git-annex ever sends, `initremote` on a prefix that has no marker. A staged root therefore gets its
+ * marker before a session exists (`ensureAnnexMarker`), and git-annex then reads the marker and lists
+ * nothing. `StringLike`, not `StringLikeIfExists`, which lets a request with no prefix through.
+ */
+function ownPrefixList(bucket: string, root: StorageRoot) {
+  return {
+    Sid: "AllowOwnPrefixList",
+    Effect: "Allow",
+    Action: "s3:ListBucket",
+    Resource: `arn:aws:s3:::${bucket}`,
+    Condition: { StringLike: { "s3:prefix": `${objectsPrefix(root)}*` } },
+  };
+}
+
+/**
+ * The session policy of an upload: write and read the dataset's objects, and list.
  *
- * Grants PutObject, GetObject, and HeadObject for data files, plus ListBucket
- * for bucket access. git-annex needs:
- * - GetObject/HeadObject: check whether content already exists (deduplication)
- * - ListBucket (unconditional): HeadBucket during `initremote` to verify bucket exists;
- *   AWS requires s3:ListBucket for HeadBucket with no way to scope by prefix since
- *   HeadBucket doesn't send a prefix parameter. Read/write are still scoped to the
- *   dataset prefix, so listing only reveals object names, not contents.
+ * `s3:GetObject` also authorizes HEAD; there is no `s3:HeadObject` action. A session for a staged root
+ * lists only its own prefix ({@link ownPrefixList}). One for a public root still lists the bucket,
+ * because `initremote` on a new public prefix sends the list that carries no prefix, and may create
+ * the bucket, which it asks for when that list is refused; narrowing it waits for the test on Amazon
+ * (ADR 0165).
  */
 export function generateUploadPolicy(bucket: string, root: StorageRoot): string {
   return JSON.stringify({
@@ -101,37 +120,25 @@ export function generateUploadPolicy(bucket: string, root: StorageRoot): string 
       {
         Sid: "AllowDatasetObjects",
         Effect: "Allow",
-        Action: ["s3:PutObject", "s3:GetObject", "s3:HeadObject"],
+        Action: ["s3:PutObject", "s3:GetObject"],
         Resource: `arn:aws:s3:::${bucket}/${objectsPrefix(root)}*`,
       },
-      {
-        // git-annex's `initremote` always calls CreateBucket on the
-        // configured S3 remote, even when the bucket already exists.
-        // AWS treats CreateBucket on an existing-and-owned bucket as a
-        // no-op (returns 200 with the existing bucket's location), but
-        // the action still needs to be authorized on the IAM user AND
-        // the federation session. Scoped to our single bucket so the
-        // federated session cannot create other buckets in the account.
-        Sid: "AllowBucketAccess",
-        Effect: "Allow",
-        Action: ["s3:ListBucket", "s3:CreateBucket", "s3:GetBucketLocation"],
-        Resource: `arn:aws:s3:::${bucket}`,
-      },
+      isPrepublishRoot(root)
+        ? ownPrefixList(bucket, root)
+        : {
+            Sid: "AllowBucketAccess",
+            Effect: "Allow",
+            Action: ["s3:ListBucket", "s3:CreateBucket", "s3:GetBucketLocation"],
+            Resource: `arn:aws:s3:::${bucket}`,
+          },
     ],
   });
 }
 
 /**
- * Generate a read-only IAM policy for downloading dataset files from S3.
- *
- * Grants GetObject and HeadObject for data files, plus ListBucket for
- * bucket access. git-annex needs:
- * - GetObject: download annexed content
- * - HeadObject: check whether content exists locally vs remotely
- * - ListBucket (unconditional): HeadBucket during `enableremote` to verify bucket exists;
- *   AWS requires s3:ListBucket for HeadBucket with no way to scope by prefix since
- *   HeadBucket doesn't send a prefix parameter. Read access is still scoped to the
- *   dataset prefix, so listing only reveals object names, not contents.
+ * The session policy of a download: read the dataset's objects, and list as {@link generateUploadPolicy}
+ * says. `enableremote` and `get` send no bucket-level request at all; the list is for the CLI's read of
+ * the marker.
  */
 export function generateDownloadPolicy(bucket: string, root: StorageRoot): string {
   return JSON.stringify({
@@ -140,15 +147,17 @@ export function generateDownloadPolicy(bucket: string, root: StorageRoot): strin
       {
         Sid: "AllowDatasetRead",
         Effect: "Allow",
-        Action: ["s3:GetObject", "s3:HeadObject"],
+        Action: ["s3:GetObject"],
         Resource: `arn:aws:s3:::${bucket}/${objectsPrefix(root)}*`,
       },
-      {
-        Sid: "AllowBucketAccess",
-        Effect: "Allow",
-        Action: "s3:ListBucket",
-        Resource: `arn:aws:s3:::${bucket}`,
-      },
+      isPrepublishRoot(root)
+        ? ownPrefixList(bucket, root)
+        : {
+            Sid: "AllowBucketAccess",
+            Effect: "Allow",
+            Action: "s3:ListBucket",
+            Resource: `arn:aws:s3:::${bucket}`,
+          },
     ],
   });
 }
