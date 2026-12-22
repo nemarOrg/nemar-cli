@@ -47,6 +47,7 @@ import {
   requireCompleteTree,
 } from "../../services/github";
 import { getDatasetsToken } from "../../services/github-auth";
+import { refuseUnpromoted } from "../../services/prepublish";
 import { errorMessage, extractRepoName, readRepoMetadata } from "../../services/repo-metadata";
 import {
   OWNER_NAME_MISSING_MESSAGE,
@@ -132,11 +133,17 @@ export function registerDoiRoutes(admin: AdminRouter): void {
         enrichment_json: string | null;
         // Selected by `d.*` above; declared because the mint reads it.
         anonymous: number | null;
+        storage_location: string;
       }>();
 
     if (!dataset) {
       return c.json({ error: "Dataset not found" }, 404);
     }
+    // This only reserves the DOI, but a publication reserves its own after it has made the dataset public
+    // (`doi_create` follows `repo_public`), so nothing needs one here, and every later path that makes a
+    // DOI public starts from a reserved one.
+    const unpromoted = refuseUnpromoted(dataset);
+    if (unpromoted) return c.json(unpromoted, 409);
 
     // ADR 0007: EZID is the sole DOI provider. The datasets table no longer
     // carries a doi_provider column (#1182), so a zenodo mint could not be
@@ -460,11 +467,14 @@ export function registerDoiRoutes(admin: AdminRouter): void {
           is_sandbox: number | null;
           is_exemplar: number | null;
           anonymous: number | null;
+          storage_location: string;
         }>();
 
       if (!dataset) {
         return c.json({ error: "Dataset not found" }, 404);
       }
+      const unpromoted = refuseUnpromoted(dataset);
+      if (unpromoted) return c.json(unpromoted, 409);
 
       // Block DOI publishing for sandbox datasets, except staging exemplars (epic #923).
       if (
@@ -674,7 +684,7 @@ export function registerDoiRoutes(admin: AdminRouter): void {
     const dataset = await db
       .prepare(
         `
-      SELECT d.dataset_id, d.concept_doi, d.ezid_status, d.anonymous,
+      SELECT d.dataset_id, d.storage_location, d.concept_doi, d.ezid_status, d.anonymous,
              d.github_repo, d.name, d.is_sandbox, d.source, d.is_exemplar,
              u.username as owner_username, u.orcid as owner_orcid,
              u.given_name as owner_given_name, u.family_name as owner_family_name
@@ -686,6 +696,7 @@ export function registerDoiRoutes(admin: AdminRouter): void {
       .bind(datasetId)
       .first<{
         dataset_id: string;
+        storage_location: string;
         concept_doi: string | null;
         ezid_status: string | null;
         anonymous: number | null;
@@ -702,6 +713,11 @@ export function registerDoiRoutes(admin: AdminRouter): void {
 
     if (!dataset) {
       return c.json({ error: "Dataset not found" }, 404);
+    }
+
+    if (body.status === "public") {
+      const unpromoted = refuseUnpromoted(dataset);
+      if (unpromoted) return c.json(unpromoted, 409);
     }
 
     // EZID is the sole provider (ADR 0007); the identifier derives from

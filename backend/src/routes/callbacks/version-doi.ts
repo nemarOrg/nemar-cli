@@ -25,6 +25,7 @@ import { getDatasetsToken } from "../../services/github-auth.js";
 import { downloadReleaseArchive } from "../../services/github.js";
 import { generateManifest } from "../../services/manifest.js";
 import { scheduleNeurobagelSync } from "../../services/neurobagel-hooks.js";
+import { refuseUnpromoted } from "../../services/prepublish.js";
 import { errorMessage, extractRepoName, readRepoMetadata } from "../../services/repo-metadata.js";
 import { uploadManifest } from "../../services/s3.js";
 import {
@@ -116,6 +117,7 @@ export function registerVersionDoiRoutes(webhooks: WebhookRouter): void {
         zenodo_concept_id: string | null;
         ezid_status: string | null;
         anonymous: number | null;
+        visibility: string;
       }>();
 
     if (!dataset) {
@@ -151,6 +153,24 @@ export function registerVersionDoiRoutes(webhooks: WebhookRouter): void {
             "Dataset is an anonymous deposit: a version DOI resolves, and publishing one would disclose it. Publish the dataset for real first.",
           skipped: true,
         },
+        200,
+      );
+    }
+
+    // The same rule for a dataset that is not public: its version DOI would resolve to a page nobody can
+    // read, for good. A publication makes the row public (`repo_public`) before it creates the tag that
+    // brings a request here, and mints the version DOI itself, so it loses nothing to this.
+    const unpromoted = refuseUnpromoted(dataset);
+    if (unpromoted || dataset.visibility !== "public") {
+      console.warn(`[version-doi] ${dataset_id}: refusing to mint a version DOI: not public`);
+      return c.json(
+        unpromoted
+          ? { ...unpromoted, skipped: true }
+          : {
+              error:
+                "Dataset is not public: a version DOI is permanent and would resolve to data nobody can read. It is minted when the dataset is published.",
+              skipped: true,
+            },
         200,
       );
     }
