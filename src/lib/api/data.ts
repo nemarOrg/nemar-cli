@@ -32,6 +32,8 @@ export interface UploadCredentialsResponse {
  */
 export type DownloadCredentialsResponse = UploadCredentialsResponse & {
   storage_location?: string;
+  /** Only when asked for (`forUpload`), and only from a server that knows the question. */
+  accepts_uploads?: boolean;
 };
 
 /**
@@ -91,6 +93,7 @@ export async function requestUploadCredentials(
 export async function requestDownloadCredentials(
   datasetId: string,
   durationSeconds?: number,
+  options: { forUpload?: boolean } = {},
 ): Promise<DownloadCredentialsResponse> {
   return withServerPrefix(
     datasetId,
@@ -100,6 +103,7 @@ export async function requestDownloadCredentials(
         method: "POST",
         body: JSON.stringify({
           duration_seconds: durationSeconds,
+          ...(options.forUpload ? { for_upload: true } : {}),
         }),
       },
       true,
@@ -115,6 +119,11 @@ export interface ObjectsPlace {
    * Undefined from a server that does not say, which is not a yes.
    */
   storageLocation: string | undefined;
+  /**
+   * Whether the server said that objects may be added now, for a caller with AWS keys of its own. Always
+   * for a public dataset; for any other only when asked with `forUpload` and answered with an explicit yes.
+   */
+  acceptsUploads: boolean;
 }
 
 /**
@@ -122,13 +131,19 @@ export interface ObjectsPlace {
  * error that says why it did not. The answer comes with download credentials, or for a public dataset,
  * which needs none, with their refusal; so it is there for any signed-in person who may read the
  * dataset. A clone's own configuration is never an answer to this: it can be older than the server's.
+ * With `forUpload` the server also looks at whether the storage takes uploads, and refuses when it does not.
  */
 export async function askObjectsPlace(
   datasetId: string,
+  options: { forUpload?: boolean } = {},
 ): Promise<ObjectsPlace | { unknown: unknown }> {
   try {
-    const answer = await requestDownloadCredentials(datasetId);
-    return { place: answer.s3, storageLocation: answer.storage_location };
+    const answer = await requestDownloadCredentials(datasetId, undefined, options);
+    return {
+      place: answer.s3,
+      storageLocation: answer.storage_location,
+      acceptsUploads: answer.accepts_uploads === true,
+    };
   } catch (error) {
     const body =
       error instanceof ApiError && error.statusCode === 400
@@ -140,7 +155,11 @@ export async function askObjectsPlace(
     if (body?.code !== "dataset_public" || !body.s3) return { unknown: error };
     try {
       const prefix = objectsPrefixFromServer(datasetId, body.s3.prefix);
-      return { place: { ...body.s3, prefix }, storageLocation: body.storage_location };
+      return {
+        place: { ...body.s3, prefix },
+        storageLocation: body.storage_location,
+        acceptsUploads: true,
+      };
     } catch (invalid) {
       return { unknown: invalid };
     }

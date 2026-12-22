@@ -718,6 +718,61 @@ describe("upload access to a private dataset at its public root", () => {
     expect(s3.log).toEqual([]);
   });
 
+  describe("download credentials asked for an upload with other keys (for_upload)", () => {
+    const forUpload = (id = ID) =>
+      post(`/datasets/${id}/download-credentials`, { for_upload: true });
+
+    test("its entry is in the policy: a yes, beside the place", async () => {
+      addDataset(ID, "public");
+      addEntry(ID);
+      const { status, body } = await forUpload();
+      expect(status).toBe(200);
+      expect(body).toMatchObject({
+        accepts_uploads: true,
+        storage_location: "public",
+        s3: { prefix: `${ID}/objects` },
+      });
+    });
+
+    test("no entry: refused as an upload is, no session, one mail", async () => {
+      addDataset(ID, "public", OLD_ACTIVITY);
+      await withMailCapture(async (sent) => {
+        const answer = await forUpload();
+        expectNothingIssued(answer, 409);
+        expect(answer.body).not.toHaveProperty("accepts_uploads");
+        expect(sendsTo(sent, ADMIN_MAIL)).toHaveLength(1);
+      });
+    });
+
+    test("the policy cannot be read: 503, and no session", async () => {
+      addDataset(ID, "public", OLD_ACTIVITY);
+      addEntry(ID);
+      const stubbed = globalThis.fetch;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) =>
+        new URL(input instanceof Request ? input.url : String(input)).searchParams.has("policy")
+          ? new Response(null, { status: 500 })
+          : stubbed(input, init)) as typeof fetch;
+      expectNothingIssued(await forUpload(), 503);
+    });
+
+    test("a staged dataset is a yes, and one being moved is not", async () => {
+      addDataset(ID, "prepublish");
+      expect((await forUpload()).body.accepts_uploads).toBe(true);
+      addDataset("nm000433", "promoting");
+      const moving = await forUpload("nm000433");
+      expect(moving.status).toBe(200);
+      expect(moving.body.accepts_uploads).toBe(false);
+    });
+
+    test("a public dataset is answered as without it", async () => {
+      addDataset(ID, "public", { visibility: "public" });
+      const { status, body } = await forUpload();
+      expect(status).toBe(400);
+      expect(body.code).toBe("dataset_public");
+      expect(s3.log).toEqual([]);
+    });
+  });
+
   test("two datasets are two mails", async () => {
     addDataset(ID, "public");
     addDataset("nm000433", "public");

@@ -38,6 +38,7 @@ Until the policy has the `prepublish/*` entry, each write of it needs 34 bytes m
 - Every bucket-policy write adds the `prepublish/*` entry, and a rewrite puts back entries of private datasets that an overlapping write removed, or tells the administrators (#3328, #3333).
 - Upload access to a private dataset stored at `<id>/` is refused (`dataset_storage_not_private`) while the bucket policy has no entry for it (409) or cannot be read (503); a missing entry is mailed to the administrators (#3318).
   While its publication is under way the answer is 503 `dataset_being_published`, without a mail.
+- `nemar dataset push` uses AWS keys from the environment for a dataset that is not public only when the server says that its storage takes uploads now (`for_upload` and `accepts_uploads` of `download-credentials`) (#3318).
 - A direct publish, and a restore, is refused before anything is changed when the bucket policy has no room for it, or none to take it back: with less than 34 bytes free while the policy lacks the `prepublish/*` entry (#3318).
   The administrators get a mail of its own about it.
 - Deleting a dataset keeps its policy entry when some of its objects could not be deleted (#3325).

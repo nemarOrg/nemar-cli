@@ -6864,10 +6864,13 @@ Examples:
             );
           } else {
             // The server did not answer about the upload, so the environment's AWS keys may be used, but
-            // only where it says the dataset is stored. Those keys are confined to no prefix, and a clone
-            // can be older than the server's record (ADR 0194).
-            const named = await askObjectsPlace(pushDatasetId);
-            if ("unknown" in named) {
+            // only where it says the dataset is stored, and only when it says that this place takes uploads
+            // now. Those keys are confined to no prefix, a clone can be older than the server's record
+            // (ADR 0194), and the place of a private dataset can be open to anyone.
+            const named = await askObjectsPlace(pushDatasetId, { forUpload: true });
+            if ("unknown" in named && isUploadRefused(named.unknown)) {
+              stop(`NEMAR refused uploads to ${pushDatasetId}: ${errorDetail(named.unknown)}`, "");
+            } else if ("unknown" in named) {
               stop(
                 `NEMAR did not confirm where ${pushDatasetId} is stored: ${errorDetail(named.unknown)}`,
                 isTransientRenewError(named.unknown) && !isPrepublishNotPrivate(named.unknown)
@@ -6894,6 +6897,11 @@ Examples:
               stop(
                 `NEMAR did not say whether ${pushDatasetId} takes new data at the moment.`,
                 "Try again later.",
+              );
+            } else if (!named.acceptsUploads) {
+              stop(
+                `NEMAR did not confirm that ${pushDatasetId}, which is not public, takes uploads now, so AWS keys from the environment are not used.`,
+                "Try again later; if this comes back, write to support@nemar.org.",
               );
             } else {
               const problem = await placeProblemAfterFetch(cwd, remoteName, named.place);

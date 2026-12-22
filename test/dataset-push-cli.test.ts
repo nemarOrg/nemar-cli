@@ -62,6 +62,12 @@ let storageLocation: string | undefined = "public";
 /** Whether the dataset is public, which needs no download credentials: a 400 that still says the place. */
 let isPublic = false;
 
+/** Whether the server knows the question of an upload with other keys (`for_upload`), and says yes. */
+let saysAcceptsUploads = true;
+
+/** What the stand-in API answers download credentials with, when it is a refusal of its own. */
+let downloadRefusal: { status: number; body: Record<string, unknown> } | null = null;
+
 /** What the stand-in API names as the dataset's prefix, when not `<id>/objects`. */
 let answeredS3: Record<string, string> | null = null;
 
@@ -78,6 +84,9 @@ function answer(req: RecordedRequest): Response {
   if (kind === "upload" && uploadRefusal) {
     return Response.json(uploadRefusal.body, { status: uploadRefusal.status });
   }
+  if (kind === "download" && downloadRefusal) {
+    return Response.json(downloadRefusal.body, { status: downloadRefusal.status });
+  }
   if (req.method === "POST" && id && served) {
     const next = kind === "upload" ? uploadAnswers.shift() : undefined;
     const located = kind === "download" ? { storage_location: storageLocation } : {};
@@ -92,8 +101,14 @@ function answer(req: RecordedRequest): Response {
         { status: 400 },
       );
     }
+    // Said only when asked for, as the server does.
+    const accepts =
+      kind === "download" && saysAcceptsUploads && req.body?.for_upload === true
+        ? { accepts_uploads: true }
+        : {};
     return Response.json({
       ...located,
+      ...accepts,
       credentials: {
         access_key_id: DUMMY_AWS.AWS_ACCESS_KEY_ID,
         secret_access_key: DUMMY_AWS.AWS_SECRET_ACCESS_KEY,
@@ -458,6 +473,8 @@ describe("nemar dataset push (entry point)", () => {
       download?: boolean;
       location?: string | undefined;
       visible?: boolean;
+      saysAccepts?: boolean;
+      downloadRefusal?: typeof downloadRefusal;
     },
     fn: () => Promise<T>,
   ): Promise<T> {
@@ -466,6 +483,8 @@ describe("nemar dataset push (entry point)", () => {
     answerDownload = state.download ?? false;
     storageLocation = "location" in state ? state.location : "public";
     isPublic = state.visible ?? false;
+    saysAcceptsUploads = state.saysAccepts ?? true;
+    downloadRefusal = state.downloadRefusal ?? null;
     try {
       return await fn();
     } finally {
@@ -474,6 +493,8 @@ describe("nemar dataset push (entry point)", () => {
       answerDownload = false;
       storageLocation = "public";
       isPublic = false;
+      saysAcceptsUploads = true;
+      downloadRefusal = null;
     }
   }
 
@@ -567,11 +588,52 @@ describe("nemar dataset push (entry point)", () => {
         "storage not shown to be private",
         { status: 503, body: { error: "Not confirmed", code: "dataset_storage_not_private" } },
       ],
+      [
+        "a publication under way",
+        { status: 503, body: { error: "Being published", code: "dataset_being_published" } },
+      ],
     ])("a refusal is final, though the server confirms the place: %s", async (_name, refusal) => {
       const output = await stopped("refused-data", { refusal, download: true });
       expect(output).toContain("NEMAR refused upload credentials");
       expect(output).toContain(refusal.body.error);
       expect(output).not.toContain("Try again later");
+    });
+
+    test.each([
+      [409, "It is not private", "dataset_storage_not_private"],
+      [503, "Not confirmed", "dataset_storage_not_private"],
+      [503, "Being published", "dataset_being_published"],
+    ])(
+      "no answer about the upload, and the place refuses it with %i (%s)",
+      async (status, error, code) => {
+        const refusal = { status, body: { error, code } };
+        cli.reset();
+        const output = await stopped("silent-and-open", { silent: true, downloadRefusal: refusal });
+        expect(output).toContain("NEMAR refused uploads to zz");
+        expect(output).toContain(error);
+        expect(output).not.toContain("Try again later");
+        const asked = cli.requests.filter((q) => q.path.endsWith("/download-credentials"));
+        expect(asked.length).toBeGreaterThan(0);
+        for (const { body } of asked) expect(body?.for_upload).toBe(true);
+      },
+    );
+
+    test("a private dataset whose server does not say that it takes uploads is not a yes", async () => {
+      const state = { silent: true, download: true, saysAccepts: false };
+      const output = await stopped("accepts-unsaid", state);
+      expect(output).toContain("did not confirm that zz");
+      expect(output).toContain("AWS keys from the environment are not used");
+    });
+
+    test("a private dataset whose server says so takes them", async () => {
+      const { repo, bare } = await dataset("accepts-said", ["sub-01/a.edf"]);
+      const prefix = await dataRemote(repo, bare);
+      const r = await standing({ silent: true, download: true }, () => push(repo, [], DUMMY_AWS));
+      expect(r.exitCode, r.output).toBe(0);
+      expect(r.output).toContain("Falling back to environment credentials");
+      const key = await must(["git", "annex", "lookupkey", "sub-01/a.edf"], repo);
+      expect(standin.current(BUCKET, `${prefix}${key}`)?.data.length).toBe(4000);
+      expect(await refOid(bare, "refs/heads/main")).not.toBeNull();
     });
 
     test("a dataset being moved to public storage takes nothing", async () => {
@@ -592,7 +654,7 @@ describe("nemar dataset push (entry point)", () => {
     test("a public dataset's place is confirmed by the refusal of its download credentials", async () => {
       const { repo, bare } = await dataset("public-confirmed", ["sub-01/a.edf"]);
       const prefix = await dataRemote(repo, bare);
-      const state = { silent: true, download: true, visible: true };
+      const state = { silent: true, download: true, visible: true, saysAccepts: false };
       const r = await standing(state, () => push(repo, [], DUMMY_AWS));
       expect(r.exitCode, r.output).toBe(0);
       expect(r.output).toContain("Falling back to environment credentials");

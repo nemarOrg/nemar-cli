@@ -97,6 +97,8 @@ function apiAnswer(req: RecordedRequest): Response {
       },
       s3: { bucket: BUCKET, region: REGION, prefix: `${id}/objects` },
       ...(kind === "download" ? { storage_location: "public" } : {}),
+      // Said only to a caller that asks whether it may upload, as the backend does.
+      ...(kind === "download" && req.body?.for_upload === true ? { accepts_uploads: true } : {}),
     });
   }
   return Response.json({ error: "not stood in" }, { status: 404 });

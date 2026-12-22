@@ -1373,6 +1373,8 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
   // Schema for download credentials request
   const downloadCredentialsSchema = z.object({
     duration_seconds: z.number().int().min(900).max(7200).optional(),
+    /** Asked by a push that would write with AWS keys NEMAR did not issue: may it, now? */
+    for_upload: z.boolean().optional(),
   });
 
   /**
@@ -1381,6 +1383,9 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
    * Returns STS temporary credentials scoped to GetObject on the dataset's
    * objects/ prefix. Required for downloading private datasets via git-annex.
    * Public datasets use the publicurl path and don't need this endpoint.
+   *
+   * With `for_upload` it also answers whether the dataset's storage takes new objects now
+   * (`accepts_uploads`), or refuses as the upload routes do. Without it, neither is looked at.
    */
   datasetRoutes.post(
     "/:id/download-credentials",
@@ -1388,7 +1393,7 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
     zValidator("json", downloadCredentialsSchema),
     async (c) => {
       const datasetId = c.req.param("id");
-      const { duration_seconds } = c.req.valid("json");
+      const { duration_seconds, for_upload } = c.req.valid("json");
       const user = c.get("user");
       const db = c.env.DB;
 
@@ -1443,6 +1448,10 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
 
       const notPrivate = await refuseUnlessStagedIsPrivate(c.env, root);
       if (notPrivate) return c.json(notPrivate, 503);
+      if (for_upload) {
+        const open = await refuseUnlessPublicRootIsPrivate(c.env, dataset);
+        if (open) return c.json(open.body, open.status);
+      }
       const policy = generateDownloadPolicy(c.env.S3_BUCKET, root);
 
       const tokenName = `dl-${datasetId}`.replace(/[^\w=,.@-]/g, "").slice(0, 32);
@@ -1472,6 +1481,7 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
             expiration: token.expiration,
           },
           ...place,
+          ...(for_upload ? { accepts_uploads: refuseWhilePromoting(dataset) === null } : {}),
         });
       } catch (error) {
         console.error("Failed to generate download credentials:", error);
