@@ -1,11 +1,11 @@
 # ADR 0194: Unpublished data lives under one `prepublish/` prefix and is promoted at publication
 
-**Status:** proposed
+**Status:** accepted
 **Date:** 2026-12-21
 **Owner:** Seyed Yahya Shirazi
 **Supersedes:** the growth model of ADR 0145 (one bucket-policy entry per private dataset); its compaction stays for the exception list
 
-Direction set by the owner on 2026-12-19 and 2026-12-21; it becomes accepted when the owner approves the epic's merge into `dev`.
+Direction set by the owner on 2026-12-19 and 2026-12-21; accepted on 2026-12-22, when the owner merged the epic into `dev` (#3334).
 
 ## Context
 
