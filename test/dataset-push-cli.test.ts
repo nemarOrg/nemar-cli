@@ -560,7 +560,7 @@ describe("nemar dataset push (entry point)", () => {
       ["no such dataset", { status: 404, body: { error: "Dataset not found" } }],
     ])("a refusal is final, though the server confirms the place: %s", async (_name, refusal) => {
       const output = await stopped("refused-data", { refusal, download: true });
-      expect(output).toContain(`NEMAR refused upload credentials`);
+      expect(output).toContain("NEMAR refused upload credentials");
       expect(output).toContain(refusal.body.error);
       expect(output).not.toContain("Try again later");
     });

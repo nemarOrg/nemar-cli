@@ -639,6 +639,37 @@ describe("upload credentials for a staged dataset", () => {
   });
 });
 
+describe("where a dataset is stored, as the download credentials say it", () => {
+  test.each([
+    ["public", "xx090500/objects"],
+    ["prepublish", "prepublish/xx090500/objects"],
+    ["promoting", "prepublish/xx090500/objects"],
+  ])("private, at %s", async (location, prefix) => {
+    addDataset("xx090500", location);
+    const { status, body } = await post("/datasets/xx090500/download-credentials", {});
+    expect(status).toBe(200);
+    expect(body.storage_location).toBe(location);
+    expect(body.s3).toEqual({ bucket: BUCKET, region: "us-east-2", prefix });
+  });
+
+  // The recorded location, never the visibility: `prepublish` and public is a state no flow makes.
+  test.each([
+    ["public", "xx090500/objects"],
+    ["prepublish", "prepublish/xx090500/objects"],
+  ])("public, at %s: no credentials, and the place all the same", async (location, prefix) => {
+    addDataset("xx090500", location, { visibility: "public" });
+    const { status, body } = await post("/datasets/xx090500/download-credentials", {});
+    expect(status).toBe(400);
+    expect(body).toEqual({
+      error: "Public datasets do not require download credentials",
+      code: "dataset_public",
+      storage_location: location,
+      s3: { bucket: BUCKET, region: "us-east-2", prefix },
+    });
+    expect(sessionPolicies).toEqual([]);
+  });
+});
+
 describe("a staged dataset cannot be made public before promotion", () => {
   const ID = "nm000779";
 
