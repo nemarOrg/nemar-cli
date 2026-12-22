@@ -7,6 +7,7 @@
 
 import { basename, join } from "node:path";
 import { AwsClient } from "aws4fetch";
+import { shellQuote } from "../../../shared/license-file.js";
 import { isStagedObjectsPrefix } from "../../../shared/storage-location.js";
 import { runCommand } from "./run-command.js";
 
@@ -341,7 +342,8 @@ async function otherDatasetsRemote(
           `  To go on with ${otherId}: delete the .nemar folder here and upload again with --name set to that dataset's exact name ('nemar dataset status ${otherId}' shows it).`,
         ]
       : []),
-    `  To upload to this dataset: copy the files without the .git and .nemar folders, for example with 'rsync -a --copy-links --exclude=.git --exclude=.nemar ./ ../${basename(path)}-copy/', and upload the copy under the same name.`,
+    "  To upload to this dataset: run this in the folder, which copies the files without the .git and .nemar folders, and upload the copy under the same name:",
+    `    rsync -a --copy-links --exclude=.git --exclude=.nemar ./ ${shellQuote(`../${basename(path)}-copy/`)}`,
   ].join("\n");
 }
 
@@ -349,8 +351,8 @@ async function otherDatasetsRemote(
  * The uuid a new remote on a staged prefix has to take: the one in the marker the server wrote there
  * (ADR 0194). Upload credentials for a staged dataset may list only its own prefix, and an `initremote`
  * that is told no uuid, or another one, lists the bucket, which they refuse. A clone that already has
- * the remote adopts nothing, and its remote has to be the marker's; when the marker cannot be compared, the reason is the error, because
- * going on could only end in that refusal.
+ * the remote adopts nothing, and its remote has to be the marker's. When the marker cannot be compared,
+ * the reason is the error, because going on could only end in that refusal.
  */
 async function stagedMarkerUuid(
   path: string,
@@ -415,7 +417,8 @@ export async function configureS3Remote(
   options?: { adoptUuid?: string },
 ): Promise<{
   success: boolean;
-  error?: string /** Running again changes nothing. */;
+  error?: string;
+  /** Running the same command again meets the same error. */
   final?: boolean;
 }> {
   const env: Record<string, string> = {

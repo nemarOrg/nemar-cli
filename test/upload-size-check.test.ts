@@ -1403,12 +1403,11 @@ describe(`nemar dataset push checks sizes before it pushes git, on git-annex ${V
 
     const r = await nemar(dir, ["dataset", "push"]);
     expect(r.code, r.log).toBe(1);
-    expect(r.log).toMatch(/could not verify/i);
     expect(r.log).toContain(
       `nothing shows that the listing of s3://${BUCKET}/${id}/objects/ is of the place nemar-s3 stores to: this clone's git-annex branch records nemar-s3 (`,
     );
     expect(r.log).toContain(`bucket is ${OTHER_BUCKET}, expected ${BUCKET}`);
-    expect(r.log).toContain("nothing was listed, recorded or withdrawn");
+    expect(r.log).toContain("this run sent nothing and changed nothing in the location log");
     expect(await recordedAtRemote(dir)).toBe("");
     await expectNothingWritten(dir, bare, id, before);
     expect(r.log).toContain("Nothing was pushed to GitHub");

@@ -148,7 +148,7 @@ function describe(alert: StoragePolicyAlert): {
     case "prepublish_exposed":
       return {
         subject: "[NEMAR] ALERT: the storage of unpublished data is not private",
-        headline: "prepublish/ is not private, so uploads of unpublished data are refused",
+        headline: "The storage of unpublished data is not private, so uploads of it are refused",
         lines: [
           `What the check found: ${alert.reason}.`,
           "NEMAR issues no credentials or upload URLs for data under prepublish/ until this is corrected; data stored there already may be readable by anyone.",

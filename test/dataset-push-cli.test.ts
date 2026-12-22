@@ -25,6 +25,7 @@ import {
 } from "node:fs";
 import { basename, join } from "node:path";
 import { spawn } from "bun";
+import { API_URL_OVERRIDE_ENV } from "../src/lib/api/client";
 import { pushToGitHub } from "../src/lib/git-annex/clone-push";
 import { gitAnnexAdd } from "../src/lib/git-annex/init";
 import { S3_REMOTE_NAME } from "../src/lib/upload/transfer";
@@ -483,7 +484,7 @@ describe("nemar dataset push (entry point)", () => {
     const configured = JSON.parse(
       readFileSync(join(cli.env().NEMAR_CONFIG_DIR as string, "config.json"), "utf8"),
     );
-    return { NEMAR_CONFIG_DIR: dir, TEST_API_URL: configured.accounts.root.apiUrl };
+    return { NEMAR_CONFIG_DIR: dir, [API_URL_OVERRIDE_ENV]: configured.accounts.root.apiUrl };
   }
 
   const READ_ONLY = {

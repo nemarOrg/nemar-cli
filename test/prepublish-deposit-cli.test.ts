@@ -399,7 +399,7 @@ describe.skipIf(!HAVE_GIT_ANNEX)("a deposit with the switch on, through the CLI"
   test("a folder set up for another dataset is stopped before anything is sent, and both ways out work", async () => {
     // A first upload fails at S3, its .nemar folder is deleted, and the next upload, under another
     // name, creates another dataset.
-    const dir = deposit("two-datasets");
+    const dir = deposit("two data'sets");
     front.failSessionWrites(/SHA256E/);
     expect((await upload(dir, "Attempt one")).exitCode).toBe(1);
     front.failSessionWrites(null);
@@ -419,7 +419,7 @@ describe.skipIf(!HAVE_GIT_ANNEX)("a deposit with the switch on, through the CLI"
     ]);
 
     // The copy, made with the command as printed, goes to the second dataset.
-    const printed = /'(rsync [^']+)'/.exec(stopped.output)?.[1] as string;
+    const printed = /^ +(rsync .+)$/m.exec(stopped.output)?.[1] as string;
     const copied = await spawned(["sh", "-c", printed], dir);
     expect(copied.exitCode, `${printed}\n${copied.output}`).toBe(0);
     const fresh = await upload(`${dir}-copy`, "Attempt two");
