@@ -681,6 +681,62 @@ export function removePrivateDataset(
 }
 
 /**
+ * The entry that keeps the dataset's public root private, as the policy spells it: its id, or the wildcard it
+ * is part of (`nm00054?`, `nm0005??`, `nm00????`); null when it has none.
+ */
+export function privateEntryOf(
+  policy: BucketPolicy | null,
+  bucket: string,
+  datasetId: string,
+): string | null {
+  const { ids, wildcardPrefixes } = readCarveOut(policy, bucket);
+  if (COMPACTABLE_ID.test(datasetId)) {
+    for (const width of [1, 2, 4]) {
+      const prefix = datasetId.slice(0, -width);
+      if (wildcardPrefixes.has(prefix)) return `${prefix}${"?".repeat(width)}`;
+    }
+  }
+  return ids.has(datasetId) ? datasetId : null;
+}
+
+/** What taking the entries of some moved datasets out of the policy would come to. */
+export interface EntryDropPlan {
+  /** Candidate policy document that would be written. */
+  next: BucketPolicy;
+  /** The ids that have an entry now. None: nothing is written. */
+  dropped: string[];
+  bytes: number;
+  /** The size of the same policy with the entries still in it, written the way every write is. */
+  bytesWithThem: number;
+}
+
+/**
+ * Price the policy without the entries of `datasetIds`, which moved away from their public roots. Taking one id
+ * out of a wildcard spells out the others it covers, so it can grow. Both sizes hold the derivative entries of
+ * `derivativeIds`, so the difference is these entries and nothing else.
+ */
+export function planEntryDrop(
+  policy: BucketPolicy,
+  bucket: string,
+  datasetIds: Iterable<string>,
+  derivativeIds: Iterable<string>,
+): EntryDropPlan {
+  const carveOut = readCarveOut(policy, bucket);
+  const all = expandPrivateIds(carveOut);
+  const dropped = [...new Set(datasetIds)].filter((id) => all.has(id)).sort();
+  const derivatives = [...derivativeIds];
+  const kept = new Set(all);
+  for (const id of dropped) kept.delete(id);
+  const next = withPrivateSet(policy, bucket, carveOut, kept, derivatives);
+  return {
+    next,
+    dropped,
+    bytes: policyByteSize(next),
+    bytesWithThem: policyByteSize(withPrivateSet(policy, bucket, carveOut, all, derivatives)),
+  };
+}
+
+/**
  * The policy with the exact derivative entries of `derivativeIds`, whatever
  * their size: what a write would hold if the cap were no object. Used to say
  * how far over the cap the exact entries are when the closed one is written.

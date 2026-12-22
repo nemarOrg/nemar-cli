@@ -1,0 +1,62 @@
+/**
+ * Which datasets need their own entry `<id>/*` in the bucket policy, in SQL (ADR 0194, #3323). The bucket is
+ * public by default, so a private file at `<id>/` without that entry can be read by anyone.
+ *
+ * THE LOCATION ALONE DOES NOT ANSWER IT. A private dataset that moves to `prepublish/` has its row say
+ * `prepublish` while its old files are still at `<id>/`, for hours at the least. So does one whose old place
+ * was found to hold a file again. The record of the move answers for both: until `entry_dropped_at` is set,
+ * the entry stays. Every query that derives the private datasets of the public root is built from here;
+ * `backend/test/public-root-entry.test.ts` finds one that is not.
+ *
+ * Pure SQL, over `datasets d`. No fragment binds a parameter.
+ */
+
+/** Whether the dataset has a move that is not over: `<id>/` is not known to be done with. */
+export const MIGRATION_OPEN_SQL = `EXISTS (
+  SELECT 1 FROM dataset_migrations m
+   WHERE m.dataset_id = d.dataset_id AND m.entry_dropped_at IS NULL AND m.rolled_back_at IS NULL)`;
+
+/** Whether a private dataset has, or can still have, files at `<id>/`, so that it needs its own entry. */
+export const NEEDS_OWN_ENTRY_SQL = `(d.visibility = 'private'
+  AND (d.storage_location IN ('public', 'migrating', 'returning') OR ${MIGRATION_OPEN_SQL}))`;
+
+/**
+ * Whether the entry must not be taken out now, whoever asks: the files are being copied, or `<id>/` has not
+ * been shown to be empty. A dataset whose old place is empty and whose entry was only left there, because
+ * dropping it alone would grow the policy, is not among them: its publication takes the entry out.
+ */
+export const ENTRY_MUST_STAY_SQL = `(d.storage_location IN ('migrating', 'returning') OR EXISTS (
+  SELECT 1 FROM dataset_migrations m
+   WHERE m.dataset_id = d.dataset_id AND m.entry_dropped_at IS NULL AND m.rolled_back_at IS NULL
+     AND m.emptied_at IS NULL))`;
+
+/** A call that is working on the dataset's move at this moment. */
+export const MIGRATION_LEASED_SQL = `EXISTS (
+  SELECT 1 FROM dataset_migrations m
+   WHERE m.dataset_id = d.dataset_id AND m.lease_until > datetime('now'))`;
+
+/** Of `ids`, those whose entry must not be taken out now ({@link ENTRY_MUST_STAY_SQL}). */
+export async function entriesThatMustStay(
+  db: D1Database,
+  ids: readonly string[],
+): Promise<string[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT d.dataset_id FROM datasets d
+        WHERE d.dataset_id IN (SELECT value FROM json_each(?)) AND ${ENTRY_MUST_STAY_SQL}
+        ORDER BY d.dataset_id`,
+    )
+    .bind(JSON.stringify(ids))
+    .all<{ dataset_id: string }>();
+  return results.map((row) => row.dataset_id);
+}
+
+/** Refused before the policy was written: private files may still be at `<id>/`. */
+export class EntryMustStayError extends Error {
+  constructor(readonly datasetIds: readonly string[]) {
+    super(
+      `the bucket-policy entry of ${datasetIds.join(", ")} stays: its files are being moved to or from prepublish/, and its public place is not known to be empty`,
+    );
+    this.name = "EntryMustStayError";
+  }
+}
