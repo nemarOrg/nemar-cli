@@ -1,7 +1,7 @@
 /**
  * Admin alerts about the shared S3 bucket policy (#2497, ADR 0145).
  *
- * Seventeen conditions, each logged with a stable tag every time and mailed to
+ * Eighteen conditions, each logged with a stable tag every time and mailed to
  * the admins at most once a day:
  *
  *  - `near_cap`: a policy write left it above 80% of AWS's 20,480-byte cap,
@@ -10,6 +10,9 @@
  *    not fit;
  *  - `publication_full`: a publication approval was refused because making the
  *    dataset public would exceed the cap (#3187);
+ *  - `direct_publication_full`: a publication without an approval (the administrator's
+ *    direct publish, a withdrawn dataset put back) was refused because the policy has no
+ *    room for it, or none to take it back (#3318);
  *  - `rollback_incomplete`: a creation whose carve-out failed could not be
  *    rolled back completely (keyed per dataset, so each leftover is mailed);
  *  - `derivatives_closed`: a write put the closed derivative entry in place
@@ -86,6 +89,7 @@ export type StoragePolicyAlert =
   | { condition: "near_cap"; bytes: number; capBytes: number }
   | { condition: "full"; bytes: number; capBytes: number }
   | { condition: "publication_full"; bytes: number; capBytes: number }
+  | { condition: "direct_publication_full"; bytes: number; capBytes: number }
   | { condition: "rollback_incomplete"; datasetId: string; leftovers: string[] }
   | { condition: "derivatives_closed"; bytes: number; exactBytes: number; capBytes: number }
   | { condition: "derivatives_full"; bytes: number; capBytes: number }
@@ -193,6 +197,15 @@ function describe(alert: StoragePolicyAlert): {
         lines: [
           `Making this dataset public would make the policy ${alert.bytes} of ${alert.capBytes} bytes.`,
           "Nothing was written to the bucket policy and the dataset is still private; free policy space, then resume the approval with --resume.",
+        ],
+      };
+    case "direct_publication_full":
+      return {
+        subject: "[NEMAR] ALERT: bucket policy full, direct publish or restore refused",
+        headline: "A direct publish or a restore is refused: the S3 bucket policy is full",
+        lines: [
+          `Making the dataset public, or private again if a later step failed, would make the policy ${alert.bytes} of ${alert.capBytes} bytes.`,
+          "Nothing was changed: the bucket policy was not written and the dataset is still private. Free space in the bucket policy, then run the same command again.",
         ],
       };
     case "derivatives_closed":
@@ -483,7 +496,8 @@ export async function notifyIfPolicyNearCap(env: Bindings, bytes: number | null)
 /**
  * When `err` is a write refused at the cap, log it with the stable tag and send
  * the alert of its source: `full` for a dataset visibility transition,
- * `derivatives_full` for a rewrite of the derivative carve-outs alone. Callers
+ * `publication_full` for an approval, `direct_publication_full` for a publication
+ * without one, `derivatives_full` for a rewrite of the derivative carve-outs alone. Callers
  * still handle (or rethrow) the error themselves; this only makes sure the
  * admins hear of it.
  */
@@ -495,7 +509,9 @@ export async function alertIfPolicyFull(env: Bindings, err: unknown): Promise<vo
       ? "derivatives_full"
       : err.source === "publication"
         ? "publication_full"
-        : "full";
+        : err.source === "direct_publication"
+          ? "direct_publication_full"
+          : "full";
   await notifyStoragePolicyAlert(env, {
     condition,
     bytes: err.bytes,

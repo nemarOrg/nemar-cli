@@ -960,11 +960,12 @@ export interface PolicyWriteContext {
 
 /**
  * What a refused write was doing: a dataset creation/revert (`dataset`), a
- * publication approval (`publication`), or a rewrite of the derivative
- * carve-outs alone (`derivatives`: a license-tier change, the administrator's
+ * publication approval (`publication`), a publication without one
+ * (`direct_publication`: the administrator's direct publish, a withdrawn dataset
+ * put back), or a rewrite of the derivative carve-outs alone (`derivatives`: a license-tier change, the administrator's
  * rewrite). The alert says which.
  */
-export type PolicyWriteSource = "dataset" | "publication" | "derivatives";
+export type PolicyWriteSource = "dataset" | "publication" | "direct_publication" | "derivatives";
 
 /**
  * A policy write refused because the policy it would write is over AWS's cap

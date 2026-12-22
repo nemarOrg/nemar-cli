@@ -31,6 +31,7 @@
 import { parseStorageLocation } from "../../../shared/storage-location.js";
 import type { Bindings } from "../types/bindings.js";
 import { FIRST_PUBLICATION_STAMP_SQL, expectedRepoVisibility } from "./anonymity.js";
+import type { PolicyWriteSource } from "./bucket-policy.js";
 import { centralCheckDispatchOn } from "./central-check-dispatch";
 import { purgeQualityCache } from "./cloudflare.js";
 import {
@@ -93,10 +94,11 @@ async function setDatasetPublicity(
   env: Bindings,
   datasetId: string,
   visibility: "public" | "private",
+  source: PolicyWriteSource = "dataset",
 ): Promise<void> {
   try {
     if (visibility === "public") {
-      await markDatasetPublic(s3OptionsFromEnv(env), datasetId, policyWriteContext(env));
+      await markDatasetPublic(s3OptionsFromEnv(env), datasetId, policyWriteContext(env), source);
     } else {
       await notifyIfPolicyNearCap(
         env,
@@ -253,7 +255,7 @@ async function changeVisibility(
   let s3Changed = false;
   if (priorS3Private !== targetS3Private) {
     try {
-      await setDatasetPublicity(env, datasetId, visibility);
+      await setDatasetPublicity(env, datasetId, visibility, "direct_publication");
       s3Changed = true;
     } catch (s3Error) {
       const s3Msg = s3Error instanceof Error ? s3Error.message : String(s3Error);

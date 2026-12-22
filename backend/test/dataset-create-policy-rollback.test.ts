@@ -699,9 +699,18 @@ describe("a publication that could not be taken back is refused (#3318)", () => 
           expect(JSON.stringify(answer)).toContain(
             `${MAX_BUCKET_POLICY_BYTES + (tier === "unknown" ? 45 : 34) - free} of 20480`,
           );
-          expect(adminSubjects(calls)).toEqual([
-            "[NEMAR] ALERT: bucket policy full, dataset creation refused",
+          const mails = sendsTo(calls, ADMIN_EMAIL);
+          expect(mails.map((m) => m.subject)).toEqual([
+            "[NEMAR] ALERT: bucket policy full, direct publish or restore refused",
           ]);
+          expect(mails[0]?.html).toContain("Nothing was changed");
+          expect(mails[0]?.html).toContain("run the same command again");
+          // The daily mail about refused creations is another one, and still goes out.
+          s3.setBucketPolicy(policyAtCap());
+          expect((await create()).status).toBe(503);
+          expect(adminSubjects(calls)).toContain(
+            "[NEMAR] ALERT: bucket policy full, dataset creation refused",
+          );
         });
       },
     );
@@ -734,6 +743,25 @@ describe("a publication that could not be taken back is refused (#3318)", () => 
         expect(policyByteSize(after)).toBe(MAX_BUCKET_POLICY_BYTES - free + 34);
       },
     );
+
+    test("the policy filled up after the check: the same mail, and the repository is put back", async () => {
+      seed("attribution");
+      s3.setBucketPolicy(buildPublicAccessPolicy(BUCKET, [ID]));
+      const full = oldPolicyWithFree(1);
+      onRepoVisibility = (toPrivate) => {
+        if (!toPrivate) s3.setBucketPolicy(full);
+      };
+      await withAdminMail(async (calls) => {
+        expect((await publish()).ok).toBe(false);
+        expect(adminSubjects(calls)).toEqual([
+          "[NEMAR] ALERT: bucket policy full, direct publish or restore refused",
+        ]);
+      });
+      expect(repoPrivate).toBe(true);
+      expect(policyWrites()).toBe(0);
+      expect(s3.getBucketPolicy()).toEqual(full);
+      expect(visibility()).toEqual({ visibility: "private" });
+    });
 
     test("the policy already leaves it out: nothing will be written, so nothing is asked", async () => {
       seed("attribution");

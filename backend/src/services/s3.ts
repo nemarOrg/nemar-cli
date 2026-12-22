@@ -2432,6 +2432,7 @@ export async function assertPublicationCanBeUndone(
   throw new BucketPolicyFullError(
     `Bucket policy full: making ${datasetId} public, or making it private again if a later step failed, would write ${undo.bytes} of ${MAX_BUCKET_POLICY_BYTES} bytes; free space in the bucket policy first (#3318, ADR 0145)`,
     undo.bytes,
+    "direct_publication",
   );
 }
 

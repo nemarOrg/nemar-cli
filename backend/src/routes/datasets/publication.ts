@@ -1683,6 +1683,7 @@ export function registerPublicationRoutes(datasetRoutes: DatasetsRouter): void {
           },
           datasetId,
           policyWriteContext(c.env),
+          "direct_publication",
         );
       } catch (s3Error) {
         await alertIfPolicyFull(c.env, s3Error);
