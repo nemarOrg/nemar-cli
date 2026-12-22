@@ -31,6 +31,7 @@ import { type S3Standin, startS3Standin } from "../scrub/helpers/s3-standin";
 import { makeScratch, run } from "./annex-repo";
 import { type GithubGitStandin, githubOver } from "./github-git-standin";
 import { stripAnsi } from "./isolated-cli";
+import { startRefusingProxy } from "./refusing-proxy";
 import { type S3PolicyFront, startS3PolicyFront } from "./s3-policy-front";
 
 const REPO_ROOT = join(import.meta.dir, "..", "..");
@@ -197,19 +198,7 @@ export async function startLocalNemar(
 
   const configDir = account("config", true);
 
-  const escaped: string[] = [];
-  // A CONNECT is not a request to Bun.serve, so this reads the first line itself.
-  const proxy = Bun.listen({
-    hostname: "127.0.0.1",
-    port: 0,
-    socket: {
-      data(socket, bytes) {
-        escaped.push(new TextDecoder().decode(bytes).split("\r\n")[0] as string);
-        socket.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-      },
-    },
-  });
-  const refusing = `http://127.0.0.1:${proxy.port}`;
+  const proxy = startRefusingProxy();
 
   // Ahead of the system's own on PATH: `gh` answers what the CLI asks it, `ssh` refuses so that no
   // check leaves the machine, and `aws` and `deno` only say they are there. Outside the scratch tree,
@@ -239,12 +228,7 @@ export async function startLocalNemar(
     NEMAR_NO_BROWSER: "1",
     NEMAR_TEST_S3_ENDPOINT: front.url,
     NO_COLOR: "1",
-    http_proxy: refusing,
-    https_proxy: refusing,
-    HTTP_PROXY: refusing,
-    HTTPS_PROXY: refusing,
-    no_proxy: "127.0.0.1",
-    NO_PROXY: "127.0.0.1",
+    ...proxy.env,
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_TERMINAL_PROMPT: "0",
     GIT_ALLOW_PROTOCOL: "file",
@@ -290,7 +274,7 @@ export async function startLocalNemar(
     github: git,
     scratch,
     userId: id,
-    escaped,
+    escaped: proxy.escaped,
     account,
     signedOut() {
       const dir = account(`signed-out-${crypto.randomUUID()}`, true);
@@ -316,7 +300,7 @@ export async function startLocalNemar(
       globalThis.fetch = realFetch;
       (globalThis as { NEMAR_GITHUB_API_URL?: string }).NEMAR_GITHUB_API_URL = undefined;
       api.stop(true);
-      proxy.stop(true);
+      proxy.stop();
       github.stop(true);
       front.stop();
       s3.stop();
