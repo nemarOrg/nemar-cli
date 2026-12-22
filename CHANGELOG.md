@@ -13,9 +13,9 @@ what merged, and this file says what it meant.
 Newest first. Dates are the tag's publication date, UTC. Backfilled from 0.9.16 onward;
 earlier releases are described only by their generated notes.
 
-## Unreleased
+## 0.10.80 - 2026-12-23
 
-Release 0.10.80 (#3318, ADR 0194).
+Release 0.10.80 (#3318, #3334, #3335, ADR 0194).
 The bucket policy names every private dataset and AWS caps it at 20,480 bytes, so new deposits and publications were about to be refused (#2497, #3209).
 This release adds one private prefix, `prepublish/<id>/`, for data that is not published yet, and what is needed to publish from it and to move existing private datasets there.
 New deposits are stored as before until the owner sets `PREPUBLISH_DEPOSITS_ENABLED`, which this release sets nowhere.
