@@ -914,6 +914,8 @@ When it says something else:
 | `another call took the move of ... over` | nothing was lost; run the same command again |
 | `PRIVATE DATASETS WITHOUT THEIR ENTRY`, with ids | two writes of the policy met, and those datasets can be read by anyone now. Act at once: see "A private dataset without its entry" below. When it says that the entries were put back, there is nothing to do |
 | `its row says that it is public` | nothing in NEMAR does that while a dataset moves. Find out who changed the row, and put it right by hand first |
+| after `Done`: `Something was stored at its public place` | the file may be open to anyone. Run the command with `--apply` at once: it puts the entry back first, and its move goes on |
+| the mail "a write of the bucket policy could not be verified" | run `nemar admin storage migrate --remaining`, which says `NO POLICY ENTRY` for a private dataset that should have its own and has none; then see "A private dataset without its entry" below |
 | after `Done`: `its git-annex branch names the old place again` | a clone from before the move had pushed. The same command with `--apply` records the new place; whoever pushed updates the CLI and runs `nemar dataset get` in that clone once |
 | `Everything is done but the policy entry` | nothing. See the next section |
 
@@ -926,14 +928,16 @@ A file that arrived at `<id>/` after it had been copied from there, and is not w
 Compare the two: delete the one at `<id>/` if the other is right, or copy it over the other if it is; then run the same command again.
 **Do not delete the copy under `prepublish/` at once**: a job that began before the way back may still write there for some hours.
 Run the same command once more, seven hours after it said `Taken back`.
-It then compares every file of that copy with the public place and changes nothing.
+It then compares every file of that copy with the public place, and changes nothing but the git-annex branch, when a clone made during the move had put it back to `prepublish/`.
 Delete the copy only when it says that a person may; a file it names is copied to `<id>/` first, or settled.
 It needs room in the policy for the entry, and says so if there is none.
 
 The mail "the old storage of ... was open for a time" means that something was stored at `<id>/` after the entry had gone, or that the entry was lost.
 The place is private again; find out what wrote there, and run the command above to go on.
 A daily look finds such a file, whatever the number of moved datasets.
-When the job `moved-datasets-look` is reported as failed, it may not have looked: read its log for `[storage-migration]`, and do not leave it for a second day.
+When the job `moved-datasets-look` is reported as failed, read its log for `[storage-migration]`.
+`BranchesNotRead` means that a dataset's git-annex branch could not be read: no file is open, and the repository has to be looked at.
+With any other word it may not have seen an open file: do not leave it for a second day.
 **The mail "files of the unpublished dataset ... may be readable by anyone" means that the entry could not be written**: act on it at once.
 
 **A private dataset without its entry**, which the first command finds: nothing in NEMAR writes the entry of an old dataset by itself.

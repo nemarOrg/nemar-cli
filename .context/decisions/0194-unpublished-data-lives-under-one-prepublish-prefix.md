@@ -198,7 +198,9 @@ It is only for a dataset that was never published and is meant to be.
 - **The git-annex branch can be moved back at any time** by a clone from before the move, whose own record names the old place.
   Such a push loses and shows nothing, and leaves new clones without files.
   The daily look reads the branches of 25 moved datasets in turn and mails the administrators; `--apply` on a dataset that is done records the place again.
-- **A write of the policy that ends after it met another writer's** puts back the entries of other datasets it lost, or names those it could not, in its answer and in a mail.
+  A branch that cannot be read fails that job under a word of its own, `BranchesNotRead`, because it opens no file; `MovedDatasetsNotSeen` is the other one.
+- **A write of the policy that ends after it met another writer's** puts back the entries of other datasets it lost, or names those it could not, in a mail and in what the command of a move answers.
+  When the policy could not be read back, it reads it once more, and the mail says that nobody knows when that fails too.
 - **An entry inside a wildcard stays when dropping it would make the policy larger.**
   The dataset is complete without that, and its publication takes the entry out as it always did.
   `--drop-entries` drops those of a decade in one write.
@@ -206,7 +208,7 @@ It is only for a dataset that was never published and is meant to be.
   The record asks for the entry, the entry is written and read back, and a stranger's read of an object at `<id>/` is refused, all before the first file is copied.
   Before that point only the branch and the row go back.
   A file at `<id>/` that is not what `prepublish/` has, and was not compared with a copy before, arrived late: it is named and not replaced, and nothing goes on before a person has settled it.
-  The copy under `prepublish/` may be deleted by a person seven hours later at the earliest, when no job from before can still write there, and after `--rollback` was run once more and found every file of it at the public place.
+  The copy under `prepublish/` may be deleted by a person seven hours later at the earliest, when no job from before can still write there, and after `--rollback` was run once more and found every file of it at the public place, and the git-annex branch naming that place.
 - **Old versions stay at `<id>/`.** The public statement grants `s3:GetObject` and not `s3:GetObjectVersion`, so a stranger cannot read them.
 - **The owner's exceptions** (decision 6) are rows of `storage_exceptions`, not a list in this public repository.
 
