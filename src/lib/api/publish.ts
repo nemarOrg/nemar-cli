@@ -691,7 +691,7 @@ export interface PublishRetryInfo {
  *     after each batch response.
  *
  * `stepIndex` is 1-based against `stepTotal` so the CLI can render
- * "Step 14/17: s3 lock" without re-deriving from a step list.
+ * "Step n/total: s3 lock" without re-deriving from a step list.
  */
 export interface PublishProgressInfo {
   /** Current step name as reported by the orchestrator (e.g. "s3_lock"). */

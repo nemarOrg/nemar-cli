@@ -230,7 +230,8 @@ export function stepsForRelease(anonymous: boolean): readonly PublicationStep[] 
 export const PUBLICATION_STEP_LABELS: Record<PublicationStep, string> = {
   ci_check: "Check CI",
   enrichment_check: "Enrichment check",
-  s3_promote: "Move staged data to public",
+  // Most datasets are at their public root already, and the CLI does not know which one is not.
+  s3_promote: "Publish staged data, if any",
   s3_public_read: "S3 public read",
   repo_public: "Make catalog row public",
   tag_protect: "Tag protection",

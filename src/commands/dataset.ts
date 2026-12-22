@@ -5763,7 +5763,7 @@ Examples:
         // still running -- exactly the visibility gap #284 calls out.
         //
         // And showing MORE than it runs is the mirror of that bug (#1447): an
-        // anonymous release skips several steps, so rendering all sixteen left
+        // anonymous release skips several steps, so rendering every one left
         // this display permanently short of its own total on a release that had
         // finished. Stated without a count on purpose -- the count changed
         // inside this very PR, from 11 to 12, when `version_doi` came off the
