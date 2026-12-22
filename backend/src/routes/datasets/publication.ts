@@ -81,6 +81,7 @@ import { readReviewIntent } from "../../services/pr-review-eligibility";
 import { ownedHere } from "../../services/pr-review-queue";
 import { refuseUnpromoted } from "../../services/prepublish";
 import { isAnsweredDenial } from "../../services/previous-denial";
+import { type PromotionStatus, promotionStatus } from "../../services/promotion";
 import { errorWords } from "../../services/publication-review-log";
 import { ROW_COLUMNS, rowViewOf, toRow } from "../../services/publication-review-rows";
 import {
@@ -1075,6 +1076,18 @@ export function registerPublicationRoutes(datasetRoutes: DatasetsRouter): void {
       );
     }
 
+    // Read only while a run may be moving it; a failed read costs this field and not the status.
+    let promotion: PromotionStatus | null = null;
+    if (request.status !== "published" && request.status !== "denied") {
+      try {
+        promotion = await promotionStatus(db, datasetId);
+      } catch (err) {
+        console.error(
+          `[publish-status] could not read the promotion of ${datasetId}: ${errorWords(err)}`,
+        );
+      }
+    }
+
     // A request closed for license evidence says what to send even when its review's report does
     // not carry the lineage: the message it was closed with, built from the same closed words.
     if (
@@ -1138,6 +1151,9 @@ export function registerPublicationRoutes(datasetRoutes: DatasetsRouter): void {
       steps_completed: JSON.parse(request.steps_completed || "[]"),
       current_step: request.current_step,
       last_error: request.last_error,
+      // Where a promotion stands (ADR 0194), and the only place that names the file it stopped at:
+      // `last_error` is printed by a workflow in a public repository, and this field is not.
+      ...(promotion === null ? {} : { promotion }),
       updated_at: request.updated_at,
       // The record of the newest reported review, with the lines every surface prints for it.
       review_record: reviewRecord,

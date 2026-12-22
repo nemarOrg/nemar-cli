@@ -412,6 +412,9 @@ export interface Bindings {
   // dataset is CREATED: everything after reads the row's `storage_location`, so turning it off strands
   // nothing. In no table of wrangler-sccn.toml (backend/test/prepublish-switch-flag.test.ts).
   PREPUBLISH_DEPOSITS_ENABLED?: string;
+  // TEST-ONLY: smaller limits for a promotion's copies, as JSON (`CopyLimits`). Read only beside a test's
+  // own S3_ENDPOINT_URL, so no deployment has a use for it (services/promotion.ts).
+  PROMOTION_TEST_LIMITS?: string;
 
   // Automatic OpenNeuro import (#775). When "true" the cron tick discovers new
   // OpenNeuro datasets and imports+publishes every eligible one, backing off only on

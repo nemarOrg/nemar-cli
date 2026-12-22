@@ -60,6 +60,7 @@ import { verifyDatasetVersionS3 } from "../../services/import-integrity";
 import type { LlmUsageTotals } from "../../services/llm-enrich";
 import { generateManifest } from "../../services/manifest";
 import { buildCoverageReport } from "../../services/manifest-coverage";
+import { refuseWhilePromoting } from "../../services/prepublish";
 import {
   type GatePurgeOutcome,
   deferFromContext,
@@ -1203,6 +1204,10 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
       return c.json({ error: "Dataset not found" }, 404);
     }
 
+    // Regenerating writes the manifest to the dataset's storage.
+    const promoting = refuseWhilePromoting(dataset);
+    if (promoting) return c.json(promoting, 409);
+
     if (!dataset.github_repo) {
       return c.json({ error: "Dataset has no GitHub repository" }, 400);
     }
@@ -1595,6 +1600,7 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
       await db.batch([
         db.prepare("DELETE FROM dataset_versions WHERE dataset_id = ?").bind(datasetId),
         db.prepare("DELETE FROM publication_requests WHERE dataset_id = ?").bind(datasetId),
+        db.prepare("DELETE FROM dataset_promotions WHERE dataset_id = ?").bind(datasetId),
         db
           .prepare(
             "DELETE FROM dataset_collaborators WHERE dataset_id IN (SELECT id FROM datasets WHERE dataset_id = ?)",
@@ -2330,18 +2336,26 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
     const { dataset_id, version, skip_canary } = c.req.valid("json");
 
     const row = await c.env.DB.prepare(
-      `SELECT v.doi, d.concept_doi
+      `SELECT v.doi, d.concept_doi, d.dataset_id, d.storage_location
          FROM dataset_versions v
          JOIN datasets d ON d.dataset_id = v.dataset_id
          WHERE v.dataset_id = ? AND v.version = ?
          LIMIT 1`,
     )
       .bind(dataset_id, version)
-      .first<{ doi: string; concept_doi: string | null }>();
+      .first<{
+        doi: string;
+        concept_doi: string | null;
+        dataset_id: string;
+        storage_location: string;
+      }>();
 
     if (!row) {
       return c.json({ error: `No published version row for ${dataset_id}@${version}` }, 404);
     }
+    // The workflow would refuse it too, when it asks where to write.
+    const promoting = refuseWhilePromoting(row);
+    if (promoting) return c.json(promoting, 409);
 
     // Token fetch is intentionally OUTSIDE the try/catch below so a programming
     // error here (e.g. renamed env var, App-auth failure) surfaces as 500 with

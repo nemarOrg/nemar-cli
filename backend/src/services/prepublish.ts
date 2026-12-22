@@ -1,6 +1,7 @@
 /**
  * New deposits under `prepublish/<id>/` (ADR 0194): the switch, the proof that the prefix is private,
- * the git-annex marker a session cannot do without, and the refusal to publish what cannot be promoted.
+ * the git-annex marker a session cannot do without, the refusal to make a staged dataset public without
+ * promoting it, and the refusal to write to one that is being promoted.
  *
  * Whether a dataset is staged is read from its row's `storage_location`, never from the switch: the
  * switch decides one thing, where a NEW dataset is stored.
@@ -256,11 +257,11 @@ export interface PromotionRefusal {
 }
 
 /**
- * The refusal of every path that would make a dataset public while its data is under `prepublish/`, or
- * null for one at its public root. Its files would stay unreadable and its DOIs would name them, and
- * a DOI cannot be withdrawn, so each path asks this before it changes anything.
- *
- * Promotion (phase 4 of ADR 0194) copies the data and replaces this refusal.
+ * The refusal of every path but the approval that would make a dataset public while its data is under
+ * `prepublish/`, or null for one at its public root. Its files would stay unreadable and its DOIs would
+ * name them, and a DOI cannot be withdrawn, so each path asks this before it changes anything. Only the
+ * approval of a publication request promotes (`promotion.ts`), and by the time it reaches a DOI the row
+ * is `public`.
  */
 export function refuseUnpromoted(row: {
   dataset_id: string;
@@ -268,20 +269,32 @@ export function refuseUnpromoted(row: {
 }): PromotionRefusal | null {
   if (parseStorageLocation(row.storage_location) === "public") return null;
   return {
-    error: `${row.dataset_id} is stored under ${PREPUBLISH_SEGMENT}/, and this version of NEMAR cannot yet move it to public storage, so it cannot be published. Nothing was changed.`,
+    error: `${row.dataset_id} is stored under ${PREPUBLISH_SEGMENT}/, and only the approval of its publication request moves it to public storage: nemar admin dataset publish approve ${row.dataset_id}. Nothing was changed.`,
     code: "prepublish_not_promotable",
     dataset_id: row.dataset_id,
   };
 }
 
-/** {@link refuseUnpromoted} for a caller that holds only the id. A dataset with no row is the caller's own 404. */
-export async function refuseUnpromotedId(
-  db: D1Database,
-  datasetId: string,
-): Promise<PromotionRefusal | null> {
-  const row = await db
-    .prepare("SELECT dataset_id, storage_location FROM datasets WHERE dataset_id = ?")
-    .bind(datasetId)
-    .first<{ dataset_id: string; storage_location: string }>();
-  return row ? refuseUnpromoted(row) : null;
+/** Why nothing is written to a dataset's storage now. */
+export interface PromotionRunning {
+  error: string;
+  code: "promotion_running";
+  dataset_id: string;
+}
+
+/**
+ * The refusal (409) of everything that writes to a dataset's staged storage, or lets somebody write there,
+ * while it is being promoted; null for a dataset that is not. A file written after the promotion's last
+ * listing is not copied, and would be deleted with the staged copy.
+ */
+export function refuseWhilePromoting(row: {
+  dataset_id: string;
+  storage_location: string;
+}): PromotionRunning | null {
+  if (parseStorageLocation(row.storage_location) !== "promoting") return null;
+  return {
+    error: `${row.dataset_id} is being published: its files are moving to public storage, and nothing can be added until that is done. Downloads work meanwhile. Try again once it is published; if it stays like this, write to support@nemar.org.`,
+    code: "promotion_running",
+    dataset_id: row.dataset_id,
+  };
 }

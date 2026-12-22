@@ -18,6 +18,7 @@ import {
   type PublicationStep,
   publishingStanding,
 } from "../../../shared/publication-steps.js";
+import { parseStorageLocation } from "../../../shared/storage-location.js";
 import { storageRootOf } from "./storage-root.js";
 
 import { cliUpdateCommand } from "../../../shared/cli-update.js";
@@ -118,7 +119,7 @@ import { generateManifest } from "./manifest";
 import { bidsValidationGatesPublication } from "./mirror-bids-validation";
 import { scheduleNeurobagelSync } from "./neurobagel-hooks.js";
 import { readReviewIntent } from "./pr-review-eligibility.js";
-import { refuseUnpromotedId } from "./prepublish.js";
+import { promoteForApproval } from "./promotion.js";
 import { addPublicationLicense } from "./publication-license";
 import {
   evaluateApprovalReviewGate,
@@ -332,6 +333,9 @@ export const approveSchema = z.object({
   // ("Locking S3 objects: 1240/4963 (25.0%)") survives across the many
   // sequential Worker invocations a large dataset requires. See #284.
   s3_lock_total: z.number().int().nonnegative().optional(),
+  // Where the last call of the promotion stopped (ADR 0194), from its answer. Without it the promotion
+  // goes over what is done again and carries on.
+  s3_promote_continuation_token: z.string().max(4096).optional(),
   // Pre-#385 CLIs (v0.8.4 and earlier) sent `s3_lock_offset` for
   // offset-paginated batching. The server no longer reads it AND no
   // longer returns it on the response, which means an old CLI's inner
@@ -703,6 +707,70 @@ async function stepEnrichmentCheck(c: ApproveStepContext): Promise<RespondOutcom
   return undefined;
 }
 
+/**
+ * Move a staged dataset to its public root (ADR 0194): one call's worth of it, and the CLI calls again
+ * while the answer says `hasMore`, as it does for `s3_lock`. In the steps to run only for a dataset that is
+ * not at its public root; for any other see the end of {@link stepS3PublicRead}.
+ *
+ * What it answers never names a file: `promotion.key` is a field of its own, and `last_error` has none,
+ * because a web approval prints both into a public log (`services/promotion.ts`).
+ */
+async function stepS3Promote(c: ApproveStepContext): Promise<RespondOutcome | undefined> {
+  if (!c.stepsToRun.includes("s3_promote")) return undefined;
+  const { startStep, updateProgress, completed, stepResults } = c.recorder;
+  const outcome = await promoteForApproval({
+    env: c.env,
+    datasetId: c.datasetId,
+    repoName: c.repoName,
+    pat: c.pat,
+    approverId: c.approver.id,
+    continuation: c.body.s3_promote_continuation_token,
+    onStart: () => startStep("s3_promote"),
+  });
+  const base = { step: "s3_promote", steps_completed: completed, step_results: stepResults };
+  switch (outcome.kind) {
+    case "done":
+      // The steps after this one build their keys from the row this run holds.
+      c.dataset.storage_location = "public";
+      await updateProgress("s3_promote");
+      return undefined;
+    case "more":
+      return c.json({
+        message: `Moving to public storage: ${outcome.done.objects} files done`,
+        ...base,
+        s3_promote_continuation_token: outcome.continuation,
+        s3_promote_pass: outcome.pass,
+        s3_promote_done: outcome.done,
+        s3_promote_total: outcome.total,
+        hasMore: true,
+      });
+    case "refused":
+      // Nothing was changed, so the request does not say that this step was begun: that would refuse a
+      // denial of it (`publishingHasStarted`), and an administrator may want nothing but that.
+      await recordPreLoopFailure(c.db, c.requestId, outcome.error);
+      return c.json(
+        {
+          error: outcome.error,
+          code: outcome.code,
+          ...base,
+          ...(outcome.key === null ? {} : { promotion: { key: outcome.key } }),
+        },
+        outcome.status,
+      );
+    case "stopped":
+      await updateProgress("s3_promote", outcome.error);
+      return c.json(
+        {
+          error: outcome.error,
+          code: outcome.code,
+          ...base,
+          promotion: { phase: outcome.phase, key: outcome.key },
+        },
+        outcome.status,
+      );
+  }
+}
+
 async function stepS3PublicRead(c: ApproveStepContext): Promise<RespondOutcome | undefined> {
   const stepsToRun = c.stepsToRun;
   const datasetId = c.datasetId;
@@ -711,10 +779,11 @@ async function stepS3PublicRead(c: ApproveStepContext): Promise<RespondOutcome |
   const completed = c.recorder.completed;
   const stepResults = c.recorder.stepResults;
 
-  // Add the S3 public-read bucket policy (deny-list removal). Runs as the FIRST
-  // mutation after the validation gates (epic #736, Phase 4 / #741) so the
+  // Add the S3 public-read bucket policy (deny-list removal). Runs as early as
+  // possible after the validation gates (epic #736, Phase 4 / #741) so the
   // bucket-policy change has the most time to propagate before create_tag fires
-  // generate-archive.
+  // generate-archive. For a dataset at its public root it is the first mutation;
+  // a promoted one has no entry to remove.
   if (stepsToRun.includes("s3_public_read")) {
     try {
       await startStep("s3_public_read");
@@ -766,6 +835,13 @@ async function stepS3PublicRead(c: ApproveStepContext): Promise<RespondOutcome |
         })(),
       );
 
+      // A dataset that was at its public root all along had nothing to promote. That is recorded only now,
+      // with the first step that changed something: on its own it would say that this run has started
+      // publishing, and a resume would then pass no gate for content pushed since.
+      if (!stepsToRun.includes("s3_promote") && !completed.includes("s3_promote")) {
+        completed.push("s3_promote");
+        stepResults.push({ step: "s3_promote", status: "skipped", attempts: 0, duration_ms: 0 });
+      }
       await updateProgress("s3_public_read", undefined, s3PublicAttempts);
     } catch (err) {
       await alertIfPolicyFull(c.env, err);
@@ -2351,6 +2427,7 @@ type StepFn = (c: ApproveStepContext) => Promise<RespondOutcome | undefined>;
 const STEP_FUNCTIONS: Record<PublicationStep, StepFn> = {
   ci_check: stepCiCheck,
   enrichment_check: stepEnrichmentCheck,
+  s3_promote: stepS3Promote,
   s3_public_read: stepS3PublicRead,
   repo_public: stepRepoPublic,
   tag_protect: stepTagProtect,
@@ -2385,7 +2462,7 @@ export interface ApproveRunArgs {
 }
 
 /**
- * The publication-approval run: pre-loop gates, the 16-step loop, and the
+ * The publication-approval run: pre-loop gates, the step loop, and the
  * finalize block, moved verbatim from the route handler. Returns the exact
  * JSON body + status the route should emit.
  */
@@ -3154,13 +3231,14 @@ export async function runPublicationApproval(args: ApproveRunArgs): Promise<Resp
     );
   }
 
-  // Data under `prepublish/` has to be promoted first (ADR 0194). Asked before every gate and write,
-  // so a refused approval leaves the request, its claim and the dataset as they were.
-  const unpromoted = await refuseUnpromotedId(db, datasetId);
-  if (unpromoted) {
-    console.warn(`[publish] ${datasetId}: approval refused, its data is not in public storage`);
-    return c.json(unpromoted, 409);
-  }
+  // Whether there is something to promote is the row's to say, and not the request's list of steps: a
+  // dataset that is not at its public root is promoted whatever the list holds, and one that is has
+  // nothing to do, also when its request was begun by a Worker that did not know the step (ADR 0194).
+  const place = await db
+    .prepare("SELECT storage_location FROM datasets WHERE dataset_id = ?")
+    .bind(datasetId)
+    .first<{ storage_location: string }>();
+  const staged = place !== null && parseStorageLocation(place.storage_location) !== "public";
 
   const stepsCompleted: PublicationStep[] = resume
     ? JSON.parse(request.steps_completed || "[]")
@@ -3173,7 +3251,9 @@ export async function runPublicationApproval(args: ApproveRunArgs): Promise<Resp
   const allSteps: readonly PublicationStep[] = anonymousRelease
     ? ANONYMOUS_RELEASE_STEPS
     : PUBLICATION_STEPS;
-  const stepsToRun = allSteps.filter((s) => !stepsCompleted.includes(s));
+  const stepsToRun = allSteps.filter((s) =>
+    s === "s3_promote" ? staged : !stepsCompleted.includes(s),
+  );
 
   if (stepsToRun.length === 0) {
     // The order of this branch is ADR 0105 decision 12's. A request that is not `approving` is
@@ -3495,7 +3575,7 @@ export async function runPublicationApproval(args: ApproveRunArgs): Promise<Resp
   // is permanent: once EZID has the record, an unattributed or wrongly
   // attributed curator cannot be recalled, only updated. So the check happens
   // here, before the first step runs, rather than at doi_create in the middle
-  // of a 16-step run that has already flipped visibility.
+  // of a run that has already flipped visibility.
   //
   // The request row is walked back to 'blocked' with the reason: this
   // function set it to 'approving' a few lines up, and a row left there is

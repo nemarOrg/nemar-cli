@@ -1,7 +1,7 @@
 /**
  * Admin alerts about the shared S3 bucket policy (#2497, ADR 0145).
  *
- * Eight conditions, each logged with a stable tag every time and mailed to
+ * Nine conditions, each logged with a stable tag every time and mailed to
  * the admins at most once a day:
  *
  *  - `near_cap`: a policy write left it above 80% of AWS's 20,480-byte cap,
@@ -23,7 +23,9 @@
  *    dataset of the day, one daily stamp;
  *  - `prepublish_exposed`: a credential or URL for unpublished data was refused
  *    because `prepublish/` was shown not to be private (ADR 0194). A proof that
- *    got no answer is not this.
+ *    got no answer is not this;
+ *  - `promotion_late_failed`: the look at a promoted dataset's staged storage, for a
+ *    file that arrived after its promotion had listed it, failed (keyed per dataset).
  *
  * Each condition has its own daily key, so one never silences another.
  *
@@ -72,10 +74,13 @@ export type StoragePolicyAlert =
   | { condition: "derivatives_closed"; bytes: number; exactBytes: number; capBytes: number }
   | { condition: "derivatives_full"; bytes: number; capBytes: number }
   | { condition: "derivatives_rewrite_failed"; datasetId: string; reason: string }
-  | { condition: "prepublish_exposed"; reason: string };
+  | { condition: "prepublish_exposed"; reason: string }
+  | { condition: "promotion_late_failed"; datasetId: string; reason: string };
 
 function alertKey(alert: StoragePolicyAlert): string {
   if (alert.condition === "rollback_incomplete") return `rollback_incomplete:${alert.datasetId}`;
+  if (alert.condition === "promotion_late_failed")
+    return `promotion_late_failed:${alert.datasetId}`;
   if (alert.condition === "near_cap" && isEscalated(alert.bytes, alert.capBytes)) {
     return "near_cap_95";
   }
@@ -153,6 +158,16 @@ function describe(alert: StoragePolicyAlert): {
           `What the check found: ${alert.reason}.`,
           "NEMAR issues no credentials or upload URLs for data under prepublish/ until this is corrected; data stored there already may be readable by anyone.",
           "Run nemar admin storage policy rewrite, which puts the prepublish/* entry back, then read the bucket policy for any other statement that allows public reads.",
+        ],
+      };
+    case "promotion_late_failed":
+      return {
+        subject: `[NEMAR] ALERT: a late file of ${alert.datasetId} may not be in public storage`,
+        headline: `The staged storage of ${alert.datasetId} could not be checked after its publication`,
+        lines: [
+          `What stopped the check: ${alert.reason}.`,
+          "It looks for a file uploaded while the dataset was being published, and copies it to public storage. Nothing was deleted, and it runs again tomorrow.",
+          "Until it succeeds the staged copy must not be deleted: it may be the only one of that file.",
         ],
       };
     case "rollback_incomplete":

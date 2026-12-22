@@ -12,8 +12,10 @@
 export const PUBLICATION_STEPS = [
   "ci_check",
   "enrichment_check",
-  // Flip S3 public as early as possible (epic #736, Phase 4 / #741): it is the
-  // first mutation after the validation gates, so the bucket-policy change has
+  // Move a dataset stored under `prepublish/` to its public root (ADR 0194): the first mutation, because
+  // a copy is public the moment it lands. A dataset already at its public root has nothing to move.
+  "s3_promote",
+  // Flip S3 public as early as possible (epic #736, Phase 4 / #741), so the bucket-policy change has
   // the most time to propagate before create_tag fires generate-archive.
   "s3_public_read",
   "repo_public",
@@ -38,8 +40,11 @@ export type PublicationStep = (typeof PUBLICATION_STEPS)[number];
 
 /**
  * The steps an approval runs BEFORE it changes anything: validation only. The
- * first step after them, `s3_public_read`, is the first mutation (it makes the
- * data publicly readable; the list above says so where it orders it). A resumed
+ * first step after them, `s3_promote`, is the first mutation (it copies staged
+ * data to where anyone can read it). For a dataset already at its public root
+ * that is `s3_public_read`, and `s3_promote` is recorded only together with it,
+ * so its name among the completed steps never means less than data made
+ * readable. A resumed
  * approval skips the identifier screen gate, and the publication review's gate,
  * only once a step outside this list has completed: from then on the
  * publication is underway and its own later steps commit to `main`, so a head
@@ -53,7 +58,7 @@ export type PublicationStep = (typeof PUBLICATION_STEPS)[number];
  */
 export const PRE_PUBLICATION_STEPS: readonly string[] = PUBLICATION_STEPS.slice(
   0,
-  PUBLICATION_STEPS.indexOf("s3_public_read"),
+  PUBLICATION_STEPS.indexOf("s3_promote"),
 );
 
 /** True once an approval has completed a step that changed something (see {@link PRE_PUBLICATION_STEPS}). */
@@ -74,9 +79,9 @@ export function hasStartedPublishing(stepsCompletedJson: string | null | undefin
  * True once a request's run has done, or been cut off inside, a step that changes something: a
  * step outside the validation-only ones in `steps_completed` ({@link hasStartedPublishing}), or
  * `current_step` naming one. A step is recorded as done only after it has run, and the run keeps
- * `current_step` when a step fails or is cut off, so a run interrupted inside `s3_public_read`
- * (the first step that changes anything: its bucket-policy write may have landed without being
- * acknowledged) has only validation steps recorded and may still have made the data public.
+ * `current_step` when a step fails or is cut off, so a run interrupted inside `s3_promote` (some of
+ * its copies are public) or `s3_public_read` (its bucket-policy write may have landed without being
+ * acknowledged) has only validation steps recorded and may still have made data public.
  *
  * The rule of the two routes that end a request without publishing it, so they cannot disagree:
  * an administrator's denial and the depositor's withdrawal both refuse once it holds. (Their
@@ -225,6 +230,7 @@ export function stepsForRelease(anonymous: boolean): readonly PublicationStep[] 
 export const PUBLICATION_STEP_LABELS: Record<PublicationStep, string> = {
   ci_check: "Check CI",
   enrichment_check: "Enrichment check",
+  s3_promote: "Move staged data to public",
   s3_public_read: "S3 public read",
   repo_public: "Make catalog row public",
   tag_protect: "Tag protection",

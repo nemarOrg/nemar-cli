@@ -1,0 +1,661 @@
+/**
+ * The promotion of a dataset from `prepublish/<id>/` to `<id>/`, which a publication begins with (ADR 0194,
+ * #3322). `promotion-copy.ts` copies and verifies; this decides when, keeps the record, and makes the
+ * change visible: the policy entry, the git-annex branch, the row.
+ *
+ * THE ROW IS THE LOCK. `datasets.storage_location` goes from `prepublish` to `promoting` in one conditional
+ * update, and from then on nothing is let into the source (`refuseWhilePromoting`), while every reader goes
+ * on reading it. It becomes `public` in another, last of all. Two approvals at once are harmless: each
+ * write is idempotent, and one of the two finds the row already changed.
+ *
+ * THE ORDER, and why:
+ *  1. {@link problemBeforeStart}: nothing is changed until the source is known to be private, the
+ *     destination to be free, and the policy to have room.
+ *  2. The row to `promoting`.
+ *  3. The entry that keeps `<id>/nemar-derivatives/` private, for a dataset whose license asks for it.
+ *  4. The git-annex marker, then the files, until a pass over the source finds nothing new.
+ *  5. The new place on origin's git-annex branch, before the row says so: a client that reads the row finds
+ *     the branch agreeing with it.
+ *  6. The row to `public`.
+ *
+ * A failure anywhere leaves the row `promoting` and the source complete, and the same approval run again goes
+ * on. NOTHING HERE DELETES ANYTHING UNDER `prepublish/`; the staged copy is deleted 14 days later, by
+ * something else.
+ *
+ * WHERE A KEY MAY BE SAID. A web approval runs in a public repository's workflow, which prints the answer's
+ * words and the request's `last_error`. So those never name a key; it is in the promotion's own row, and
+ * from there in `publish status`, for those who may see the dataset.
+ */
+
+import { z } from "zod";
+import {
+  type StorageRoot,
+  annexMarkerKey,
+  archivesPrefix,
+  objectsPrefix,
+  parseStorageLocation,
+  promotionRoots,
+} from "../../../shared/storage-location.js";
+import { AUDIT_IF_PREVIOUS_CHANGED_SQL, auditLogParams } from "../db/audit-log.js";
+import type { Bindings } from "../types/bindings.js";
+import { AnnexRepointRefused, recordPublicPlace } from "./annex-repoint.js";
+import {
+  BucketPolicyFullError,
+  MAX_BUCKET_POLICY_BYTES,
+  isDerivativeCarveOutTier,
+} from "./bucket-policy.js";
+import { isNonProductionEnv, testS3EndpointOverride } from "./environment.js";
+import { PrepublishNotPrivateError, assertPrepublishPrivate } from "./prepublish.js";
+import {
+  COPY_LIMITS,
+  type CopyCursor,
+  type CopyLimits,
+  CopyRun,
+  FIRST_CURSOR,
+  type MultipartCopy,
+  type MultipartLedger,
+  PROMOTED_FOLDERS,
+  PromotionStop,
+  copyStagedFiles,
+  countStagedFiles,
+  listRange,
+  promoteMarker,
+} from "./promotion-copy.js";
+import { type S3Io, listObjectsAfter } from "./s3-object-copy.js";
+import {
+  listObjectsWithDelimiter,
+  markDatasetPublic,
+  preflightDatasetPublicPolicy,
+  s3OptionsFromEnv,
+} from "./s3.js";
+import {
+  alertIfPolicyFull,
+  notifyStoragePolicyAlert,
+  policyWriteContext,
+} from "./storage-policy-alert.js";
+
+/** Stable log tag of everything this module logs. */
+const TAG = "[promotion]";
+
+/** What a continuation carries: the cursor, the run it belongs to, and the totals counted once. */
+interface Continuation {
+  run: string;
+  cursor: CopyCursor;
+  total: { objects: number; bytes: number } | null;
+}
+
+const count = z.number().int().nonnegative();
+const continuationSchema = z.object({
+  run: z.string(),
+  cursor: z.object({
+    pass: z.number().int().positive(),
+    folder: z.number().int().min(0).max(PROMOTED_FOLDERS.length),
+    after: z.string().nullable(),
+    changed: count,
+    objects: count,
+    bytes: count,
+  }),
+  total: z.object({ objects: count, bytes: count }).nullable(),
+});
+
+const encodeContinuation = (value: Continuation): string =>
+  btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(value))));
+
+/** The continuation of this very run, or null: a lost, damaged or foreign one starts the passes over. */
+function decodeContinuation(token: string | undefined, run: string): Continuation | null {
+  if (token === undefined) return null;
+  try {
+    const bytes = Uint8Array.from(atob(token), (char) => char.charCodeAt(0));
+    const value = continuationSchema.parse(JSON.parse(new TextDecoder().decode(bytes)));
+    return value.run === run ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** What an approval is told. `key` is never in a message; see the module comment. */
+export type PromotionOutcome =
+  | { kind: "done" }
+  /** The call is spent. `continuation` goes back in the next one. */
+  | {
+      kind: "more";
+      continuation: string;
+      pass: number;
+      done: { objects: number; bytes: number };
+      total: { objects: number; bytes: number } | null;
+    }
+  /** Refused before anything was changed; the row is still `prepublish`. */
+  | { kind: "refused"; status: 409 | 503; error: string; code: string; key: string | null }
+  /** Stopped under way; the row is `promoting` and the same approval goes on from here. */
+  | {
+      kind: "stopped";
+      status: 409 | 500;
+      error: string;
+      code: "promotion_stopped";
+      phase: string;
+      key: string | null;
+    };
+
+export interface PromotionArgs {
+  env: Bindings;
+  datasetId: string;
+  repoName: string;
+  /** The token origin's git-annex branch is read and written with. */
+  pat: string;
+  /** Who the promotion is recorded as approved by. */
+  approverId: number;
+  continuation: string | undefined;
+  /** Called when nothing stands in the way, before the first change. */
+  onStart: () => Promise<void>;
+}
+
+/** A dataset's promotion: `dataset_promotions` (migration 0213). */
+interface PromotionRow {
+  run_id: string;
+  stopped_phase: string | null;
+  stopped_key: string | null;
+  stopped_reason: string | null;
+}
+
+function d1Ledger(db: D1Database, datasetId: string): MultipartLedger {
+  return {
+    async load() {
+      const row = await db
+        .prepare("SELECT multipart FROM dataset_promotions WHERE dataset_id = ?")
+        .bind(datasetId)
+        .first<{ multipart: string | null }>();
+      return row?.multipart ? (JSON.parse(row.multipart) as MultipartCopy) : null;
+    },
+    async save(copy) {
+      await db
+        .prepare("UPDATE dataset_promotions SET multipart = ? WHERE dataset_id = ?")
+        .bind(copy === null ? null : JSON.stringify(copy), datasetId)
+        .run();
+    },
+  };
+}
+
+/**
+ * {@link COPY_LIMITS}, unless a test shortens them. Honored only beside a test's own S3 endpoint, which no
+ * deployment has and production ignores.
+ */
+function copyLimits(env: Bindings): CopyLimits {
+  if (testS3EndpointOverride(env) === undefined || !env.PROMOTION_TEST_LIMITS) return COPY_LIMITS;
+  return { ...COPY_LIMITS, ...(JSON.parse(env.PROMOTION_TEST_LIMITS) as Partial<CopyLimits>) };
+}
+
+function copyRun(env: Bindings, datasetId: string): CopyRun {
+  const { source, destination } = promotionRoots(datasetId);
+  return new CopyRun(
+    s3OptionsFromEnv(env),
+    source,
+    destination,
+    d1Ledger(env.DB, datasetId),
+    copyLimits(env),
+  );
+}
+
+// --- Before the row changes -----------------------------------------------------------------------
+
+/** Pages of the destination that are compared with the source; more than that is not a leftover. */
+const LEFTOVER_PAGES = 20;
+
+/** A key at the destination that the source does not have in the same size, or null when there is none. */
+async function foreignAtDestination(
+  io: S3Io,
+  source: StorageRoot,
+  destination: StorageRoot,
+): Promise<string | null> {
+  let after: string | null = null;
+  for (let page = 0; ; page++) {
+    const there = await listObjectsAfter(io, destination, after);
+    const last = there.objects.at(-1);
+    if (last === undefined) return null;
+    if (page === LEFTOVER_PAGES) return last.key;
+    const name = (key: string) => key.slice(destination.length);
+    const staged = await listRange(
+      io,
+      source,
+      after === null ? null : name(after),
+      name(last.key),
+      "",
+    );
+    const foreign = there.objects.find(
+      (object) => staged.get(name(object.key))?.size !== object.size,
+    );
+    if (foreign) return foreign.key;
+    if (!there.more) return null;
+    after = last.key;
+  }
+}
+
+/** Something under the staged root that no folder of a promotion covers: it would be left behind. */
+async function uncoveredAtSource(env: Bindings, source: StorageRoot): Promise<string | null> {
+  const listed = await listObjectsWithDelimiter(s3OptionsFromEnv(env), source);
+  const covered = [archivesPrefix(source), ...PROMOTED_FOLDERS.map((f) => f.prefix(source))];
+  return (
+    listed.contents[0]?.key ??
+    listed.commonPrefixes.find((prefix) => !covered.includes(prefix)) ??
+    null
+  );
+}
+
+/** Why the promotion may not begin, or null. Reads only. */
+async function problemBeforeStart(
+  env: Bindings,
+  datasetId: string,
+  licenseTier: string | null,
+  run: CopyRun,
+): Promise<Extract<PromotionOutcome, { kind: "refused" }> | null> {
+  const refuse = (
+    status: 409 | 503,
+    code: string,
+    why: string,
+    key: string | null = null,
+  ): Extract<PromotionOutcome, { kind: "refused" }> => ({
+    kind: "refused",
+    status,
+    code,
+    key,
+    error: `${datasetId} was not moved to public storage, and nothing was changed: ${why}`,
+  });
+  try {
+    await assertPrepublishPrivate(run.options);
+  } catch (err) {
+    if (!(err instanceof PrepublishNotPrivateError)) throw err;
+    if (err.exposed) {
+      await notifyStoragePolicyAlert(env, { condition: "prepublish_exposed", reason: err.reason });
+    }
+    return refuse(err.exposed ? 409 : 503, "prepublish_not_private", `${err.message}.`);
+  }
+  const uncovered = await uncoveredAtSource(env, run.source);
+  if (uncovered !== null) {
+    return refuse(
+      409,
+      "promotion_unknown_files",
+      "its staged storage holds something a publication does not know how to move.",
+      uncovered,
+    );
+  }
+  const foreign = await foreignAtDestination(run.io, run.source, run.destination);
+  if (foreign !== null) {
+    return refuse(
+      409,
+      "promotion_destination_not_empty",
+      "its public storage already holds files that are not copies of the staged ones.",
+      foreign,
+    );
+  }
+  if (isDerivativeCarveOutTier(licenseTier)) {
+    const policy = await preflightDatasetPublicPolicy(run.options, datasetId, env.DB);
+    if (!policy.ok) {
+      const why = `the bucket policy has no room for the entry that keeps its derivatives private (${policy.bytes} of ${policy.capBytes} bytes). Free space in the bucket policy first (ADR 0145).`;
+      await alertIfPolicyFull(env, new BucketPolicyFullError(why, policy.bytes, "publication"));
+      return refuse(409, "bucket_policy_full", why);
+    }
+  }
+  return null;
+}
+
+// --- The record ------------------------------------------------------------------------------------
+
+/** Begin the record of a promotion. Binds: the dataset, and 1 to do it whatever the statement before did. */
+const BEGIN_RECORD_SQL = `INSERT OR REPLACE INTO dataset_promotions (dataset_id, run_id, started_at)
+   SELECT ?, lower(hex(randomblob(8))), datetime('now') WHERE changes() > 0 OR ? = 1`;
+
+/** Take `prepublish` to `promoting`, and begin its record, if nobody has. */
+async function beginPromotion(db: D1Database, datasetId: string): Promise<void> {
+  await db.batch([
+    db
+      .prepare(
+        "UPDATE datasets SET storage_location = 'promoting', updated_at = datetime('now') WHERE dataset_id = ? AND storage_location = 'prepublish'",
+      )
+      .bind(datasetId),
+    db.prepare(BEGIN_RECORD_SQL).bind(datasetId, 0),
+  ]);
+}
+
+/** The id of the promotion under way, which its continuations carry. */
+async function promotionRunId(db: D1Database, datasetId: string): Promise<string> {
+  const read = () =>
+    db
+      .prepare("SELECT run_id FROM dataset_promotions WHERE dataset_id = ?")
+      .bind(datasetId)
+      .first<{ run_id: string }>();
+  let row = await read();
+  if (row === null) {
+    // The row was put to `promoting` by hand: the copying needs the record all the same.
+    await db.prepare(BEGIN_RECORD_SQL).bind(datasetId, 1).run();
+    row = await read();
+  }
+  if (row === null) throw new Error("the promotion's record could not be made");
+  return row.run_id;
+}
+
+/**
+ * Take `promoting` to `public`, the end of the promotion. The archive's state goes with it: the zip is not
+ * copied, so a row that said `ready` would offer one that is not there, until the publication's tag has
+ * built it again. The rest of the batch happens only if the row changed.
+ */
+async function finishPromotion(
+  db: D1Database,
+  datasetId: string,
+  approverId: number,
+): Promise<boolean> {
+  const [changed] = await db.batch([
+    db
+      .prepare(
+        `UPDATE datasets
+            SET storage_location = 'public',
+                archive_status = NULL, archive_size = NULL, archive_retry_count = 0,
+                archive_skip_reason = NULL, archive_complete = NULL,
+                archive_absent_files = NULL, archive_declared_files = NULL,
+                sweep_stamps = json_remove(sweep_stamps, '$.archive_checked_at'),
+                updated_at = datetime('now')
+          WHERE dataset_id = ? AND storage_location = 'promoting'`,
+      )
+      .bind(datasetId),
+    db.prepare(AUDIT_IF_PREVIOUS_CHANGED_SQL).bind(
+      ...auditLogParams({
+        userId: approverId,
+        action: "dataset_promoted",
+        resourceType: "dataset",
+        resourceId: datasetId,
+      }),
+    ),
+    db
+      .prepare(
+        `UPDATE dataset_promotions
+            SET finished_at = datetime('now'), multipart = NULL,
+                stopped_at = NULL, stopped_phase = NULL, stopped_key = NULL, stopped_reason = NULL
+          WHERE dataset_id = ? AND finished_at IS NULL AND changes() > 0`,
+      )
+      .bind(datasetId),
+  ]);
+  if ((changed?.meta.changes ?? 0) > 0) return true;
+  return (await readPlace(db, datasetId))?.location === "public";
+}
+
+async function readPlace(db: D1Database, datasetId: string) {
+  const row = await db
+    .prepare("SELECT storage_location, license_tier FROM datasets WHERE dataset_id = ?")
+    .bind(datasetId)
+    .first<{ storage_location: string; license_tier: string | null }>();
+  return row === null
+    ? null
+    : { location: parseStorageLocation(row.storage_location), licenseTier: row.license_tier };
+}
+
+async function recordStop(
+  db: D1Database,
+  datasetId: string,
+  stop: { phase: string; key: string | null; reason: string } | null,
+): Promise<void> {
+  try {
+    await db
+      .prepare(
+        `UPDATE dataset_promotions
+            SET stopped_at = CASE WHEN ?2 IS NULL THEN NULL ELSE datetime('now') END,
+                stopped_phase = ?2, stopped_key = ?3, stopped_reason = ?4
+          WHERE dataset_id = ?1`,
+      )
+      .bind(datasetId, stop?.phase ?? null, stop?.key ?? null, stop?.reason ?? null)
+      .run();
+  } catch (err) {
+    console.error(`${TAG} ${datasetId}: could not record where it stopped:`, err);
+  }
+}
+
+/** What `publish status` says of a promotion under way: where it stands, and what stopped it. */
+export interface PromotionStatus {
+  state: "running" | "stopped";
+  phase: string | null;
+  key: string | null;
+  reason: string | null;
+}
+
+/** The promotion of a dataset that is being moved, or null for any other. */
+export async function promotionStatus(
+  db: D1Database,
+  datasetId: string,
+): Promise<PromotionStatus | null> {
+  const row = await db
+    .prepare(
+      `SELECT p.run_id, p.stopped_phase, p.stopped_key, p.stopped_reason
+         FROM dataset_promotions p JOIN datasets d ON d.dataset_id = p.dataset_id
+        WHERE p.dataset_id = ? AND d.storage_location = 'promoting'`,
+    )
+    .bind(datasetId)
+    .first<PromotionRow>();
+  if (row === null) return null;
+  return {
+    state: row.stopped_phase === null ? "running" : "stopped",
+    phase: row.stopped_phase,
+    key: row.stopped_key,
+    reason: row.stopped_reason,
+  };
+}
+
+// --- The step ----------------------------------------------------------------------------------------
+
+/** What the message says it was doing. */
+const PHASE_WORDS: Record<string, string> = {
+  policy: "writing the entry that keeps its derivatives private",
+  marker: "copying its git-annex marker",
+  counting: "counting the staged files",
+  "git-annex": "recording the new place on its git-annex branch",
+  finish: "recording that it is done",
+};
+
+/**
+ * One call's worth of the promotion of a dataset under approval. `public` is done at once, with one read of
+ * the row and no request to S3.
+ */
+export async function promoteForApproval(args: PromotionArgs): Promise<PromotionOutcome> {
+  const { env, datasetId } = args;
+  const db = env.DB;
+  let place = await readPlace(db, datasetId);
+  if (place === null) throw new Error(`no dataset row for ${datasetId}`);
+  if (place.location === "public") return { kind: "done" };
+
+  const run = copyRun(env, datasetId);
+  if (place.location === "prepublish") {
+    let problem: Awaited<ReturnType<typeof problemBeforeStart>>;
+    try {
+      problem = await problemBeforeStart(env, datasetId, place.licenseTier, run);
+    } catch (err) {
+      const why = err instanceof Error ? err.message : String(err);
+      return {
+        kind: "refused",
+        status: 503,
+        code: "promotion_not_checked",
+        key: null,
+        error: `${datasetId} was not moved to public storage, and nothing was changed: what has to be checked first could not be read (${why}). Approve again with --resume.`,
+      };
+    }
+    if (problem) return problem;
+    await args.onStart();
+    await beginPromotion(db, datasetId);
+    place = await readPlace(db, datasetId);
+    // Another approval began it, or has finished it since.
+    if (place?.location === "public") return { kind: "done" };
+    if (place?.location !== "promoting")
+      throw new Error(`the promotion of ${datasetId} did not begin`);
+  } else {
+    await args.onStart();
+  }
+
+  let phase = "policy";
+  try {
+    if (isDerivativeCarveOutTier(place.licenseTier)) {
+      // Asked every call and written only when it is missing; it reads back what it wrote.
+      await markDatasetPublic(run.options, datasetId, policyWriteContext(env), "publication");
+    }
+    phase = "marker";
+    const uuid = await promoteMarker(run);
+
+    phase = "counting";
+    const runId = await promotionRunId(db, datasetId);
+    const from = decodeContinuation(args.continuation, runId) ?? {
+      run: runId,
+      cursor: FIRST_CURSOR,
+      total: await countStagedFiles(run),
+    };
+
+    phase = "objects";
+    const { done, cursor } = await copyStagedFiles(run, from.cursor);
+    await recordStop(db, datasetId, null);
+    if (!done) {
+      return {
+        kind: "more",
+        continuation: encodeContinuation({ ...from, cursor }),
+        pass: cursor.pass,
+        done: { objects: cursor.objects, bytes: cursor.bytes },
+        total: from.total,
+      };
+    }
+
+    phase = "git-annex";
+    const uncovered = await uncoveredAtSource(env, run.source);
+    if (uncovered !== null) {
+      throw new PromotionStop(
+        "objects",
+        uncovered,
+        "the staged storage holds something a publication does not know how to move",
+        false,
+      );
+    }
+    const annexed = await listObjectsAfter(run.io, objectsPrefix(run.source), null, 2);
+    await recordPublicPlace(args.repoName, args.pat, {
+      datasetId,
+      uuid,
+      hasObjects: annexed.objects.some((o) => o.key !== annexMarkerKey(run.source)),
+    });
+
+    phase = "finish";
+    if (!(await finishPromotion(db, datasetId, args.approverId))) {
+      throw new Error("the dataset's row is not being promoted any more");
+    }
+    console.log(`${TAG} ${datasetId}: promoted, ${cursor.objects} objects, ${cursor.pass} passes`);
+    return { kind: "done" };
+  } catch (err) {
+    await alertIfPolicyFull(env, err);
+    const stop = err instanceof PromotionStop ? err : null;
+    const at = stop?.phase ?? phase;
+    const reason = stop?.reason ?? (err instanceof Error ? err.message : String(err));
+    const retry = stop
+      ? stop.retry
+      : !(err instanceof AnnexRepointRefused || err instanceof BucketPolicyFullError);
+    console.error(`${TAG} ${datasetId}: stopped at ${at}: ${reason}`, stop?.cause ?? "");
+    await recordStop(db, datasetId, { phase: at, key: stop?.key ?? null, reason });
+    return {
+      kind: "stopped",
+      status: retry ? 500 : 409,
+      code: "promotion_stopped",
+      phase: at,
+      key: stop?.key ?? null,
+      error: `Moving ${datasetId} to public storage stopped while ${PHASE_WORDS[at] ?? `copying ${at}/`}: ${reason}. The staged data is complete, and approving again with --resume goes on from here.${stop?.key ? ` The file is named by: nemar dataset publish status ${datasetId}` : ""}`,
+    };
+  }
+}
+
+// --- The look afterwards ------------------------------------------------------------------------------
+
+/**
+ * How long after a promotion the source is looked at once more. An upload session issued just before the
+ * row changed lives for at most two hours and can still write; ten minutes on top for one that was being
+ * issued then.
+ */
+const LATE_AFTER = "-130 minutes";
+
+/** Promotions looked at in one run, and what a run may do in all: the daily tick is shared. */
+const LATE_ROWS = 10;
+const LATE_MS = 120_000;
+const LATE_REQUESTS = 1000;
+
+export interface LateCheckResult {
+  skipped: boolean;
+  checked: number;
+  /** Datasets for which something had arrived, all of it copied now. */
+  copied: number;
+  unfinished: number;
+  failed: number;
+}
+
+/**
+ * Look once at the source of each dataset promoted more than two hours ago and copy, by the promotion's own
+ * rules, what arrived after its last listing: the staged copy is deleted later, and with it a file nobody
+ * copied. It deletes nothing. A dataset it cannot finish is taken up again the next day, and the
+ * administrators are told when something is wrong. Production only.
+ *
+ * Listings, plus the promotion's requests for each object written since it began: at most
+ * {@link LATE_REQUESTS} requests to S3 a run, and three D1 statements a dataset, more only for one with a
+ * late object of several parts. It rejects when a dataset could not be checked, after the others were.
+ */
+export async function runPromotionLateCheck(env: Bindings): Promise<LateCheckResult> {
+  const result = { skipped: false, checked: 0, copied: 0, unfinished: 0, failed: 0 };
+  if (isNonProductionEnv(env)) return { ...result, skipped: true };
+  await checkLatePromotions(env, result);
+  if (result.failed > 0) throw new Error(`${result.failed} dataset(s) could not be checked`);
+  return result;
+}
+
+/** {@link runPromotionLateCheck} without its fence. */
+export async function checkLatePromotions(
+  env: Bindings,
+  result: LateCheckResult = { skipped: false, checked: 0, copied: 0, unfinished: 0, failed: 0 },
+): Promise<LateCheckResult> {
+  const { results } = await env.DB.prepare(
+    `SELECT p.dataset_id, p.started_at, p.late_cursor
+       FROM dataset_promotions p JOIN datasets d ON d.dataset_id = p.dataset_id
+      WHERE d.storage_location = 'public' AND p.late_checked_at IS NULL
+        AND p.finished_at <= datetime('now', ?)
+      ORDER BY p.finished_at LIMIT ?`,
+  )
+    .bind(LATE_AFTER, LATE_ROWS)
+    .all<{ dataset_id: string; started_at: string; late_cursor: string | null }>();
+  const until = Date.now() + LATE_MS;
+  let requests = LATE_REQUESTS;
+  for (const row of results) {
+    const callMs = until - Date.now();
+    if (callMs <= 0 || requests <= 0) break;
+    const { source, destination } = promotionRoots(row.dataset_id);
+    const run = new CopyRun(
+      s3OptionsFromEnv(env),
+      source,
+      destination,
+      d1Ledger(env.DB, row.dataset_id),
+      { ...copyLimits(env), callMs, requests },
+    );
+    const from: CopyCursor = row.late_cursor ? JSON.parse(row.late_cursor) : FIRST_CURSOR;
+    try {
+      // A minute of margin: the row's clock is D1's and an object's date is S3's.
+      const since = Date.parse(`${row.started_at.replace(" ", "T")}Z`) - 60_000;
+      const { done, cursor } = await copyStagedFiles(run, from, since);
+      await env.DB.prepare(
+        `UPDATE dataset_promotions
+            SET late_cursor = ?, late_checked_at = CASE WHEN ? THEN datetime('now') END
+          WHERE dataset_id = ?`,
+      )
+        .bind(done ? null : JSON.stringify(cursor), done ? 1 : 0, row.dataset_id)
+        .run();
+      if (!done) result.unfinished += 1;
+      else {
+        result.checked += 1;
+        if (cursor.pass > 1) result.copied += 1;
+      }
+    } catch (err) {
+      result.failed += 1;
+      const reason = err instanceof Error ? err.message : String(err);
+      const key = err instanceof PromotionStop ? err.key : null;
+      console.error(`${TAG} late check of ${row.dataset_id} failed: ${reason}`);
+      await notifyStoragePolicyAlert(env, {
+        condition: "promotion_late_failed",
+        datasetId: row.dataset_id,
+        reason: key ? `${reason} (${key})` : reason,
+      });
+    }
+    requests -= run.requests;
+  }
+  return result;
+}

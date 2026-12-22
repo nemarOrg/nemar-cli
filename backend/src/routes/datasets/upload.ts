@@ -50,6 +50,7 @@ import {
   newDepositLocation,
   prepublishNotPrivateRefusal,
   refuseUnlessStagedIsPrivate,
+  refuseWhilePromoting,
 } from "../../services/prepublish";
 import { mirrorReconcileRemovals, resolveRepoCollaborators } from "../../services/repo-spec";
 import {
@@ -602,6 +603,8 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
         // Where the row says, not where the switch says: a dataset stays where it was created.
         const root = storageRootOf(existingIncomplete);
         const githubRepo = existingIncomplete.github_repo;
+        const promoting = refuseWhilePromoting(existingIncomplete);
+        if (promoting) return c.json(promoting, 409);
         if (isPrepublishRoot(root)) {
           const tooOld = refuseOldCli(c, PREPUBLISH_MIN_CLI_VERSION);
           if (tooOld) return tooOld;
@@ -1197,6 +1200,8 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
         }
       }
 
+      const promoting = refuseWhilePromoting(dataset);
+      if (promoting) return c.json(promoting, 409);
       const root = storageRootOf(dataset);
       const notPrivate = await refuseUnlessStagedIsPrivate(c.env, root);
       if (notPrivate) return c.json(notPrivate, 503);
@@ -1294,6 +1299,8 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
         }
       }
 
+      const promoting = refuseWhilePromoting(dataset);
+      if (promoting) return c.json(promoting, 409);
       const root = storageRootOf(dataset);
       if (isPrepublishRoot(root)) {
         const tooOld = refuseOldCli(c, PREPUBLISH_MIN_CLI_VERSION);

@@ -315,6 +315,11 @@ export async function deleteDatasetCascade(
       db
         .prepare("DELETE FROM ethics_recommendations WHERE dataset_id = ?")
         .bind(datasetId),
+      // The record of its promotion (migration 0213) has no foreign key either: a dataset id that comes
+      // back is not one whose staged copy is waiting to be deleted.
+      db
+        .prepare("DELETE FROM dataset_promotions WHERE dataset_id = ?")
+        .bind(datasetId),
       // The record of an upstream re-pull has no foreign key to `datasets` (migration 0105), so it
       // is deleted here, its screens first (migration 0106): their foreign key cascades on D1, but
       // the delete does not rely on the pragma. Placed after the indexed results above so their

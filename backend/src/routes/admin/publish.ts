@@ -1,6 +1,6 @@
 /**
  * Admin routes: publication workflow (list/deny/approve publication requests,
- * S3 Object Lock). The approve route is a thin adapter over the 16-step
+ * S3 Object Lock). The approve route is a thin adapter over the
  * state machine in services/publication-orchestrator.ts (#904, epic #902);
  * list/deny/s3-lock handlers moved verbatim from routes/admin.ts in #903.
  */
@@ -27,6 +27,7 @@ import {
   substringLikePattern,
 } from "../../../../shared/publish-list-search.js";
 import { auditLogStatement } from "../../db/audit-log";
+import { refuseOldCli } from "../../middleware/cliVersion";
 import {
   ACTIVE_REQUEST_TAIL_SQL,
   approvalInFlightSql,
@@ -48,7 +49,7 @@ import {
   screenView,
   startIdentifierScreen,
 } from "../../services/identifier-screen";
-import { refuseUnpromotedId } from "../../services/prepublish";
+import { PREPUBLISH_MIN_CLI_VERSION, refuseUnpromoted } from "../../services/prepublish";
 import { restorePublicationRequest } from "../../services/publication-auto-deny";
 import { denyPublicationRequest } from "../../services/publication-deny";
 import {
@@ -475,7 +476,7 @@ export function registerPublishRoutes(admin: AdminRouter): void {
 
   /**
    * POST /admin/publish/:id/approve - Approve and run the publication
-   * orchestrator. The 16-step state machine lives in
+   * orchestrator. The state machine lives in
    * services/publication-orchestrator.ts (#904); this route is a thin adapter.
    *
    * The body carries `resume`, `skip_ci_check` and the S3 lock fields as before, and two fields
@@ -525,9 +526,17 @@ export function registerPublishRoutes(admin: AdminRouter): void {
    *                         `approving` (when caught by preflight), and admins were alerted. Body is
    *                         `{ error: <sentence>, code: "bucket_policy_full", projected_bytes,
    *                         current_bytes?, max_bytes }`.
-   *   409 prepublish_not_promotable  the dataset's data is under `prepublish/` and this Worker cannot
-   *                         promote it (ADR 0194). Body `{ error: <sentence>, code, dataset_id }`;
-   *                         nothing was changed.
+   *   426 CLI version too old  the dataset's data is under `prepublish/` and the CLI is older than
+   *                         `PREPUBLISH_MIN_CLI_VERSION`: it would read `hasMore` of a promotion (ADR
+   *                         0194) as the end of the run. Nothing was changed.
+   *   409, or 503 when trying again may help  the promotion did not begin, and nothing was changed.
+   *                         Body `{ error: <sentence>, code, promotion?: { key } }`, `code` one of
+   *                         prepublish_not_private, promotion_unknown_files,
+   *                         promotion_destination_not_empty, promotion_not_checked,
+   *                         bucket_policy_full.
+   *   409 promotion_stopped, or 500 when trying again may help  the promotion stopped under way. Body
+   *                         `{ error: <sentence>, code, promotion: { phase, key } }`; the same
+   *                         approval with `resume` goes on. The key is only in that field.
    *   409 approval_closed_during_run  the request was closed (denied, blocked again or filed
    *                         again) while the run ran, or when a resumed run whose steps are all
    *                         done found a request that is not `approving`: the steps HAVE run, the
@@ -559,6 +568,15 @@ export function registerPublishRoutes(admin: AdminRouter): void {
         },
         403,
       );
+    }
+    const staged = await c.env.DB.prepare(
+      "SELECT dataset_id, storage_location FROM datasets WHERE dataset_id = ?",
+    )
+      .bind(c.req.param("id"))
+      .first<StorageLocationRow>();
+    if (staged && refuseUnpromoted(staged)) {
+      const tooOld = refuseOldCli(c, PREPUBLISH_MIN_CLI_VERSION);
+      if (tooOld) return tooOld;
     }
     const result = await runPublicationApproval({
       db: c.env.DB,
@@ -608,8 +626,6 @@ export function registerPublishRoutes(admin: AdminRouter): void {
    *   404 not_found         no active request for the dataset, or it stopped
    *                         being one (published or denied) before the claim
    *   409 not_dispatchable  the newest active request is `blocked`
-   *   409 prepublish_not_promotable  the dataset's data is under `prepublish/` and this Worker
-   *                         cannot promote it (ADR 0194); refused before the gates and the claim
    *   409 already_in_flight a run is live (services/approval-dispatch.ts), a
    *                         failed run inside its short grace window included
    *   409 identifier_screen_not_clear  the request's identifier screen does not
@@ -717,13 +733,6 @@ export function registerPublishRoutes(admin: AdminRouter): void {
         },
         409,
       );
-    }
-
-    // Refused before the gates and the claim, as `/approve` would refuse the run it starts. This
-    // route's shape: the word in `error`, the sentence in `message`.
-    const unpromoted = await refuseUnpromotedId(db, datasetId);
-    if (unpromoted) {
-      return c.json({ error: unpromoted.code, message: unpromoted.error }, 409);
     }
 
     // A request already `approving` has done part of the work, and some of it
