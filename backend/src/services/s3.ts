@@ -63,6 +63,7 @@ import { type FloorStoreSize, floorStoreSizes } from "./compute-floor-memory.js"
 import { isValidDatasetId } from "./datasetId.js";
 import { testS3EndpointOverride } from "./environment.js";
 import {
+  APPROVAL_TAKES_ENTRY_SQL,
   ENTRY_MUST_STAY_SQL,
   EntryMustStayError,
   NEEDS_OWN_ENTRY_SQL,
@@ -2476,11 +2477,7 @@ async function privateDatasetsLeftPublic(
                OR (d.status = 'active'
                    AND (d.created_at > datetime('now', '-15 minutes')
                         OR d.dataset_id IN (SELECT value FROM json_each(?)))
-                   AND NOT EXISTS (
-                     SELECT 1 FROM publication_requests pr
-                      WHERE pr.dataset_id = d.dataset_id AND pr.status <> 'published'
-                        AND (pr.status = 'approving' OR pr.steps_completed LIKE '%"s3_public_read"%'
-                             OR pr.steps_completed LIKE '%"s3_promote"%'))))`,
+                   AND NOT ${APPROVAL_TAKES_ENTRY_SQL}))`,
     )
     .bind(JSON.stringify(dropped))
     .all<{ dataset_id: string }>();

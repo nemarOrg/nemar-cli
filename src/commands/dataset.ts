@@ -3749,10 +3749,19 @@ const isPrepublishNotPrivate = (error: unknown): boolean =>
   error instanceof ApiError &&
   (error.rawBody as { code?: unknown } | null | undefined)?.code === "prepublish_not_private";
 
-/** Whether the server refused an upload because the dataset's own storage is not shown to be private. */
-const isStorageNotPrivate = (error: unknown): boolean =>
+/** The codes of a refusal that is about the dataset's own storage, whatever its HTTP status. */
+const UPLOAD_REFUSED_CODES: readonly unknown[] = [
+  "dataset_storage_not_private",
+  "dataset_being_published",
+];
+
+/**
+ * Whether the server refused an upload because the dataset's own storage is not shown to be private, or is
+ * being made public. It says what to do. A 5xx with such a code is an answer, not the lack of one.
+ */
+const isUploadRefused = (error: unknown): boolean =>
   error instanceof ApiError &&
-  (error.rawBody as { code?: unknown } | null | undefined)?.code === "dataset_storage_not_private";
+  UPLOAD_REFUSED_CODES.includes((error.rawBody as { code?: unknown } | null | undefined)?.code);
 
 /**
  * The data copy of `nemar dataset push` and `nemar dataset update` when NEMAR issued upload
@@ -6847,7 +6856,7 @@ Examples:
               spinner.fail(`Could not request access: ${errorDetail(retryError)}`);
             }
             s3PushFailed = true;
-          } else if (!isTransientRenewError(credError) || isStorageNotPrivate(credError)) {
+          } else if (!isTransientRenewError(credError) || isUploadRefused(credError)) {
             // The server answered, and the answer is no: other credentials do not change it.
             stop(
               `NEMAR refused upload credentials for ${pushDatasetId}: ${errorDetail(credError)}`,

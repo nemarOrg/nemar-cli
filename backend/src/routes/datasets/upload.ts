@@ -45,6 +45,7 @@ import { preflightRecording, takePreflight } from "../../services/identifier-pre
 import {
   PREPUBLISH_MIN_CLI_VERSION,
   PrepublishNotPrivateError,
+  type UploadTarget,
   assertPrepublishPrivate,
   ensureAnnexMarker,
   newDepositLocation,
@@ -1161,17 +1162,10 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
       // Verify dataset exists and user is owner or collaborator
       const dataset = await db
         .prepare(
-          "SELECT dataset_id, storage_location, owner_user_id, is_sandbox, visibility, source FROM datasets WHERE dataset_id = ?",
+          "SELECT dataset_id, storage_location, owner_user_id, is_sandbox, visibility, source, is_exemplar FROM datasets WHERE dataset_id = ?",
         )
         .bind(datasetId)
-        .first<
-          StorageLocationRow & {
-            owner_user_id: number;
-            is_sandbox: number;
-            visibility: string;
-            source: string | null;
-          }
-        >();
+        .first<UploadTarget & { owner_user_id: number; is_sandbox: number }>();
 
       if (!dataset) {
         return c.json({ error: "Dataset not found" }, 404);
@@ -1271,17 +1265,10 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
       // Verify dataset exists and user is owner or collaborator
       const dataset = await db
         .prepare(
-          "SELECT dataset_id, storage_location, owner_user_id, is_sandbox, visibility, source FROM datasets WHERE dataset_id = ?",
+          "SELECT dataset_id, storage_location, owner_user_id, is_sandbox, visibility, source, is_exemplar FROM datasets WHERE dataset_id = ?",
         )
         .bind(datasetId)
-        .first<
-          StorageLocationRow & {
-            owner_user_id: number;
-            is_sandbox: number;
-            visibility: string;
-            source: string | null;
-          }
-        >();
+        .first<UploadTarget & { owner_user_id: number; is_sandbox: number }>();
 
       if (!dataset) {
         return c.json({ error: "Dataset not found" }, 404);
@@ -1411,10 +1398,10 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
 
       const dataset = await db
         .prepare(
-          "SELECT dataset_id, storage_location, owner_user_id, visibility FROM datasets WHERE dataset_id = ?",
+          "SELECT dataset_id, storage_location, owner_user_id, visibility, source, is_exemplar FROM datasets WHERE dataset_id = ?",
         )
         .bind(datasetId)
-        .first<StorageLocationRow & { owner_user_id: number; visibility: string }>();
+        .first<UploadTarget & { owner_user_id: number }>();
 
       if (!dataset) {
         return c.json({ error: "Dataset not found" }, 404);

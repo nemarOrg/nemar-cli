@@ -22,7 +22,8 @@ import {
 import { RESETTABLE_TEST_DATASET_ID } from "../constants.js";
 import type { Bindings } from "../types/bindings.js";
 import { excludesPrepublish, isDatasetPrivate } from "./bucket-policy.js";
-import { entriesThatMustStay } from "./public-root-entry.js";
+import { DIRECT_PUBLICATION_SQL } from "./direct-publication.js";
+import { APPROVAL_TAKES_ENTRY_SQL, entriesThatMustStay } from "./public-root-entry.js";
 import {
   type PresignedUrlOptions,
   buildPublicObjectUrl,
@@ -193,7 +194,7 @@ async function assertPrivate(
 export interface NotPrivateRefusal {
   /** The sentence a person reads; the CLI shows this field. */
   error: string;
-  code: "prepublish_not_private" | "dataset_storage_not_private";
+  code: "prepublish_not_private" | "dataset_storage_not_private" | "dataset_being_published";
   /** Absent when the refusal came before any id was claimed. */
   dataset_id?: string;
 }
@@ -243,6 +244,13 @@ export async function refuseUnlessStagedIsPrivate(
   }
 }
 
+/** What {@link refuseUnlessPublicRootIsPrivate} reads of the dataset's row. */
+export type UploadTarget = StorageLocationRow & {
+  visibility: string;
+  source: string | null;
+  is_exemplar: number | null;
+};
+
 /**
  * What the routes that let somebody upload to an existing dataset ask besides
  * {@link refuseUnlessStagedIsPrivate}: null unless the dataset is private, is stored at its public root, and
@@ -256,21 +264,33 @@ export async function refuseUnlessStagedIsPrivate(
  * on AWS keys from the environment, which would store the files in the open place. A policy that could not be
  * read is 503, so that the renewal of a long upload tries again.
  *
- * Exempt are the two kinds of private row that have no entry on purpose: a mirror of public OpenNeuro data
- * (`source = 'openneuro'`), and the test dataset whose reset makes it private without one.
+ * A publication takes the entry out before the row says `public`. So when it is missing the row is read
+ * again: one that is public by now is let through, and one whose publication is under way is refused with 503
+ * and its own code (`dataset_being_published`), and nobody is mailed.
+ *
+ * Exempt are the three kinds of private row that have no entry on purpose, and hold public data: a mirror of an
+ * OpenNeuro dataset (`source = 'openneuro'`), a staging exemplar (`is_exemplar = 1`), and the test dataset
+ * whose reset makes it private without one.
  */
 export async function refuseUnlessPublicRootIsPrivate(
   env: Bindings,
-  row: StorageLocationRow & { visibility: string; source: string | null },
+  row: UploadTarget,
 ): Promise<{ status: 409 | 503; body: NotPrivateRefusal } | null> {
   const datasetId = row.dataset_id;
   if (row.visibility === "public" || isPrepublishRoot(storageRootOf(row))) return null;
-  if (row.source === "openneuro" || datasetId === RESETTABLE_TEST_DATASET_ID) return null;
+  if (
+    row.source === "openneuro" ||
+    row.is_exemplar === 1 ||
+    datasetId === RESETTABLE_TEST_DATASET_ID
+  ) {
+    return null;
+  }
 
-  const refusal = (status: 409 | 503, error: string) => ({
-    status,
-    body: { error, code: "dataset_storage_not_private" as const, dataset_id: datasetId },
-  });
+  const refusal = (
+    status: 409 | 503,
+    error: string,
+    code: NotPrivateRefusal["code"] = "dataset_storage_not_private",
+  ) => ({ status, body: { error, code, dataset_id: datasetId } });
   const options = s3OptionsFromEnv(env);
   let policy: Awaited<ReturnType<typeof getBucketPolicy>>;
   try {
@@ -285,6 +305,21 @@ export async function refuseUnlessPublicRootIsPrivate(
     );
   }
   if (isDatasetPrivate(policy, options.bucket, datasetId)) return null;
+  // Read after the policy: a publication that ended in between has its row changed by now.
+  const now = await env.DB.prepare(
+    `SELECT d.visibility, (${APPROVAL_TAKES_ENTRY_SQL} OR ${DIRECT_PUBLICATION_SQL}) AS being_published
+       FROM datasets d WHERE d.dataset_id = ?`,
+  )
+    .bind(datasetId)
+    .first<{ visibility: string; being_published: number }>();
+  if (now?.visibility === "public") return null;
+  if (now?.being_published) {
+    return refusal(
+      503,
+      `${datasetId} is being published, and nothing can be added until that is done. Try again when the publication is finished; if it stays like this, write to support@nemar.org.`,
+      "dataset_being_published",
+    );
+  }
   console.error(
     `${DATASET_STORAGE_NOT_PRIVATE_TAG} ${datasetId}: private, stored at its public root, and without an entry in the bucket policy`,
   );

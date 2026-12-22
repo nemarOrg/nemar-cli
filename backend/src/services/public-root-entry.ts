@@ -36,6 +36,17 @@ export const ENTRY_MUST_STAY_SQL = `(d.storage_location IN ('migrating', 'return
  */
 export const MAY_TURN_PUBLIC_SQL = `(d.storage_location = 'public' AND NOT ${ENTRY_MUST_STAY_SQL})`;
 
+/**
+ * Whether the approval of a publication may have taken the entry out before the row says `public`: it is running, or
+ * it did so and has not finished. A request that is `published` is over, also when the dataset was taken back
+ * since. A publication without an approval is `DIRECT_PUBLICATION_SQL` (`direct-publication.ts`).
+ */
+export const APPROVAL_TAKES_ENTRY_SQL = `EXISTS (
+  SELECT 1 FROM publication_requests pr
+   WHERE pr.dataset_id = d.dataset_id AND pr.status <> 'published'
+     AND (pr.status = 'approving' OR pr.steps_completed LIKE '%"s3_public_read"%'
+          OR pr.steps_completed LIKE '%"s3_promote"%'))`;
+
 /** A call that is working on the dataset's move at this moment. */
 export const MIGRATION_LEASED_SQL = `EXISTS (
   SELECT 1 FROM dataset_migrations m
