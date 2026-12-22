@@ -23,7 +23,7 @@ Compaction has bought time twice and cannot fix this, because the policy still g
    One static entry, `prepublish/*`, keeps it all out of public read, beside `staging/*`.
    A new dataset adds no policy entry, and a publication writes no policy, but for one case (see "How a publication promotes"): a license that keeps derivatives private needs its own entry at `<id>/`.
 2. **The location is recorded, never inferred.**
-   A D1 column on `datasets` says where the dataset's data is: `public` (`<id>/`), `prepublish`, or `promoting`.
+   A D1 column on `datasets` says where the dataset's data is: `public` (`<id>/`), `prepublish`, or, while its files are being copied from one to the other, `promoting`, `migrating` or `returning`.
    One helper turns the id and that value into a key.
    No code builds a dataset storage key any other way, and no code derives the location from `visibility`: a legacy private dataset is private and still at `<id>/`.
    The server sends the prefix to the CLI, and the CLI uses what it is sent.
@@ -158,6 +158,39 @@ Compaction has bought time twice and cannot fix this, because the policy still g
 - After the end nothing looks at the dataset's git-annex branch any more.
   An old clone that pushes the staged place after that sends new clones to a place that is empty.
   Only a CLI from before 0.10.80, or git-annex by hand, can do that, and an administrator then has to record the public place again.
+
+## How an existing private dataset is moved (phase 5b)
+
+`nemar admin storage migrate <id>` moves one dataset, named twice, and changes nothing without `--apply` (ADR 0135).
+It is only for a dataset that was never published and is meant to be.
+
+- **The entry in the bucket policy outlives the old files.**
+  After the copy the row says `prepublish`, and private files are still at `<id>/`.
+  So the row alone does not say who needs an entry: `dataset_migrations.entry_dropped_at` does, and every query for the private datasets of the public root is built from one SQL fragment that reads both.
+  The function that takes an entry out refuses, whoever asks, until a listing of `<id>/` was answered and named nothing.
+  A rewrite of the policy that finds such an entry gone puts it back.
+- **Two more locations.**
+  `migrating` is the copy to `prepublish/`, read from `<id>/`; `returning` is the copy back, read from `prepublish/`.
+  Nothing is written to either place, nothing of a publication begins, and a job outside the Worker that does not know the word stops.
+  The beginning of a move and the beginning of an approval each ask about the other in the statement that changes the row, so one of them is first.
+- **The order**: check everything; the row to `migrating`; 130 minutes; copy and compare; the new place on the git-annex branch; the row to `prepublish`; 130 minutes; copy what arrived late, then delete each old file the new one answers for; and the entry last.
+- **Nothing is locked, so nothing is believed.**
+  Each copy is compared on every pass, and a file that S3 states nothing to compare by is refused before the move begins, in every folder.
+  A file that carries any lock is refused as well.
+- **What may be deleted at `<id>/`** is decided by one function, which takes a dataset and not a root, and asks everything anew for each 50 files: the row, the record, that the dataset was never published, the git-annex branch, and each file's counterpart and lock.
+- **What arrives late is neither lost nor shown.**
+  A session from before is over after two hours.
+  A job outside the Worker has credentials of its own, asks for the place when it starts, and may run for six hours, so the entry goes seven hours after the row changed at the earliest.
+  The old place is listed again right before the policy is written and right after.
+  What still arrives, from a person with keys to the bucket, is not prevented: a daily look finds it, puts the entry back, opens the move again and mails the administrators, and until then, a day at most, that file can be read by a stranger who knows its name.
+- **An entry inside a wildcard stays when dropping it would make the policy larger.**
+  The dataset is complete without that, and its publication takes the entry out as it always did.
+  `--drop-entries` drops those of a decade in one write.
+- **The way back** is the same copy in the other direction once the row has said `prepublish`, because files may have been added there since.
+  The record asks for the entry, the entry is written and read back, and a stranger's read of an object at `<id>/` is refused, all before the first file is copied.
+  Before that point only the branch and the row go back.
+- **Old versions stay at `<id>/`.** The public statement grants `s3:GetObject` and not `s3:GetObjectVersion`, so a stranger cannot read them.
+- **The owner's exceptions** (decision 6) are rows of `storage_exceptions`, not a list in this public repository.
 
 ## Consequences
 

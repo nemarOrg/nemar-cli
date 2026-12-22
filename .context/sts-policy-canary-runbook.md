@@ -837,3 +837,106 @@ aws s3api list-multipart-uploads --bucket nemar --prefix "prepublish/<id>/" --qu
 The daily job records the end of this dataset by itself, 14 days after its publication.
 `--dev` does the same on `nemar-dev` with the dev database; rehearse it there first.
 No command of sections 11 to 14 was run against Amazon when this was written.
+
+## 15. Before the first private dataset is moved (ADR 0194, #3323)
+
+Sections 7, 8 and 11 are done in production: the static entry is in the policy, the promotion was seen on Amazon, and the lifecycle rule is there.
+A dataset that is moved can be published only through a promotion, so do not begin before promotion is released.
+
+Datasets that stay where they are, such as a very large deposit, are named in the database and not in a file, because this repository is public:
+
+```bash
+cd backend
+bunx cfman wrangler --account sccn d1 execute nemar-db --remote -c wrangler-sccn.toml --command \
+  "INSERT INTO storage_exceptions (dataset_id, reason) VALUES ('<id>', '<why>')"
+```
+
+What there is, and what could go:
+
+```bash
+nemar admin storage migrate --list
+nemar admin storage policy rewrite --dry-run
+```
+
+The list says of each private dataset how large it is, whether its policy entry is its own or inside a wildcard, whether it has an open publication request, and why it cannot move if it cannot.
+**Take those with an entry of their own first**: each frees 32 bytes of the policy.
+One inside a wildcard frees nothing until its whole decade has moved.
+The second command prints the size of the policy, to compare with afterward.
+
+## 16. Moving one private dataset
+
+First one small dataset on staging, with a staging configuration directory, to the end; then one small dataset in production, to the end and with the checks below; only then others.
+
+```bash
+nemar admin storage migrate <id>
+nemar admin storage migrate <id> --apply --confirm <id>
+```
+
+The first only looks, and checks every file.
+The second does the next step, and the same command is run again after each wait.
+A dataset without an open publication request needs `--publication-intended "<how its depositor said so>"` the first time.
+
+| When | What it must answer | What is true then |
+| --- | --- | --- |
+| at once | that it takes no uploads now, and when to come back | `migrating`; nothing is copied yet |
+| 2 h 10 min later | that it is stored under `prepublish/` now, and when to come back | `prepublish`; uploads work again; the old files are all there, private by their entry |
+| 2 h 10 min later | that its public place is empty, and when to come back | the old files are deleted (their versions stay); the entry is still there |
+| 7 h after the second | `Done`, and the policy's size with the entry and without | the entry is gone |
+
+Then, with an administrator's credentials:
+
+```bash
+aws s3api list-objects-v2 --bucket nemar --prefix "<id>/" --query 'Contents'
+aws s3api get-bucket-policy --bucket nemar --query Policy --output text | grep -c '/<id>/\*'
+nemar dataset clone <id> /path/to/scratch/fresh && cd /path/to/scratch/fresh && nemar dataset get
+```
+
+Expected: `null`, `0`, and the files.
+Then see that an old version is nobody's to read, which only Amazon can show:
+
+```bash
+aws s3api list-object-versions --bucket nemar --prefix "<id>/objects/" --max-items 1 --query 'Versions[0].[Key,VersionId]' --output text
+curl -sS -o /dev/null -w '%{http_code}\n' "https://nemar.s3.us-east-2.amazonaws.com/<that key>?versionId=<that version>"
+```
+
+Expected: `403`.
+**If it answers 200, move no other dataset**, and put the entry back with `nemar admin storage migrate <id> --rollback --apply --confirm <id>`.
+
+When it says something else:
+
+| What it says | What to do |
+| --- | --- |
+| a refusal before anything began | it names the reason, and the file if there is one. A file of the wrong size: its depositor runs `nemar dataset push`. A name no request can carry, or no checksum: section 9, with `<id>/` in place of `prepublish/<id>/`. A folder it does not know: find out what wrote it, and move or delete it by hand |
+| `the bucket policy does not keep its public place private` | the dataset can be read by anyone now. That comes first, with an administrator's key: `curl -X PATCH https://api.nemar.org/admin/datasets/<id>/visibility -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' -d '{"visibility":"private"}'` writes the entry. Then find out since when it was open |
+| `run the same command again` | do that; it goes on where it stopped |
+| `this does not pass by itself`, with files | they are at the old place and the new one does not answer for them. `missing`: the new place has none; copy it there, or delete the old one if it was deleted on purpose. `differs`: compare the two as in section 10, and delete or copy. `locked`: only published data is locked, so bring it to the owner. `unaddressable` or `unexpected`: section 9. Nothing else goes on until each is settled |
+| `another call is working on it` | wait; a call that was cut off is forgotten after 15 minutes |
+| `Everything is done but the policy entry` | nothing. See the next section |
+
+Deleting one old file by hand, once it is settled: `aws s3api delete-object --bucket nemar --key "<id>/<file>"`, without a version id.
+
+**The way back**: the same command with `--rollback`.
+Before the row said `prepublish` it is done at once.
+After that it closes the dataset, waits two hours, and copies the files back; the copy under `prepublish/` stays, and a person deletes it.
+It needs room in the policy for the entry, and says so if there is none.
+
+The mail "the old storage of ... was open for a time" means that something was stored at `<id>/` after the entry had gone, or that the entry was lost.
+The place is private again; find out what wrote there, and run the command above to go on.
+**The mail "files of the unpublished dataset ... may be readable by anyone" means that the entry could not be written**: act on it at once.
+
+## 17. Whole decades
+
+A dataset inside a wildcard such as `nm00054?` is moved like any other, and stops at `Everything is done but the policy entry`.
+It can stay like that, and can be published like that.
+When all ten have come that far:
+
+```bash
+nemar admin storage migrate <one of them> --drop-entries
+nemar admin storage migrate <one of them> --drop-entries --apply --confirm <the same>
+```
+
+The first names the ten and the size of the policy before and after.
+Out of a wildcard for a hundred (`nm0005??`) the first decade makes the policy larger, because the other nine are spelled out; each decade after that makes it smaller.
+
+`nemar admin storage migrate --remaining` lists everything that is not wholly under `prepublish/`, which 0.11.0 needs to be empty but for the exceptions.
+No command of sections 15 to 17 was run against Amazon when this was written.
