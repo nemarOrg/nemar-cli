@@ -9,8 +9,11 @@
  * write is idempotent, and one of the two finds the row already changed.
  *
  * THE ORDER, and why:
- *  1. {@link problemBeforeStart}: nothing is changed until the source is known to be private, the
- *     destination to be free, and the policy to have room.
+ *  1. {@link problemBeforeStart} and `checkAnnexedFiles`: nothing is changed until the source is known to
+ *     be private, the destination to be free, the policy to have room, the git-annex branch to be one the
+ *     new place can be recorded on, and every data file to be as long as its key says and verifiable. From
+ *     step 2 on a request cannot be denied any more, so whatever can be known before is asked before, in
+ *     several calls when the dataset is large.
  *  2. The row to `promoting`.
  *  3. The entry that keeps `<id>/nemar-derivatives/` private, for a dataset whose license asks for it.
  *  4. The git-annex marker, then the files, until a pass over the source finds nothing new.
@@ -18,8 +21,9 @@
  *     the branch agreeing with it.
  *  6. The row to `public`.
  *
- * A failure anywhere leaves the row `promoting` and the source complete, and the same approval run again goes
- * on. NOTHING HERE DELETES ANYTHING UNDER `prepublish/`; the staged copy is deleted 14 days later, by
+ * A failure after that leaves the row `promoting` and the source complete, and the same approval run again
+ * goes on; when what stopped it does not pass by itself (a staged file whose bytes are not its key's, which
+ * only the copy shows), a person repairs it first, by the runbook. NOTHING HERE DELETES ANYTHING UNDER `prepublish/`; the staged copy is deleted 14 days later, by
  * something else.
  *
  * WHERE A KEY MAY BE SAID. A web approval runs in a public repository's workflow, which prints the answer's
@@ -38,7 +42,12 @@ import {
 } from "../../../shared/storage-location.js";
 import { AUDIT_IF_PREVIOUS_CHANGED_SQL, auditLogParams } from "../db/audit-log.js";
 import type { Bindings } from "../types/bindings.js";
-import { AnnexRepointRefused, recordPublicPlace } from "./annex-repoint.js";
+import {
+  AnnexRepointRefused,
+  type AnnexedDataset,
+  checkPublicPlace,
+  recordPublicPlace,
+} from "./annex-repoint.js";
 import {
   BucketPolicyFullError,
   MAX_BUCKET_POLICY_BYTES,
@@ -48,6 +57,7 @@ import { isNonProductionEnv, testS3EndpointOverride } from "./environment.js";
 import { PrepublishNotPrivateError, assertPrepublishPrivate } from "./prepublish.js";
 import {
   COPY_LIMITS,
+  type CheckCursor,
   type CopyCursor,
   type CopyLimits,
   CopyRun,
@@ -57,10 +67,12 @@ import {
   type MultipartLedger,
   PROMOTED_FOLDERS,
   PromotionStop,
+  checkAnnexedFiles,
   copyStagedFiles,
   countStagedFiles,
   listRange,
   promoteMarker,
+  readMarkers,
 } from "./promotion-copy.js";
 import { type S3Io, listObjectsAfter } from "./s3-object-copy.js";
 import {
@@ -85,6 +97,12 @@ interface Continuation {
   total: { objects: number; bytes: number } | null;
 }
 
+/** What one carries while the files are checked: no promotion has begun, so it names the dataset. */
+interface CheckContinuation {
+  checking: string;
+  cursor: CheckCursor;
+}
+
 const count = z.number().int().nonnegative();
 const continuationSchema = z.object({
   run: z.string(),
@@ -99,25 +117,34 @@ const continuationSchema = z.object({
   total: z.object({ objects: count, bytes: count }).nullable(),
 });
 
-const encodeContinuation = (value: Continuation): string =>
+const checkContinuationSchema = z.object({
+  checking: z.string(),
+  cursor: z.object({ after: z.string().nullable(), objects: count, bytes: count }),
+});
+
+const encodeContinuation = (value: Continuation | CheckContinuation): string =>
   btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(value))));
 
-/** The continuation of this very run, or null: a lost, damaged or foreign one starts the passes over. */
-function decodeContinuation(token: string | undefined, run: string): Continuation | null {
+function decoded<T>(token: string | undefined, schema: z.ZodType<T>): T | null {
   if (token === undefined) return null;
   try {
     const bytes = Uint8Array.from(atob(token), (char) => char.charCodeAt(0));
-    const value = continuationSchema.parse(JSON.parse(new TextDecoder().decode(bytes)));
-    return value.run === run ? value : null;
+    return schema.parse(JSON.parse(new TextDecoder().decode(bytes)));
   } catch {
     return null;
   }
 }
 
+/** The continuation of this very run, or null: a lost, damaged or foreign one starts the passes over. */
+function decodeContinuation(token: string | undefined, run: string): Continuation | null {
+  const value = decoded(token, continuationSchema);
+  return value?.run === run ? value : null;
+}
+
 /** What an approval is told. `key` is never in a message; see the module comment. */
 export type PromotionOutcome =
   | { kind: "done" }
-  /** The call is spent. `continuation` goes back in the next one. */
+  /** The call is spent. `continuation` goes back in the next one. `pass` 0 is the check before the first. */
   | {
       kind: "more";
       continuation: string;
@@ -242,25 +269,41 @@ async function uncoveredAtSource(env: Bindings, source: StorageRoot): Promise<st
   );
 }
 
-/** Why the promotion may not begin, or null. Reads only. */
-async function problemBeforeStart(
-  env: Bindings,
+type Refused = Extract<PromotionOutcome, { kind: "refused" }>;
+
+const refusal = (
   datasetId: string,
+  status: 409 | 503,
+  code: string,
+  why: string,
+  key: string | null = null,
+): Refused => ({
+  kind: "refused",
+  status,
+  code,
+  key,
+  error: `${datasetId} was not moved to public storage, and nothing was changed: ${why}${key === null ? "" : " Approving with --resume at a terminal shows which file."}`,
+});
+
+/** What the dataset's git-annex branch is held against. */
+async function annexedDataset(
+  run: CopyRun,
+  datasetId: string,
+  uuid: string | null,
+): Promise<AnnexedDataset> {
+  const listed = await listObjectsAfter(run.io, objectsPrefix(run.source), null, 2);
+  const marker = annexMarkerKey(run.source);
+  return { datasetId, uuid, hasObjects: listed.objects.some((o) => o.key !== marker) };
+}
+
+/** Why the promotion may not begin, or null; the files themselves are looked at after this. Reads only. */
+async function problemBeforeStart(
+  { env, datasetId, repoName, pat }: PromotionArgs,
   licenseTier: string | null,
   run: CopyRun,
-): Promise<Extract<PromotionOutcome, { kind: "refused" }> | null> {
-  const refuse = (
-    status: 409 | 503,
-    code: string,
-    why: string,
-    key: string | null = null,
-  ): Extract<PromotionOutcome, { kind: "refused" }> => ({
-    kind: "refused",
-    status,
-    code,
-    key,
-    error: `${datasetId} was not moved to public storage, and nothing was changed: ${why}`,
-  });
+): Promise<Refused | null> {
+  const refuse = (status: 409 | 503, code: string, why: string, key?: string | null) =>
+    refusal(datasetId, status, code, why, key);
   try {
     await assertPrepublishPrivate(run.options);
   } catch (err) {
@@ -295,6 +338,18 @@ async function problemBeforeStart(
       await alertIfPolicyFull(env, new BucketPolicyFullError(why, policy.bytes, "publication"));
       return refuse(409, "bucket_policy_full", why);
     }
+  }
+  try {
+    const { staged } = await readMarkers(run);
+    const dataset = await annexedDataset(run, datasetId, staged?.trim() ?? null);
+    await checkPublicPlace(repoName, pat, dataset);
+  } catch (err) {
+    if (err instanceof PromotionStop) {
+      return refuse(409, "promotion_destination_not_empty", `${err.reason}.`, err.key);
+    }
+    if (!(err instanceof AnnexRepointRefused)) throw err;
+    const why = `${err.message}. An administrator has to correct that branch first.`;
+    return refuse(409, "promotion_git_annex", why);
   }
   return null;
 }
@@ -462,20 +517,37 @@ export async function promoteForApproval(args: PromotionArgs): Promise<Promotion
 
   const run = copyRun(env, datasetId);
   if (place.location === "prepublish") {
-    let problem: Awaited<ReturnType<typeof problemBeforeStart>>;
     try {
-      problem = await problemBeforeStart(env, datasetId, place.licenseTier, run);
+      const problem = await problemBeforeStart(args, place.licenseTier, run);
+      if (problem) return problem;
+      const from = decoded(args.continuation, checkContinuationSchema);
+      const { done, cursor } = await checkAnnexedFiles(
+        run,
+        from?.checking === datasetId ? from.cursor : { after: null, objects: 0, bytes: 0 },
+      );
+      if (!done) {
+        // Not begun: the row and the request stay as they are, and it can be denied.
+        return {
+          kind: "more",
+          continuation: encodeContinuation({ checking: datasetId, cursor }),
+          pass: 0,
+          done: { objects: cursor.objects, bytes: cursor.bytes },
+          total: null,
+        };
+      }
     } catch (err) {
+      if (err instanceof PromotionStop) {
+        const why = `${err.reason}. It has to be sent again (nemar dataset push, from a clone that has the file) or repaired by an administrator first.`;
+        return refusal(datasetId, 409, "promotion_file_not_right", why, err.key);
+      }
       const why = err instanceof Error ? err.message : String(err);
-      return {
-        kind: "refused",
-        status: 503,
-        code: "promotion_not_checked",
-        key: null,
-        error: `${datasetId} was not moved to public storage, and nothing was changed: what has to be checked first could not be read (${why}). Approve again with --resume.`,
-      };
+      return refusal(
+        datasetId,
+        503,
+        "promotion_not_checked",
+        `what has to be checked first could not be read (${why}). Approve again with --resume.`,
+      );
     }
-    if (problem) return problem;
     await args.onStart();
     await beginPromotion(db, datasetId);
     place = await readPlace(db, datasetId);
@@ -527,12 +599,8 @@ export async function promoteForApproval(args: PromotionArgs): Promise<Promotion
         false,
       );
     }
-    const annexed = await listObjectsAfter(run.io, objectsPrefix(run.source), null, 2);
-    await recordPublicPlace(args.repoName, args.pat, {
-      datasetId,
-      uuid,
-      hasObjects: annexed.objects.some((o) => o.key !== annexMarkerKey(run.source)),
-    });
+    const dataset = await annexedDataset(run, datasetId, uuid);
+    await recordPublicPlace(args.repoName, args.pat, dataset);
 
     phase = "finish";
     if (!(await finishPromotion(db, datasetId, args.approverId))) {
@@ -550,13 +618,16 @@ export async function promoteForApproval(args: PromotionArgs): Promise<Promotion
       : !(err instanceof AnnexRepointRefused || err instanceof BucketPolicyFullError);
     console.error(`${TAG} ${datasetId}: stopped at ${at}: ${reason}`, stop?.cause ?? "");
     await recordStop(db, datasetId, { phase: at, key: stop?.key ?? null, reason });
+    const next = retry
+      ? "The staged data is complete, and approving again with --resume goes on from here."
+      : "The staged data is complete, but this does not pass by itself: a NEMAR administrator has to repair it first (section 9 of .context/sts-policy-canary-runbook.md), and approve again with --resume after that.";
     return {
       kind: "stopped",
       status: retry ? 500 : 409,
       code: "promotion_stopped",
       phase: at,
       key: stop?.key ?? null,
-      error: `Moving ${datasetId} to public storage stopped while ${PHASE_WORDS[at] ?? `copying ${at}/`}: ${reason}. The staged data is complete, and approving again with --resume goes on from here.${stop?.key ? ` The file is named by: nemar dataset publish status ${datasetId}` : ""}`,
+      error: `Moving ${datasetId} to public storage stopped while ${PHASE_WORDS[at] ?? `copying ${at}/`}: ${reason}. ${next}${stop?.key ? ` The file is named by: nemar dataset publish status ${datasetId}` : ""}`,
     };
   }
 }

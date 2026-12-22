@@ -736,7 +736,10 @@ async function stepS3Promote(c: ApproveStepContext): Promise<RespondOutcome | un
       return undefined;
     case "more":
       return c.json({
-        message: `Moving to public storage: ${outcome.done.objects} files done`,
+        message:
+          outcome.pass === 0
+            ? `Checking the staged files: ${outcome.done.objects} files done`
+            : `Moving to public storage: ${outcome.done.objects} files done`,
         ...base,
         s3_promote_continuation_token: outcome.continuation,
         s3_promote_pass: outcome.pass,

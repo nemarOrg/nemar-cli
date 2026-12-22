@@ -487,6 +487,18 @@ async function lockCopy(run: CopyRun, source: ListedObject, copy: ObjectFacts): 
   }
 }
 
+/** Why a staged file under `objects/` is not what its key says, as far as a listing shows, or null. */
+function wrongSize(annexKey: string, source: ListedObject): string | null {
+  const declared = sizeOfKey(annexKey);
+  return declared === null || declared === source.size
+    ? null
+    : `the staged file has ${source.size} bytes and its key says ${declared}`;
+}
+
+/** Whether a copy of it can be verified only against a checksum S3 holds of the staged file. */
+const needsChecksum = (run: CopyRun, annexKey: string, source: ListedObject): boolean =>
+  digestOfKey(annexKey) === null || source.size > run.limits.singleCopyMaxBytes;
+
 /** One file under `objects/`: there, right, and locked. */
 async function settleAnnexed(
   run: CopyRun,
@@ -494,15 +506,8 @@ async function settleAnnexed(
   present: ListedObject | undefined,
 ): Promise<Settled | "paused"> {
   const annexKey = source.key.slice(objectsPrefix(run.source).length);
-  const declared = sizeOfKey(annexKey);
-  if (declared !== null && declared !== source.size) {
-    throw new PromotionStop(
-      "objects",
-      source.key,
-      `the staged file has ${source.size} bytes and its key says ${declared}`,
-      false,
-    );
-  }
+  const wrong = wrongSize(annexKey, source);
+  if (wrong !== null) throw new PromotionStop("objects", source.key, wrong, false);
   const destination = run.to(source.key);
 
   if (present?.size === source.size) {
@@ -518,9 +523,7 @@ async function settleAnnexed(
     }
   }
 
-  const digest = digestOfKey(annexKey);
-  const inParts = source.size > run.limits.singleCopyMaxBytes;
-  if (digest === null || inParts) {
+  if (needsChecksum(run, annexKey, source)) {
     // Known before a byte is copied to where anyone can read it.
     const original = await headObject(run.io, source.key);
     if (original === null || original.etag !== source.etag) return "changed";
@@ -621,25 +624,13 @@ export async function readMarkers(
 
 /**
  * The uuid of the dataset's git-annex remote, once its marker is at the destination, or null for a dataset
- * that has none. git-annex takes a remote only where the marker names it, so another one there would mean
- * these files are not this dataset's.
+ * that has none.
  */
 export async function promoteMarker(run: CopyRun): Promise<string | null> {
   const from = annexMarkerKey(run.source);
   const to = annexMarkerKey(run.destination);
   try {
-    const [staged, there] = [
-      await readSmallObject(run.io, from),
-      await readSmallObject(run.io, to),
-    ];
-    if (there !== null && there !== staged) {
-      throw new PromotionStop(
-        "marker",
-        to,
-        "public storage already holds the git-annex marker of another remote",
-        false,
-      );
-    }
+    const { staged, there } = await readMarkers(run);
     if (staged === null) return null;
     if (there === null) {
       const facts = await headObject(run.io, from);
@@ -652,6 +643,59 @@ export async function promoteMarker(run: CopyRun): Promise<string | null> {
     return staged.trim();
   } catch (err) {
     throw asStop("marker", from, err);
+  }
+}
+
+// --- Before the first copy ----------------------------------------------------------------------------
+
+/** How far {@link checkAnnexedFiles} got, and what it has looked at. */
+export interface CheckCursor {
+  after: string | null;
+  objects: number;
+  bytes: number;
+}
+
+/**
+ * Look at every staged file under `objects/` for what no copy could pass: another size than its key says,
+ * or nothing its copy could be verified against. It asks for one listing a thousand files, and S3 for each
+ * file whose key does not answer for its bytes. Goes on from `cursor` until all are seen (`done`) or this
+ * call is spent; throws a {@link PromotionStop} at the first that is not right. It writes nothing.
+ */
+export async function checkAnnexedFiles(
+  run: CopyRun,
+  cursor: CheckCursor,
+): Promise<{ done: boolean; cursor: CheckCursor }> {
+  const prefix = objectsPrefix(run.source);
+  const marker = annexMarkerKey(run.source);
+  const at = { ...cursor };
+  for (;;) {
+    if (run.spent) return { done: false, cursor: at };
+    const page = await listObjectsAfter(run.io, prefix, at.after);
+    for (let next = 0; next < page.objects.length; ) {
+      if (run.spent) return { done: false, cursor: at };
+      run.moved = true;
+      const ask: ListedObject[] = [];
+      for (; next < page.objects.length && ask.length < run.limits.inFlight; next++) {
+        const source = page.objects[next] as ListedObject;
+        at.after = source.key;
+        if (source.key === marker) continue;
+        const annexKey = source.key.slice(prefix.length);
+        const wrong = wrongSize(annexKey, source);
+        if (wrong !== null) throw new PromotionStop("objects", source.key, wrong, false);
+        if (needsChecksum(run, annexKey, source)) ask.push(source);
+        at.objects += 1;
+        at.bytes += source.size;
+      }
+      const facts = await Promise.all(ask.map((source) => headObject(run.io, source.key)));
+      facts.forEach((found, i) => {
+        // One that is gone or another by now is the copying's to look at.
+        const source = ask[i] as ListedObject;
+        if (found?.etag === source.etag && found.crc64nvme === null) {
+          throw new PromotionStop("objects", source.key, UNCHECKABLE, false);
+        }
+      });
+    }
+    if (!page.more) return { done: true, cursor: at };
   }
 }
 
@@ -684,7 +728,7 @@ export async function copyStagedFiles(
     at.changed = 0;
     if (late !== null) Object.assign(late.kept, { count: 0, files: [] });
   }
-  throw new PromotionStop("objects", null, "the staged files keep changing", false);
+  throw new PromotionStop("objects", null, "the staged files keep changing", true);
 }
 
 /** One folder from where `at` stands, moving it along. False when the call is spent before the end. */

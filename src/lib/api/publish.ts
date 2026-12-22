@@ -720,7 +720,7 @@ export interface PublishProgressInfo {
 
 /** How far a promotion is. `total` is null when the server did not count. */
 export interface PromotionProgress {
-  /** 1 while the files are copied; later passes look for files that arrived meanwhile. */
+  /** 0 while the files are checked, before anything is changed; 1 while they are copied; later passes look for files that arrived meanwhile. */
   pass: number;
   done: { objects: number; bytes: number };
   total: { objects: number; bytes: number } | null;

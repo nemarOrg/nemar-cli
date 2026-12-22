@@ -307,7 +307,8 @@ Resume Capability:
   steps are automatically skipped.
 
   Step 3 goes in many short calls and may take hours for a large dataset. It
-  may be stopped at any point: the staged data stays complete, uploads to the
+  first checks every staged file, and until that is done nothing is changed and
+  the request can still be denied. Then it may be stopped at any point: the staged data stays complete, uploads to the
   dataset are refused until it is published, and --resume goes on. What stopped
   it, and at which file: nemar dataset publish status <dataset-id>
 
@@ -827,6 +828,7 @@ export function timelineLines(stepResults: StepResult[] | undefined): string[] {
 function promotionProgressText({ pass, done, total }: PromotionProgress): string {
   const amount = (n: { objects: number; bytes: number }) =>
     `${plain(String(n.objects))} files, ${plain(formatBytesCli(n.bytes))}`;
+  if (pass === 0) return `Checking the staged files before they move: ${amount(done)}`;
   if (pass > 1) return `Checking for files that arrived meanwhile (${amount(done)} moved)`;
   return `Moving to public storage: ${amount(done)}${total === null ? "" : ` of ${amount(total)}`}`;
 }

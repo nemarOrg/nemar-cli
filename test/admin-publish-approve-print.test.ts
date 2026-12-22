@@ -431,6 +431,10 @@ describe("runApproval against a Worker that answers with hostile text", () => {
       ],
       [page(1, { objects: 3, bytes: 1024 }, null), /Moving to public storage: 3 files, 1\.0 KB$/m],
       [
+        page(0, { objects: 4, bytes: 2048 }, null),
+        /Checking the staged files before they move: 4 files, 2\.0 KB$/m,
+      ],
+      [
         page(2, { objects: 5, bytes: 2048 }, null),
         /Checking for files that arrived meanwhile \(5 files, 2\.0 KB moved\)$/m,
       ],
