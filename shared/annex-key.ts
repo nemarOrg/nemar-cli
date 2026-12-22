@@ -124,6 +124,22 @@ export function parseChunkKey(name: string): ParsedChunkKey | null {
   return { baseKey: `${match[1]}--${parts.name}`, chunkSize, chunkNumber };
 }
 
+/** `BACKEND[-<field><number>]...--<name>`, the fields being size, mtime, chunk size and chunk number. */
+const KEY_SHAPE = /^([A-Z0-9_]+)(?:-[A-Za-z]-?\d+)*--([\s\S]+)$/;
+
+/**
+ * Whether `name` is what git-annex calls an object it stores under `objects/`: a key, or a chunk of one. It
+ * is one path segment, but for the WORM backend: that one puts the file's path in the repository into the
+ * key, and git-annex writes its slashes to S3 as they are (`WORM-s16-m1797927853--sub/a.edf`, measured with
+ * 10.20261215). No segment is empty, `.` or `..`, because a file's path has none.
+ */
+export function isAnnexObjectName(name: string): boolean {
+  const [, backend, rest] = KEY_SHAPE.exec(name) ?? [];
+  if (backend === undefined || rest === undefined) return false;
+  if (rest.includes("/") && backend !== "WORM") return false;
+  return rest.split("/").every((part) => !/^\.{0,2}$/.test(part));
+}
+
 /** One verified member of a complete chunk set, in whole-file byte coordinates. */
 export interface AnnexChunkPart {
   name: string;

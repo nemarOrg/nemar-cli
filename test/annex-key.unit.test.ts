@@ -18,6 +18,7 @@ import {
   annexKeyDeclaredSize,
   annexKeyFieldSize,
   findCompleteChunkSet,
+  isAnnexObjectName,
   isKeyPresentAtDeclaredSize,
   parseChunkKey,
 } from "../shared/annex-key";
@@ -547,5 +548,42 @@ describe("the listing scan", () => {
     const before = listing.gets;
     expect(isKeyPresentAtDeclaredSize("SHA256E-s1--bystander.x", listing)).toBe(false);
     expect(listing.gets - before).toBe(1);
+  });
+});
+
+describe("the names git-annex gives the objects of a remote", () => {
+  const sha = "ab".repeat(32);
+
+  test.each([
+    `SHA256E-s10--${sha}.edf`,
+    `SHA256E-s10--${sha}`,
+    `SHA256E-s31-S10-C4--${sha}.edf`,
+    `MD5E-s10--${"ab".repeat(16)}.nii.gz`,
+    "WORM-s2-m1797927818--notes.txt",
+    // The file's path in the repository, as git-annex wrote it to S3.
+    "WORM-s16-m1797927853--sub/deep,32dir/a%b.edf",
+    "URL--https&c%%example.org%a..b",
+    "GPGHMACSHA1--0123456789abcdef",
+  ])("%s is one", (name) => {
+    expect(isAnnexObjectName(name)).toBe(true);
+  });
+
+  test.each([
+    "",
+    "annex-uuid",
+    "notes.txt",
+    `SHA256E-s10--${sha}.edf/x`,
+    `SHA256E-s10--${sha}.edf/../../x`,
+    "SHA256E-s10--",
+    "../x--y",
+    "x/SHA256E-s1--y",
+    "WORM-s1-m1--a/../b",
+    "WORM-s1-m1--a/./b",
+    "WORM-s1-m1--a//b",
+    "WORM-s1-m1--/a",
+    "WORM-s1-m1--a/",
+    "WORM-s1-m1--..",
+  ])("%s is not", (name) => {
+    expect(isAnnexObjectName(name)).toBe(false);
   });
 });

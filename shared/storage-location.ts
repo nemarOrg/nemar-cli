@@ -165,12 +165,25 @@ export function isPrepublishRoot(root: StorageRoot): boolean {
   return root.startsWith(`${PREPUBLISH_SEGMENT}/`);
 }
 
+/** A path segment that a URL parser resolves instead of keeping: `.` or `..`, each dot percent-encoded or not. */
+const DOT_SEGMENT = /^(?:\.|%2e){1,2}$/i;
+
 /**
- * Throw unless `root` is one dataset's staged root and `key` is under it. Asked before every delete of a
- * staged file, whatever the types say: a key anywhere else in the bucket may be the only copy.
+ * Whether a key has a segment that a URL parser takes for "this folder" or "the one above". S3 keeps such a
+ * key as it is written, and a request that names it in its path goes to another one, so what the key begins
+ * with says nothing about what the request reaches.
+ */
+export function hasDotSegment(key: string): boolean {
+  return key.split("/").some((segment) => DOT_SEGMENT.test(segment));
+}
+
+/**
+ * Throw unless `root` is one dataset's staged root, and `key` is under it and stays there when it is read as
+ * a path. Asked before every delete of a staged file, whatever the types say: a key anywhere else in the
+ * bucket may be the only copy.
  */
 export function assertUnderStagedRoot(root: StagedRoot, key: string): void {
-  if (!isPrepublishRoot(root) || !key.startsWith(root)) {
+  if (!isPrepublishRoot(root) || !key.startsWith(root) || hasDotSegment(key)) {
     throw new StorageLocationError(
       `refused to delete: not a key of the staged copy at ${JSON.stringify(root)}`,
     );

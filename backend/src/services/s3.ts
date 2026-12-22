@@ -17,6 +17,7 @@ import {
   archiveObjectKey,
   archivesPrefix,
   derivativesPrefix,
+  hasDotSegment,
   isPrepublishRoot,
   legacyArchiveObjectKey,
   objectKey,
@@ -116,7 +117,7 @@ export function createS3Client(options: PresignedUrlOptions): AwsClient {
 }
 
 /**
- * Reject a traversal, an absolute path, a backslash, a NUL byte, `#` or `?` in
+ * Reject a traversal, a `.` segment, an absolute path, a backslash, a NUL byte, `#` or `?` in
  * an S3 key. Each is checked on the raw string and on its URL-decoded form,
  * decoded once (so `%2e%2e` and `%23` are caught). A twice-encoded `%252e` or
  * `%2523` is accepted: `new URL` does not decode it either, so it stays one
@@ -142,6 +143,8 @@ export function assertValidS3Key(key: string, label = "S3 key"): void {
     throw new Error(`Invalid ${label}: ${key}`);
   }
   if (
+    hasDotSegment(key) ||
+    hasDotSegment(decoded) ||
     decoded.includes("..") ||
     decoded.startsWith("/") ||
     decoded.includes("\\") ||
@@ -735,7 +738,7 @@ export async function fetchS3Object(
     /\/+$/,
     "",
   );
-  const encodedKey = key.split("/").map(encodeURIComponent).join("/");
+  const encodedKey = encodeKeyPath(key);
   const headers = request.range ? { Range: request.range } : undefined;
   const signed = await createS3Client(options).sign(`${origin}/${encodedKey}`, {
     method: request.method,
@@ -770,7 +773,7 @@ export async function uploadManifest(
   const { bucket, region } = options;
   const aws = createS3Client(options);
   const key = versionArtifactKey(root, version, "");
-  const encodedKey = key.split("/").map(encodeURIComponent).join("/");
+  const encodedKey = encodeKeyPath(key);
   const url = `https://${bucket}.s3.${region}.amazonaws.com/${encodedKey}`;
 
   const signed = await aws.sign(url, {
@@ -940,7 +943,7 @@ export async function fetchManifestObject(
   const { bucket, region, endpointUrl } = options;
   const versionTag = toVersionTag(version);
   const key = versionArtifactKey(root, versionTag, "");
-  const encodedKey = key.split("/").map(encodeURIComponent).join("/");
+  const encodedKey = encodeKeyPath(key);
   const origin = (endpointUrl ?? `https://${bucket}.s3.${region}.amazonaws.com`).replace(
     /\/+$/,
     "",
@@ -1015,7 +1018,7 @@ export async function headManifestObject(
   const datasetId = storageRootDatasetId(root);
   const { bucket, region, endpointUrl } = options;
   const key = versionArtifactKey(root, toVersionTag(version), "");
-  const encodedKey = key.split("/").map(encodeURIComponent).join("/");
+  const encodedKey = encodeKeyPath(key);
   const origin = (endpointUrl ?? `https://${bucket}.s3.${region}.amazonaws.com`).replace(
     /\/+$/,
     "",
@@ -1107,7 +1110,7 @@ async function fetchVersionJson(
   const datasetId = storageRootDatasetId(root);
   const { bucket, region, endpointUrl } = options;
   const key = versionArtifactKey(root, toVersionTag(version), suffix);
-  const encodedKey = key.split("/").map(encodeURIComponent).join("/");
+  const encodedKey = encodeKeyPath(key);
   const origin = (endpointUrl ?? `https://${bucket}.s3.${region}.amazonaws.com`).replace(
     /\/+$/,
     "",
@@ -1251,7 +1254,7 @@ export async function headVersionArtifact(
   const { bucket, region } = options;
   const aws = createS3Client(options);
   const key = versionArtifactKey(root, toVersionTag(version), suffix);
-  const encodedKey = key.split("/").map(encodeURIComponent).join("/");
+  const encodedKey = encodeKeyPath(key);
   const url = `https://${bucket}.s3.${region}.amazonaws.com/${encodedKey}`;
 
   const signed = await aws.sign(url, { method: "HEAD" });
@@ -1634,7 +1637,7 @@ export async function getZarrIndexResponse(
 ): Promise<Response | null> {
   const { bucket, region, endpointUrl } = options;
   const key = zarrKey(root, "index.json");
-  const encodedKey = key.split("/").map(encodeURIComponent).join("/");
+  const encodedKey = encodeKeyPath(key);
   const origin = (endpointUrl ?? `https://${bucket}.s3.${region}.amazonaws.com`).replace(
     /\/+$/,
     "",
@@ -1803,7 +1806,29 @@ export function bucketOrigin(options: PresignedUrlOptions): string {
   return (endpointUrl ?? `https://${bucket}.s3.${region}.amazonaws.com`).replace(/\/+$/, "");
 }
 
-export const encodeKeyPath = (key: string) => key.split("/").map(encodeURIComponent).join("/");
+/** A key that no request can name in its path. The message leaves the key out: some are printed in public. */
+export class UnaddressableKeyError extends Error {
+  constructor() {
+    super("an object's name cannot be written as a path that names it and nothing else");
+    this.name = "UnaddressableKeyError";
+  }
+}
+
+/**
+ * A key as it goes into a request's path, or into the header that names a copy's source: each segment
+ * percent-encoded once, the slashes kept. The one encoder of this module and of `s3-object-copy.ts`.
+ *
+ * `encodeURIComponent` leaves `.` and `..` alone, and `new URL()`, which the signer and `fetch` both use,
+ * resolves them, so such a key would name another object. It throws an {@link UnaddressableKeyError} for one,
+ * and for any other key whose path does not come out of the parser as it went in.
+ */
+export function encodeKeyPath(key: string): string {
+  const path = key.split("/").map(encodeURIComponent).join("/");
+  if (hasDotSegment(key) || new URL(`https://s3.invalid/${path}`).pathname !== `/${path}`) {
+    throw new UnaddressableKeyError();
+  }
+  return path;
+}
 
 /**
  * Nothing under `prepublish/` is ever locked (ADR "Unpublished data lives under one `prepublish/`
@@ -1921,10 +1946,18 @@ export async function applyObjectLockBatch(
   // batch the CLI replays via the same continuation token, so order
   // doesn't affect correctness.
   const lockResults = await Promise.all(
-    keys.map(async (key) => ({
-      key,
-      result: await lockOneObject(aws, origin, encodeKeyPath(key), null, request),
-    })),
+    keys.map(async (key) => {
+      let path: string;
+      try {
+        path = encodeKeyPath(key);
+      } catch (err) {
+        // A failure of this key alone: the others are locked, no request is made for it, and the caller hears
+        // of it with the rest, on every try, until a person has dealt with it.
+        const error = err instanceof Error ? err.message : String(err);
+        return { key, result: { ok: false as const, error } };
+      }
+      return { key, result: await lockOneObject(aws, origin, path, null, request) };
+    }),
   );
 
   for (const { key, result } of lockResults) {
@@ -2614,7 +2647,7 @@ export function legacyArchiveKey(root: StorageRoot, version: VersionTag): string
 export async function headArchiveKey(options: PresignedUrlOptions, key: string): Promise<boolean> {
   const { bucket, region, endpointUrl } = options;
   const aws = createS3Client(options);
-  const encodedKey = key.split("/").map(encodeURIComponent).join("/");
+  const encodedKey = encodeKeyPath(key);
   const origin = (endpointUrl ?? `https://${bucket}.s3.${region}.amazonaws.com`).replace(
     /\/+$/,
     "",
@@ -2756,7 +2789,15 @@ export async function waitForPublicPropagation(
     return { checked: false, propagated: false, attempts: 0, key: null };
   }
 
-  const url = `${bucketOrigin(options)}/${encodeKeyPath(key)}`;
+  let url: string;
+  try {
+    url = `${bucketOrigin(options)}/${encodeKeyPath(key)}`;
+  } catch {
+    console.warn(
+      `[public-propagation] the first object of ${storageRootDatasetId(root)} has a name no request can carry`,
+    );
+    return { checked: false, propagated: false, attempts: 0, key };
+  }
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     let status = 0;
@@ -3107,9 +3148,6 @@ function derivativeOrigin(options: PresignedUrlOptions): string {
   return (endpointUrl ?? `https://${bucket}.s3.${region}.amazonaws.com`).replace(/\/+$/, "");
 }
 
-const encodeDerivativeKey = (key: string): string =>
-  key.split("/").map(encodeURIComponent).join("/");
-
 /** `YYYYMMDDTHHMMSSZ`, the form aws4fetch takes for a date it did not choose itself. */
 const amzDateOf = (when: Date): string => when.toISOString().replace(/[:-]|\.\d{3}/g, "");
 
@@ -3171,7 +3209,7 @@ export async function presignDerivativePut(
     }
     signedOnly["content-length"] = String(put.contentLength);
   }
-  const url = `${derivativeOrigin(options)}/${encodeDerivativeKey(key)}?X-Amz-Expires=${put.expiresIn}`;
+  const url = `${derivativeOrigin(options)}/${encodeKeyPath(key)}?X-Amz-Expires=${put.expiresIn}`;
   const signed = await createS3Client(options).sign(url, {
     method: "PUT",
     headers: { ...headers, ...signedOnly },
@@ -3241,7 +3279,7 @@ export async function headDerivativeChecksum(
 ): Promise<DerivativeHead> {
   if (derivativeKeyProblem(key) !== null) throw new Error("the key is not a derivative file's key");
   const signed = await createS3Client(options).sign(
-    `${derivativeOrigin(options)}/${encodeDerivativeKey(key)}`,
+    `${derivativeOrigin(options)}/${encodeKeyPath(key)}`,
     { method: "HEAD", headers: { "x-amz-checksum-mode": "ENABLED" } },
   );
   const response = await fetchSignedNoStore(signed, derivativeRequestSignal());
@@ -3562,7 +3600,7 @@ export async function putDerivativeObject(
 ): Promise<void> {
   if (derivativeKeyProblem(key) !== null) throw new Error("the key is not a derivative file's key");
   const signed = await createS3Client(options).sign(
-    `${derivativeOrigin(options)}/${encodeDerivativeKey(key)}`,
+    `${derivativeOrigin(options)}/${encodeKeyPath(key)}`,
     { method: "PUT", headers: { "Content-Type": contentType }, body },
   );
   const res = await fetch(new Request(signed, { signal: derivativeRequestSignal() }));

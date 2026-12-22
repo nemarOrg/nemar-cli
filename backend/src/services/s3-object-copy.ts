@@ -27,6 +27,7 @@
 import { unescapeXml } from "../lib/escape.js";
 import {
   type PresignedUrlOptions,
+  UnaddressableKeyError,
   bucketOrigin,
   createS3Client,
   encodeKeyPath,
@@ -87,7 +88,15 @@ async function send(
   init: SendInit,
 ): Promise<{ response: Response; text: string }> {
   const query = init.query ? `?${new URLSearchParams(init.query).toString()}` : "";
-  const url = `${bucketOrigin(io.options)}/${init.key === undefined ? "" : encodeKeyPath(init.key)}${query}`;
+  const path = `/${init.key === undefined ? "" : encodeKeyPath(init.key)}`;
+  const url = `${bucketOrigin(io.options)}${path}${query}`;
+  // Asked again of the whole address, as the signer and `fetch` will read it.
+  if (
+    new URL(url).pathname !==
+    `${new URL(bucketOrigin(io.options)).pathname.replace(/\/$/, "")}${path}`
+  ) {
+    throw new UnaddressableKeyError();
+  }
   const aws = createS3Client(io.options);
   for (let attempt = 1; ; attempt++) {
     let problem: string;

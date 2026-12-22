@@ -31,6 +31,7 @@ import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "
 import { mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn, which } from "bun";
+import { isAnnexObjectName } from "../shared/annex-key";
 import { configureS3RemoteArgs } from "../src/lib/git-annex/s3-remote";
 import { makeScratch } from "./helpers/annex-repo";
 import { toolOrFail } from "./scrub/helpers/require-tools";
@@ -597,5 +598,25 @@ describe.skipIf(!annexInstalled)("what git-annex sends to S3", () => {
     expect(lines[0]).toContain(" bucket=real ");
     expect(lines[0]).not.toContain("bucket=empty");
     expect(statSync(join(repo, "e.bin")).size).toBe(4096);
+  });
+
+  // What a promotion takes for a data file's name, and what the job that deletes staged copies does (ADR 0194).
+  test("every object it stores has a name isAnnexObjectName knows, a WORM key's folders and chunks included", async () => {
+    const repo = await newRepo("names");
+    mkdirSync(join(repo, "sub", "deep dir"), { recursive: true });
+    writeFileSync(join(repo, "sub", "deep dir", "a%b.edf"), "in a folder");
+    writeFileSync(join(repo, "chunked.edf"), "0123456789".repeat(3));
+    await must(annex("add", "-q", "--backend=WORM", "sub"), repo);
+    await must(annex("add", "-q", "--backend=SHA256E", "chunked.edf"), repo);
+    await must(annex("initremote", REMOTE, ...remoteArgs("names"), "chunk=10B"), repo);
+    await must(annex("copy", "--to", REMOTE, "chunked.edf"), repo);
+    await must(annex("enableremote", REMOTE, "chunk=0"), repo);
+    await must(annex("copy", "--to", REMOTE, "sub"), repo);
+    const names = s3.keys("names", "").map((key) => key.slice(PREFIX.length + 1));
+    expect(names.filter((name) => !isAnnexObjectName(name))).toEqual(["annex-uuid"]);
+    expect(names.filter((name) => /-S10-C[1-9]\d*--/.test(name)).length).toBeGreaterThan(2);
+    expect(names.filter((name) => name.includes("/"))).toEqual([
+      expect.stringMatching(/^WORM-s11-m\d+--sub\/deep,32dir\/a%b\.edf$/),
+    ]);
   });
 });
