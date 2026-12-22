@@ -119,7 +119,9 @@ import { generateManifest } from "./manifest";
 import { bidsValidationGatesPublication } from "./mirror-bids-validation";
 import { scheduleNeurobagelSync } from "./neurobagel-hooks.js";
 import { readReviewIntent } from "./pr-review-eligibility.js";
+import { refuseWhileMigrating } from "./prepublish.js";
 import { promoteForApproval } from "./promotion.js";
+import { ENTRY_MUST_STAY_SQL } from "./public-root-entry.js";
 import { addPublicationLicense } from "./publication-license";
 import {
   evaluateApprovalReviewGate,
@@ -3241,6 +3243,10 @@ export async function runPublicationApproval(args: ApproveRunArgs): Promise<Resp
     .prepare("SELECT storage_location FROM datasets WHERE dataset_id = ?")
     .bind(datasetId)
     .first<{ storage_location: string }>();
+  // While its files are moving to `prepublish/` or back, nothing of a publication may begin: old private files
+  // may still be at the public root (#3323). Asked again by the mark below, in one statement with it.
+  const moving = await refuseWhileMigrating(db, datasetId);
+  if (moving) return c.json({ ...moving, dataset_id: datasetId }, 409);
   const staged = place !== null && parseStorageLocation(place.storage_location) !== "public";
 
   const stepsCompleted: PublicationStep[] = resume
@@ -3464,6 +3470,8 @@ export async function runPublicationApproval(args: ApproveRunArgs): Promise<Resp
   //     statement (`APPROVAL_CLAIM_CLEAR_SQL`), so the executor the click dispatched is refused at
   //     its next call and two drivers never run one request. A request that has no claim is
   //     unaffected: it clears nothing.
+  // The last term is the other half of the move's own beginning, which needs a dataset with no approval under
+  // way: of the two, one is first, and the other changes nothing.
   const readAsBlocked = request.status === "blocked" ? 1 : 0;
   const marked = await db
     .prepare(
@@ -3472,9 +3480,11 @@ export async function runPublicationApproval(args: ApproveRunArgs): Promise<Resp
       // running, not failed, from this moment (services/approval-dispatch.ts).
       `UPDATE publication_requests SET status = 'approving', approved_by = ?, last_error = NULL, updated_at = datetime('now')${
         verifiedClaim ? "" : `, ${APPROVAL_CLAIM_CLEAR_SQL}`
-      } WHERE id = ? AND (status IN ('requested', 'approving') OR (status = 'blocked' AND block_reason = '${OWNER_NAME_MISSING_REASON}' AND ? = 1))${
-        verifiedClaim ? " AND approval_dispatched_at = ?" : ""
-      }`,
+      } WHERE id = ? AND (status IN ('requested', 'approving') OR (status = 'blocked' AND block_reason = '${OWNER_NAME_MISSING_REASON}' AND ? = 1))
+        AND NOT EXISTS (SELECT 1 FROM datasets d
+                         WHERE d.dataset_id = publication_requests.dataset_id AND ${ENTRY_MUST_STAY_SQL})${
+                           verifiedClaim ? " AND approval_dispatched_at = ?" : ""
+                         }`,
     )
     .bind(
       c.approver.id,

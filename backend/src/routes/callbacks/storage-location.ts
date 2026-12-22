@@ -10,8 +10,9 @@ import type { Bindings } from "../../types/bindings.js";
  *
  * A job asks when it runs, before it touches storage, and stops when this does not answer: a
  * location sent in a dispatch payload could be stale by then, and a guessed one is the wrong root.
- * `location` is in the answer because the root alone cannot say `promoting`, during which a job may
- * read the root and must not write to it.
+ * `location` is in the answer because the root alone cannot say that the files are being moved
+ * (`promoting`, `migrating`, `returning`), when a job must not write to it. The jobs of `nemarDatasets/.github`
+ * refuse a write for the first, and every use for a location they do not know.
  */
 export function registerStorageLocationRoutes(webhooks: Hono<{ Bindings: Bindings }>): void {
   webhooks.get("/storage-location/:dataset_id", async (c) => {

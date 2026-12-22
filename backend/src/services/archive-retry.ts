@@ -158,15 +158,15 @@ export function latestRecordedVersionSql(table: "d" | "datasets"): string {
  * since grown over the archive-size policy must not be re-dispatched into
  * another doomed, oversized build.
  *
- * A dataset that is being promoted is left out: its job would refuse to write, and the promotion clears
- * its archive state at the end (ADR 0194).
+ * A dataset whose files are being moved is left out: its job would refuse to write, and the move clears its
+ * archive state at the end (ADR 0194).
  */
 export const ARCHIVE_RETRY_SWEEP_QUERY = `SELECT d.dataset_id, d.latest_version_doi, d.archive_retry_count,
          d.file_size, d.total_files,
          ${latestRecordedVersionSql("d")} AS recorded_version
    FROM datasets d
   WHERE d.archive_status = 'failed'
-    AND d.storage_location <> 'promoting'
+    AND d.storage_location IN ('public', 'prepublish')
     AND ${datasetHasVersionSql("d")}
     AND d.archive_retry_count < ?
     AND (json_extract(d.sweep_stamps, '$.archive_checked_at') IS NULL

@@ -156,8 +156,9 @@ export async function applyDatasetVisibility(
     if (refusal) return { ok: false, stage: "not_promotable", error: refusal.error };
   }
   // A dataset at `prepublish` is private by the policy's static entry and has nothing under `<id>/`,
-  // so making it private writes no policy: an entry for it would only take up the cap. One that is
-  // being promoted may have files at `<id>/`, and gets its carve-out like any other.
+  // so making it private writes no policy: an entry for it would only take up the cap. One whose
+  // files are being moved may have some at `<id>/`, and gets its carve-out like any other. The entry of one
+  // that still has old files there is not taken out by anybody (`public-root-entry.ts`).
   const hasOwnCarveOut = parseStorageLocation(dataset.storage_location) !== "prepublish";
 
   // The repository does not always mirror the catalog row. An anonymous

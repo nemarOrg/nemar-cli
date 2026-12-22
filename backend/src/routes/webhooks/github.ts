@@ -23,7 +23,7 @@ import {
   triggerVersionDoiRun,
 } from "../../services/github.js";
 import { handlePullRequestEvent } from "../../services/pr-review.js";
-import { refuseUnpromoted } from "../../services/prepublish.js";
+import { type PromotionRefusal, refuseUnpromoted } from "../../services/prepublish.js";
 import { ZARR_REQUEUE_AT_PATH } from "../../services/sweep-stamps.js";
 import type { Bindings } from "../../types/bindings.js";
 
@@ -765,7 +765,7 @@ export function registerGithubWebhookRoutes(webhooks: WebhookRouter): void {
     // The same refusal, for the same reason, covers a dataset still stored under `prepublish/`
     // (ADR 0194). The workflow would besides start an archive and a records file for it. A private
     // dataset at `<id>/` IS dispatched: the mint refuses it, and it still gets its archive.
-    let versionDoiRefusal: "anonymous_deposit" | "prepublish_not_promotable" | null = null;
+    let versionDoiRefusal: "anonymous_deposit" | PromotionRefusal["code"] | null = null;
     // Carried to the triggerVersionDoiRun call below (#1514): the row is
     // already being read here for the anonymity check, so its declared size
     // rides along for free rather than costing the archive workflow's

@@ -27,7 +27,7 @@ import {
   reproducibilityOf,
 } from "../../../../shared/publication-review.js";
 import {
-  PRE_PUBLICATION_STEPS,
+  NO_PUBLISHING_STARTED_SQL,
   publishingHasStarted,
 } from "../../../../shared/publication-steps.js";
 import {
@@ -179,31 +179,7 @@ function blockMessage(
   return "Publication request blocked.";
 }
 
-/**
- * {@link publishingHasStarted} as terms of a conditional UPDATE, so the write
- * re-reads the row it is about to end. The step names are this repository's own
- * constants, never request input. Malformed `steps_completed` reads as no steps,
- * as it does in `hasStartedPublishing`.
- *
- * The two agree on every well-formed row (a JSON array of step names), and a test holds them
- * together over every step name, `current_step` and the malformed shapes. They differ on one
- * kind of row, and in the safe direction: a `steps_completed` that is valid JSON but not an array
- * of strings (an object, a scalar string or number, a nested array or object as an element) counts
- * as STARTED here, because `json_each` reads every value it holds, whereas `hasStartedPublishing`
- * ignores it. JSON `null` and a `null` element are the exception: `json_each` yields NULL for
- * them, and `NULL NOT IN (...)` is not true, so they are NOT started in either.
- * This statement therefore only ever refuses where the function would have allowed, never the
- * reverse, and it is not aligned the other way: `hasStartedPublishing` also decides which gates a
- * resume may skip, where treating an unreadable row as started would widen an exemption.
- */
-const PRE_PUBLICATION_STEPS_SQL = PRE_PUBLICATION_STEPS.map((step) => `'${step}'`).join(", ");
-export const NO_PUBLISHING_STARTED_SQL = `(
-  NOT EXISTS (
-    SELECT 1 FROM json_each(CASE WHEN json_valid(steps_completed) THEN steps_completed ELSE '[]' END)
-    WHERE value NOT IN (${PRE_PUBLICATION_STEPS_SQL})
-  )
-  AND (current_step IS NULL OR current_step = '' OR current_step IN (${PRE_PUBLICATION_STEPS_SQL}))
-)`;
+export { NO_PUBLISHING_STARTED_SQL };
 
 export function registerPublicationRoutes(datasetRoutes: DatasetsRouter): void {
   // ============================================================================

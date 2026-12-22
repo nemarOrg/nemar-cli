@@ -320,6 +320,11 @@ export async function deleteDatasetCascade(
       db
         .prepare("DELETE FROM dataset_promotions WHERE dataset_id = ?")
         .bind(datasetId),
+      // So with the record of a move to `prepublish/` (migration 0214). Its policy entry, if it still had one,
+      // stays in the policy, which only keeps an empty prefix private.
+      db
+        .prepare("DELETE FROM dataset_migrations WHERE dataset_id = ?")
+        .bind(datasetId),
       // The record of an upstream re-pull has no foreign key to `datasets` (migration 0105), so it
       // is deleted here, its screens first (migration 0106): their foreign key cascades on D1, but
       // the delete does not rely on the pragma. Placed after the indexed results above so their

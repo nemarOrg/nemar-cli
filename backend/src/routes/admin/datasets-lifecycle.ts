@@ -66,6 +66,7 @@ import {
   deferFromContext,
   purgePublicGate,
 } from "../../services/public-gate";
+import { entriesThatMustStay } from "../../services/public-root-entry";
 import {
   RECORDING_STATS_SWEEP_RESET_SQL,
   runRecordingStatsSweep,
@@ -1553,6 +1554,14 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
       github_recreated: false,
       d1_cleaned: false,
     };
+
+    // Its files may be on their way to `prepublish/` or back, and old ones at the public root wait for a check.
+    if ((await entriesThatMustStay(db, [datasetId])).length > 0) {
+      return c.json(
+        { error: `The storage of ${datasetId} is being moved; finish or roll that back first` },
+        409,
+      );
+    }
 
     // 1. Delete S3 objects
     try {

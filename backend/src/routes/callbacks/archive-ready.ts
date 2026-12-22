@@ -8,6 +8,7 @@
  */
 
 import { toBareVersionAnyCase } from "../../../../shared/contract/version.js";
+import { isBeingMoved, parseStorageLocation } from "../../../../shared/storage-location.js";
 import { timingSafeEqual } from "../../lib/constant-time.js";
 import { ARCHIVE_SKIP_UPDATE_SQL, shouldSkipArchive } from "../../services/archive-policy.js";
 import { MAX_ARCHIVE_RETRIES, decideArchiveRetry } from "../../services/archive-retry.js";
@@ -209,7 +210,8 @@ export const LATEST_DATASET_VERSION_SQL = `SELECT version FROM dataset_versions
 
 /**
  * Whether the archive of `version` is missing where the dataset is read from. Asked only of a dataset that
- * was promoted: for any other the archive job wrote where the row says, and nothing is asked of S3.
+ * moved between its two places: for any other the archive job wrote where the row says, and nothing is asked
+ * of S3.
  */
 async function wroteWhereNobodyReads(
   env: Bindings,
@@ -219,8 +221,10 @@ async function wroteWhereNobodyReads(
   if (!version) return false;
   const row = await env.DB.prepare(
     `SELECT d.dataset_id, d.storage_location
-       FROM datasets d JOIN dataset_promotions p ON p.dataset_id = d.dataset_id
-      WHERE d.dataset_id = ?`,
+       FROM datasets d
+      WHERE d.dataset_id = ?
+        AND (EXISTS (SELECT 1 FROM dataset_promotions p WHERE p.dataset_id = d.dataset_id)
+             OR EXISTS (SELECT 1 FROM dataset_migrations m WHERE m.dataset_id = d.dataset_id))`,
   )
     .bind(datasetId)
     .first<StorageLocationRow>();
@@ -325,7 +329,7 @@ export function registerArchiveReadyRoutes(webhooks: WebhookRouter): void {
           elsewhere = true;
           changed = 1;
           console.log(
-            `[archive-ready] dataset=${body.dataset_id} 'ready' callback for version=${body.version} not applied: the dataset was promoted since, and the archive is not in its storage`,
+            `[archive-ready] dataset=${body.dataset_id} 'ready' callback for version=${body.version} not applied: the dataset was moved since, and the archive is not in its storage`,
           );
         } else {
           const { complete, absent, declared, unreadable, malformed } =
@@ -413,9 +417,9 @@ export function registerArchiveReadyRoutes(webhooks: WebhookRouter): void {
           // successful dispatch (in the waitUntil below), so a failed dispatch
           // can't consume a retry slot. Matches archiveRetrySweep's
           // dispatch-then-increment order.
-          // A job started while the dataset is being promoted refuses to write, by design (ADR 0194). That
-          // is no failure to try again, or to count: the promotion clears the archive's state at its end.
-          if (row?.storage_location !== "promoting") {
+          // A job started while the dataset's files are being moved refuses to write, by design (ADR 0194).
+          // That is no failure to try again, or to count: the move clears the archive's state at its end.
+          if (row === null || !isBeingMoved(parseStorageLocation(row.storage_location))) {
             retry = decideArchiveRetry("failed", row?.archive_retry_count ?? 0, body.version);
           }
           retryTotalBytes = row?.file_size ?? null;
