@@ -1,0 +1,709 @@
+/**
+ * The copying half of a promotion (ADR 0194, #3322): everything under `prepublish/<id>/` to `<id>/`, each
+ * object verified, and each annexed one locked, before it is counted. It knows S3 and a place to keep one
+ * unfinished multipart copy, and nothing of requests, rows or git: `promotion.ts` is the rest, and
+ * `scripts/promotion-canary.ts` drives this alone against Amazon.
+ *
+ * It works in passes over the whole source, in calls of about twenty seconds. A pass that finds nothing to
+ * copy is the end: what arrived during an earlier pass has been seen by then. A {@link CopyCursor} says
+ * where a call stopped; losing it costs a pass over what is done, never an object.
+ *
+ * AN ANNEXED OBJECT THAT CARRIES OUR LOCK WAS VERIFIED, because the lock is put on the version that was,
+ * and only then. So the lock is the record of the work, and a run that was cut off anywhere is resumed by
+ * asking each object for it. The other folders carry no lock and are compared with the source every time.
+ *
+ * Two runs at once do each other's work twice and nothing worse: a second copy is a new version of the
+ * same bytes, verified on its own.
+ *
+ * Messages carry no key. A {@link PromotionStop} has it as a field, because the storage of a dataset that
+ * is not published is private and an approval's words end up in a public log.
+ */
+
+import { annexKeyFieldSize, parseChunkKey } from "../../../shared/annex-key.js";
+import {
+  type StorageRoot,
+  annexMarkerKey,
+  derivativesPrefix,
+  objectsPrefix,
+  qaPrefix,
+  versionPrefix,
+  zarrPrefix,
+} from "../../../shared/storage-location.js";
+import { SUBREQUESTS_PER_INVOCATION } from "../lib/invocation-budget.js";
+import {
+  type CopiedPart,
+  type ListedObject,
+  type ObjectFacts,
+  S3CopyError,
+  type S3Io,
+  SINGLE_COPY_MAX_BYTES,
+  completeMultipartCopy,
+  copyObject,
+  copyPart,
+  createMultipartCopy,
+  headObject,
+  hideObject,
+  listObjectsAfter,
+  partSizeFor,
+  readSmallObject,
+} from "./s3-object-copy.js";
+import { type PresignedUrlOptions, isArchivalLock, lockObjectVersion } from "./s3.js";
+
+/**
+ * What is copied, in this order. `archives/` is not: an archive is built again from the publication's own
+ * tag, and the Worker may not read the tags the old one carries.
+ */
+export const PROMOTED_FOLDERS: ReadonlyArray<{
+  name: "objects" | "version" | "zarr" | "nemar-derivatives" | "qa";
+  prefix: (root: StorageRoot) => string;
+}> = [
+  { name: "objects", prefix: objectsPrefix },
+  { name: "version", prefix: versionPrefix },
+  { name: "zarr", prefix: zarrPrefix },
+  { name: "nemar-derivatives", prefix: derivativesPrefix },
+  { name: "qa", prefix: qaPrefix },
+];
+
+export type PromotedFolder = (typeof PROMOTED_FOLDERS)[number]["name"];
+
+/** A source that is written to faster than it can be copied is not going to settle. */
+const MAX_PASSES = 20;
+
+/** How much one call does before it answers, and how it copies. */
+export interface CopyLimits {
+  /** No new work is begun after this long. */
+  callMs: number;
+  /** Nor after this many requests to S3. */
+  requests: number;
+  /** Requests under way at once: a Worker may hold six connections. */
+  inFlight: number;
+  /** The largest object copied in one request. */
+  singleCopyMaxBytes: number;
+  /** The size of a part of a larger one. */
+  partBytes: number;
+}
+
+/** A fifth of an invocation's requests: the publication's other steps run in the same one. */
+export const COPY_LIMITS: CopyLimits = {
+  callMs: 20_000,
+  requests: SUBREQUESTS_PER_INVOCATION / 5,
+  inFlight: 6,
+  singleCopyMaxBytes: SINGLE_COPY_MAX_BYTES,
+  partBytes: 512 * 1024 ** 2,
+};
+
+/** An unfinished multipart copy, for one object at a time. */
+export interface MultipartCopy {
+  key: string;
+  etag: string;
+  size: number;
+  upload_id: string;
+  part_bytes: number;
+  /** ETag and CRC64NVME of each part S3 has, by part number. */
+  parts: Record<string, [string, string | null]>;
+}
+
+/** Where {@link MultipartCopy} is kept between calls: the Worker may not ask S3 which parts it has. */
+export interface MultipartLedger {
+  load(): Promise<MultipartCopy | null>;
+  save(copy: MultipartCopy | null): Promise<void>;
+}
+
+/** Where a call stopped, and what has been counted. */
+export interface CopyCursor {
+  pass: number;
+  folder: number;
+  /** The last key of that folder that is done, or null at its start. */
+  after: string | null;
+  /** Objects this pass copied, or found changed under it. The last pass has none. */
+  changed: number;
+  /** Objects and bytes done in the first pass, for the progress line. */
+  objects: number;
+  bytes: number;
+}
+
+export const FIRST_CURSOR: CopyCursor = {
+  pass: 1,
+  folder: 0,
+  after: null,
+  changed: 0,
+  objects: 0,
+  bytes: 0,
+};
+
+/** The promotion cannot go on past `key`. `retry` when trying again may be enough. */
+export class PromotionStop extends Error {
+  constructor(
+    readonly phase: PromotedFolder | "marker",
+    readonly key: string | null,
+    readonly reason: string,
+    readonly retry: boolean,
+    cause?: unknown,
+  ) {
+    super(reason, { cause });
+    this.name = "PromotionStop";
+  }
+}
+
+const asStop = (phase: PromotionStop["phase"], key: string | null, err: unknown): PromotionStop => {
+  if (err instanceof PromotionStop) return err;
+  return new PromotionStop(
+    phase,
+    key,
+    err instanceof S3CopyError
+      ? err.message
+      : `an error (${err instanceof Error ? err.name : "?"})`,
+    true,
+    err,
+  );
+};
+
+/** What the copying needs. One per call: it counts the call's requests and time. */
+export class CopyRun {
+  readonly io: S3Io;
+  /** Set once this call has done something, so that however short a call is, a run of them ends. */
+  moved = false;
+  /** Requests made so far. */
+  requests = 0;
+  private readonly startedAt = Date.now();
+
+  constructor(
+    readonly options: PresignedUrlOptions,
+    readonly source: StorageRoot,
+    readonly destination: StorageRoot,
+    readonly ledger: MultipartLedger,
+    readonly limits: CopyLimits,
+  ) {
+    this.io = {
+      options,
+      onRequest: () => {
+        this.requests += 1;
+      },
+    };
+  }
+
+  /** Whether new work may not be begun in this call any more. */
+  get spent(): boolean {
+    return (
+      this.moved &&
+      (this.requests >= this.limits.requests || Date.now() - this.startedAt >= this.limits.callMs)
+    );
+  }
+
+  /** The destination of a key of the source. */
+  to(key: string): string {
+    return `${this.destination}${key.slice(this.source.length)}`;
+  }
+}
+
+/** S3 lists by the bytes of a key's UTF-8, which is not how JavaScript compares two strings. */
+function sortsBefore(a: string, b: string): boolean {
+  const [x, y] = [new TextEncoder().encode(a), new TextEncoder().encode(b)];
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    if (x[i] !== y[i]) return (x[i] as number) < (y[i] as number);
+  }
+  return x.length < y.length;
+}
+
+/** What `root` has of the keys after `after` up to `last` (both without the root), by that same name. */
+export async function listRange(
+  io: S3Io,
+  root: string,
+  after: string | null,
+  last: string,
+  folder: string,
+): Promise<Map<string, ListedObject>> {
+  const found = new Map<string, ListedObject>();
+  for (let from = after; ; ) {
+    const page = await listObjectsAfter(
+      io,
+      `${root}${folder}`,
+      from === null ? null : `${root}${from}`,
+    );
+    for (const object of page.objects) found.set(object.key.slice(root.length), object);
+    const end = page.objects.at(-1)?.key.slice(root.length);
+    if (!page.more || end === undefined || !sortsBefore(end, last)) return found;
+    from = end;
+  }
+}
+
+// --- What a copy has to show ---------------------------------------------------------------------
+
+const bare = (etag: string) => etag.replace(/^"|"$/g, "");
+const MD5 = /^[0-9a-f]{32}$/;
+
+const hexOfBase64 = (value: string): string => {
+  let hex = "";
+  for (const char of atob(value)) hex += char.charCodeAt(0).toString(16).padStart(2, "0");
+  return hex;
+};
+
+/** The bytes an annex key says its object has: a chunk's own share of the file. Null when it says none. */
+function sizeOfKey(annexKey: string): number | null {
+  const size = annexKeyFieldSize(annexKey);
+  const chunk = parseChunkKey(annexKey);
+  if (size === null || chunk === null) return size;
+  return Math.max(0, Math.min(chunk.chunkSize, size - (chunk.chunkNumber - 1) * chunk.chunkSize));
+}
+
+/** The digest in an annex key of a whole file, for the two backends S3 can answer for. */
+function digestOfKey(annexKey: string): { algorithm: "SHA256" | "MD5"; hex: string } | null {
+  if (parseChunkKey(annexKey) !== null) return null;
+  const found = /^(SHA256|MD5)E?-.*?--([0-9a-f]+)(?:\.|$)/.exec(annexKey);
+  if (!found) return null;
+  const [, algorithm, hex] = found as unknown as [string, "SHA256" | "MD5", string];
+  return hex.length === (algorithm === "SHA256" ? 64 : 32) ? { algorithm, hex } : null;
+}
+
+/** Whether the copy's own bytes match the digest in its key; null when S3 states nothing comparable. */
+function matchesKey(annexKey: string, copy: ObjectFacts): boolean | null {
+  const digest = digestOfKey(annexKey);
+  if (digest === null) return null;
+  if (digest.algorithm === "SHA256") {
+    return copy.sha256 === null ? null : hexOfBase64(copy.sha256) === digest.hex;
+  }
+  const etag = bare(copy.etag);
+  return MD5.test(etag) ? etag === digest.hex : null;
+}
+
+/** Whether two objects have the same bytes; null when S3 states nothing about both that says so. */
+function sameBytes(a: ObjectFacts, b: ObjectFacts): boolean | null {
+  if (a.crc64nvme !== null && b.crc64nvme !== null) return a.crc64nvme === b.crc64nvme;
+  if (a.sha256 !== null && b.sha256 !== null) return a.sha256 === b.sha256;
+  const [x, y] = [bare(a.etag), bare(b.etag)];
+  return MD5.test(x) && MD5.test(y) ? x === y : null;
+}
+
+const UNCHECKABLE =
+  "S3 holds no checksum of the staged file that its copy can be compared with, so it cannot be verified";
+
+/** What became of one object: `held` was right already, `copied` is now, `changed` has to be looked at again. */
+type Settled = "held" | "copied" | "changed";
+
+/** Copies `source` whole; `paused` when the call is spent before the last part. */
+type Copied = "whole" | "paused" | "changed";
+
+async function copyWhole(
+  run: CopyRun,
+  source: ListedObject,
+  algorithm: "SHA256" | "CRC64NVME",
+): Promise<Copied> {
+  try {
+    if (source.size > run.limits.singleCopyMaxBytes) return await copyInParts(run, source);
+    await copyObject(run.io, source, run.to(source.key), algorithm);
+    return "whole";
+  } catch (err) {
+    // It is not the object that was listed any more: the next pass sees what it is now.
+    if (err instanceof S3CopyError && err.kind === "source") return "changed";
+    throw err;
+  }
+}
+
+/** Copy one object over the size of a single request, going on from the parts that are done. */
+async function copyInParts(run: CopyRun, source: ListedObject): Promise<Copied> {
+  const destination = run.to(source.key);
+  for (let begun = 0; ; begun++) {
+    let copy = await run.ledger.load();
+    if (
+      copy === null ||
+      copy.key !== source.key ||
+      copy.etag !== source.etag ||
+      copy.size !== source.size
+    ) {
+      const facts = await headObject(run.io, source.key);
+      if (facts === null || facts.etag !== source.etag) return "changed";
+      copy = {
+        key: source.key,
+        etag: source.etag,
+        size: source.size,
+        upload_id: await createMultipartCopy(run.io, destination, facts.describing),
+        part_bytes: partSizeFor(source.size, run.limits.partBytes),
+        parts: {},
+      };
+      await run.ledger.save(copy);
+    }
+    try {
+      if (!(await copyMissingParts(run, source, destination, copy))) return "paused";
+      const parts = Object.keys(copy.parts)
+        .map(Number)
+        .sort((a, b) => a - b)
+        .map((n): CopiedPart => {
+          const [etag, crc64nvme] = (copy as MultipartCopy).parts[n] as [string, string | null];
+          return { etag, crc64nvme };
+        });
+      await completeMultipartCopy(run.io, destination, copy.upload_id, parts, source.size);
+      await run.ledger.save(null);
+      return "whole";
+    } catch (err) {
+      if (!(err instanceof S3CopyError) || err.kind === "failed") throw err;
+      // S3 no longer knows the upload, or the source is another object now. Either way these parts are of
+      // no use. An upload is also unknown once it was completed, by a call whose answer was lost or by
+      // another run, and then the object is there.
+      await run.ledger.save(null);
+      if (err.kind === "source") return "changed";
+      if ((await headObject(run.io, destination))?.size === source.size) return "whole";
+      if (begun > 0) throw new S3CopyError("failed", err.message);
+    }
+  }
+}
+
+/** Copy the parts that are missing, recording each round of them. False when the call is spent first. */
+async function copyMissingParts(
+  run: CopyRun,
+  source: ListedObject,
+  destination: string,
+  copy: MultipartCopy,
+): Promise<boolean> {
+  const count = Math.ceil(copy.size / copy.part_bytes);
+  const missing = Array.from({ length: count }, (_, i) => i + 1).filter((n) => !copy.parts[n]);
+  while (missing.length > 0) {
+    const round = missing.splice(0, run.limits.inFlight);
+    const results = await Promise.allSettled(
+      round.map(async (number) => {
+        const first = (number - 1) * copy.part_bytes;
+        const last = Math.min(first + copy.part_bytes, copy.size) - 1;
+        const part = await copyPart(run.io, source, destination, copy.upload_id, {
+          number,
+          first,
+          last,
+        });
+        copy.parts[number] = [part.etag, part.crc64nvme];
+      }),
+    );
+    await run.ledger.save(copy);
+    const failed = results.find((r) => r.status === "rejected");
+    if (failed) throw failed.reason;
+    if (missing.length > 0 && run.spent) return false;
+  }
+  return true;
+}
+
+/** Take back a copy that is not what it should be, and stop at it. */
+async function refuseCopy(
+  run: CopyRun,
+  phase: PromotedFolder,
+  source: ListedObject,
+  why: string,
+): Promise<never> {
+  await hideObject(run.io, run.to(source.key));
+  throw new PromotionStop(phase, source.key, `${why}. The copy was deleted`, false);
+}
+
+/** Why `copy` is not the object `annexKey` names, or null when it is. Asks for the source only if it must. */
+async function problemWithAnnexed(
+  run: CopyRun,
+  annexKey: string,
+  source: ListedObject,
+  copy: ObjectFacts,
+): Promise<{ why: string; uncheckable?: true } | null> {
+  if (copy.size !== source.size) {
+    return { why: `the copy has ${copy.size} bytes, not ${source.size}` };
+  }
+  const byKey = matchesKey(annexKey, copy);
+  if (byKey !== null) {
+    return byKey ? null : { why: "the copy's checksum is not the one in the file's key" };
+  }
+  const original = await headObject(run.io, source.key);
+  if (original === null) throw new S3CopyError("source", "the staged file is gone");
+  if (original.crc64nvme === null || copy.crc64nvme === null) {
+    return { why: UNCHECKABLE, uncheckable: true };
+  }
+  return original.crc64nvme === copy.crc64nvme
+    ? null
+    : { why: "the copy's checksum is not the staged file's" };
+}
+
+async function lockCopy(run: CopyRun, source: ListedObject, copy: ObjectFacts): Promise<void> {
+  run.io.onRequest();
+  const locked = await lockObjectVersion(
+    run.options,
+    run.destination,
+    run.to(source.key),
+    copy.versionId,
+  );
+  if (!locked.ok) {
+    // Its text is S3's own, which names the key.
+    const status = /^HTTP \d+/.exec(locked.error)?.[0] ?? "no answer";
+    throw new PromotionStop(
+      "objects",
+      source.key,
+      `the copy could not be locked (${status})`,
+      true,
+    );
+  }
+}
+
+/** One file under `objects/`: there, right, and locked. */
+async function settleAnnexed(
+  run: CopyRun,
+  source: ListedObject,
+  present: ListedObject | undefined,
+): Promise<Settled | "paused"> {
+  const annexKey = source.key.slice(objectsPrefix(run.source).length);
+  const declared = sizeOfKey(annexKey);
+  if (declared !== null && declared !== source.size) {
+    throw new PromotionStop(
+      "objects",
+      source.key,
+      `the staged file has ${source.size} bytes and its key says ${declared}`,
+      false,
+    );
+  }
+  const destination = run.to(source.key);
+
+  if (present?.size === source.size) {
+    const copy = await headObject(run.io, destination);
+    if (copy?.size === source.size) {
+      const locked = isArchivalLock(copy.lockMode, copy.lockUntil);
+      if (locked && source.lastModified < copy.lastModified) return "held";
+      // Copied and not yet looked at, or the source was written again since.
+      if ((await problemWithAnnexed(run, annexKey, source, copy)) === null) {
+        if (!locked) await lockCopy(run, source, copy);
+        return "held";
+      }
+    }
+  }
+
+  const digest = digestOfKey(annexKey);
+  const inParts = source.size > run.limits.singleCopyMaxBytes;
+  if (digest === null || inParts) {
+    // Known before a byte is copied to where anyone can read it.
+    const original = await headObject(run.io, source.key);
+    if (original === null || original.etag !== source.etag) return "changed";
+    if (original.crc64nvme === null) {
+      throw new PromotionStop("objects", source.key, UNCHECKABLE, false);
+    }
+  }
+  const copied = await copyWhole(
+    run,
+    source,
+    digest?.algorithm === "SHA256" ? "SHA256" : "CRC64NVME",
+  );
+  if (copied !== "whole") return copied;
+  const copy = await headObject(run.io, destination);
+  if (copy === null) {
+    throw new PromotionStop("objects", source.key, "the copy is not there after S3 made it", true);
+  }
+  const problem = await problemWithAnnexed(run, annexKey, source, copy);
+  if (problem) return refuseCopy(run, "objects", source, problem.why);
+  await lockCopy(run, source, copy);
+  return "copied";
+}
+
+/** One file of any other folder: there, and with the source's bytes as far as S3 can say. Never locked. */
+async function settleOther(
+  run: CopyRun,
+  phase: PromotedFolder,
+  source: ListedObject,
+  present: ListedObject | undefined,
+): Promise<Settled | "paused"> {
+  const destination = run.to(source.key);
+  if (present?.size === source.size) {
+    if (MD5.test(bare(source.etag)) && source.etag === present.etag) return "held";
+    const copy = await headObject(run.io, destination);
+    const original = await headObject(run.io, source.key);
+    if (copy !== null && original !== null && copy.size === original.size) {
+      const same = sameBytes(copy, original);
+      if (same === true || (same === null && source.lastModified < copy.lastModified)) {
+        return "held";
+      }
+    }
+  }
+  const copied = await copyWhole(run, source, "CRC64NVME");
+  if (copied !== "whole") return copied;
+  const copy = await headObject(run.io, destination);
+  const original = await headObject(run.io, source.key);
+  if (original === null || original.etag !== source.etag) return "changed";
+  if (copy === null) {
+    throw new PromotionStop(phase, source.key, "the copy is not there after S3 made it", true);
+  }
+  if (copy.size !== source.size) {
+    return refuseCopy(run, phase, source, `the copy has ${copy.size} bytes, not ${source.size}`);
+  }
+  if (sameBytes(copy, original) === false) {
+    return refuseCopy(run, phase, source, "the copy's checksum is not the staged file's");
+  }
+  return "copied";
+}
+
+// --- The marker, before anything else -------------------------------------------------------------
+
+/**
+ * The uuid of the dataset's git-annex remote, once its marker is at the destination, or null for a dataset
+ * that has none. git-annex takes a remote only where the marker names it, so another one there would mean
+ * these files are not this dataset's.
+ */
+export async function promoteMarker(run: CopyRun): Promise<string | null> {
+  const from = annexMarkerKey(run.source);
+  const to = annexMarkerKey(run.destination);
+  try {
+    const [staged, there] = [
+      await readSmallObject(run.io, from),
+      await readSmallObject(run.io, to),
+    ];
+    if (there !== null && there !== staged) {
+      throw new PromotionStop(
+        "marker",
+        to,
+        "public storage already holds the git-annex marker of another remote",
+        false,
+      );
+    }
+    if (staged === null) return null;
+    if (there === null) {
+      const facts = await headObject(run.io, from);
+      if (facts === null) throw new S3CopyError("source", "the staged marker is gone");
+      await copyObject(run.io, { key: from, etag: facts.etag }, to, "CRC64NVME");
+      if ((await readSmallObject(run.io, to)) !== staged) {
+        throw new PromotionStop("marker", to, "the copied git-annex marker is another one", true);
+      }
+    }
+    return staged.trim();
+  } catch (err) {
+    throw asStop("marker", from, err);
+  }
+}
+
+// --- The passes ----------------------------------------------------------------------------------
+
+/**
+ * Go on from `cursor` until a pass over the source finds nothing to copy (`done`) or this call is spent.
+ * `writtenSince` narrows it to what is missing, has another size, or was written at or after that time: for
+ * a look at a source whose every object was settled before.
+ */
+export async function copyStagedFiles(
+  run: CopyRun,
+  cursor: CopyCursor,
+  writtenSince: number | null = null,
+): Promise<{ done: boolean; cursor: CopyCursor }> {
+  const at = { ...cursor };
+  while (at.pass <= MAX_PASSES) {
+    for (; at.folder < PROMOTED_FOLDERS.length; at.folder++, at.after = null) {
+      const folder = PROMOTED_FOLDERS[at.folder] as (typeof PROMOTED_FOLDERS)[number];
+      if (!(await copyFolder(run, folder, at, writtenSince))) return { done: false, cursor: at };
+    }
+    if (at.changed === 0) return { done: true, cursor: at };
+    at.pass += 1;
+    at.folder = 0;
+    at.after = null;
+    at.changed = 0;
+  }
+  throw new PromotionStop("objects", null, "the staged files keep changing", false);
+}
+
+/** One folder from where `at` stands, moving it along. False when the call is spent before the end. */
+async function copyFolder(
+  run: CopyRun,
+  folder: (typeof PROMOTED_FOLDERS)[number],
+  at: CopyCursor,
+  writtenSince: number | null,
+): Promise<boolean> {
+  const under = folder.prefix(run.source).slice(run.source.length);
+  const marker = annexMarkerKey(run.source);
+  for (;;) {
+    if (run.spent) return false;
+    let page: Awaited<ReturnType<typeof listObjectsAfter>>;
+    let there: Map<string, ListedObject>;
+    try {
+      page = await listObjectsAfter(run.io, `${run.source}${under}`, at.after);
+      const last = page.objects.at(-1);
+      if (last === undefined) return true;
+      const name = (key: string) => key.slice(run.source.length);
+      there = await listRange(
+        run.io,
+        run.destination,
+        at.after === null ? null : name(at.after),
+        name(last.key),
+        under,
+      );
+    } catch (err) {
+      throw asStop(folder.name, null, err);
+    }
+
+    const settle = async (source: ListedObject): Promise<Settled | "paused"> => {
+      run.moved = true;
+      if (source.key === marker) return "held";
+      const present = there.get(source.key.slice(run.source.length));
+      if (
+        writtenSince !== null &&
+        present?.size === source.size &&
+        source.lastModified < writtenSince
+      ) {
+        return "held";
+      }
+      return folder.name === "objects"
+        ? settleAnnexed(run, source, present)
+        : settleOther(run, folder.name, source, present);
+    };
+    const count = (source: ListedObject, settled: Settled) => {
+      if (settled !== "held") at.changed += 1;
+      if (at.pass === 1 && source.key !== marker) {
+        at.objects += 1;
+        at.bytes += source.size;
+      }
+    };
+
+    // Up to `inFlight` at once, begun in key order, so everything before the last one begun is done. An
+    // object that takes several parts goes alone: its parts share the same connections.
+    let next = 0;
+    while (next < page.objects.length) {
+      if (run.spent) return false;
+      const large = page.objects[next] as ListedObject;
+      if (large.size > run.limits.singleCopyMaxBytes) {
+        let settled: Settled | "paused";
+        try {
+          settled = await settle(large);
+        } catch (err) {
+          throw asStop(folder.name, large.key, err);
+        }
+        if (settled === "paused") return false;
+        count(large, settled);
+        next += 1;
+        at.after = large.key;
+        continue;
+      }
+      let stop: PromotionStop | null = null;
+      const work = async () => {
+        while (stop === null && next < page.objects.length && !run.spent) {
+          const source = page.objects[next] as ListedObject;
+          if (source.size > run.limits.singleCopyMaxBytes) return;
+          next += 1;
+          try {
+            count(source, (await settle(source)) as Settled);
+          } catch (err) {
+            stop ??= asStop(folder.name, source.key, err);
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: run.limits.inFlight }, work));
+      if (stop !== null) throw stop;
+      at.after = (page.objects[next - 1] as ListedObject).key;
+    }
+    if (!page.more) return true;
+  }
+}
+
+/** Listing pages the count of a source may take; a larger one shows no total. */
+const COUNT_PAGES = 40;
+
+/** How many objects and bytes there are to copy, or null when counting them would take too long. */
+export async function countStagedFiles(
+  run: CopyRun,
+): Promise<{ objects: number; bytes: number } | null> {
+  const total = { objects: 0, bytes: 0 };
+  let pages = 0;
+  for (const folder of PROMOTED_FOLDERS) {
+    for (let after: string | null = null; ; ) {
+      if (++pages > COUNT_PAGES) return null;
+      const page = await listObjectsAfter(run.io, folder.prefix(run.source), after);
+      for (const object of page.objects) {
+        if (object.key === annexMarkerKey(run.source)) continue;
+        total.objects += 1;
+        total.bytes += object.size;
+      }
+      if (!page.more) break;
+      after = page.objects.at(-1)?.key ?? null;
+    }
+  }
+  return total;
+}

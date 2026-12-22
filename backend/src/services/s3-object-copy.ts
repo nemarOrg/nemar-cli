@@ -1,0 +1,384 @@
+/**
+ * Server-side copies of one object inside the bucket, with what S3 says about the copy: what a promotion
+ * (`promotion.ts`, ADR 0194) is made of. Every request is Amazon's own copy, no byte passes the Worker.
+ *
+ * What it relies on, from Amazon's documentation as read on 2026-12-21 (API reference for CopyObject,
+ * UploadPartCopy, CreateMultipartUpload, CompleteMultipartUpload and HeadObject; "Checking object
+ * integrity for data uploads"):
+ *
+ *  - a CopyObject that names `x-amz-checksum-algorithm` gives the copy that checksum, and it is "a direct
+ *    checksum of the full object" however the source was uploaded;
+ *  - the ETag of an object made by PutObject or CopyObject is the MD5 of its bytes under SSE-S3, and never
+ *    for one made by a multipart upload;
+ *  - CRC64NVME is a full-object checksum always, also of a multipart upload whose parts were copied, and
+ *    S3 attaches it to an object uploaded with no checksum at all;
+ *  - a copy may answer 200 and carry an error in the body, and may be cancelled when the caller goes away;
+ *  - `x-amz-tagging-directive` defaults to COPY, which reads the source's tags. The Worker may not read
+ *    tags, so every copy says REPLACE and names none;
+ *  - HEAD returns the Object Lock mode and date to a caller with `s3:GetObjectRetention`, which this has.
+ *
+ * `.context/sts-policy-canary-runbook.md` has the owner's test of the same on Amazon.
+ */
+
+import { unescapeXml } from "../lib/escape.js";
+import {
+  type PresignedUrlOptions,
+  bucketOrigin,
+  createS3Client,
+  encodeKeyPath,
+  fetchSignedNoStore,
+} from "./s3.js";
+
+/** S3 copies at most this much in one request (5 GiB). */
+export const SINGLE_COPY_MAX_BYTES = 5 * 1024 ** 3;
+
+/**
+ * Parts of one copy at most. S3 takes 10,000; a tenth of that keeps the record of the parts done, one D1
+ * row, well under what a restore of the backup can execute, and at 5 GiB a part still covers 5 TiB.
+ */
+const MAX_PARTS = 1000;
+
+/** A copy moves up to 5 GiB inside S3 before it answers; anything else answers at once. */
+const COPY_TIMEOUT_MS = 10 * 60_000;
+const REQUEST_TIMEOUT_MS = 60_000;
+
+/** Tries of a request S3 answered with a server error, or not at all, and the first pause between them. */
+const MAX_TRIES = 3;
+const RETRY_PAUSE_MS = 250;
+
+/** Where the requests go, and who counts them. */
+export interface S3Io {
+  options: PresignedUrlOptions;
+  /** Called before each request leaves, retries included. */
+  onRequest: () => void;
+}
+
+/**
+ * S3 refused a request or answered it with an error. `source` when the object to copy is gone or is not the
+ * one that was listed; `upload` when S3 no longer knows the multipart upload; `failed` for anything else.
+ * The message names S3's code and never a key: it is printed where anyone may read it.
+ */
+export class S3CopyError extends Error {
+  constructor(
+    readonly kind: "source" | "upload" | "failed",
+    message: string,
+  ) {
+    super(message);
+    this.name = "S3CopyError";
+  }
+}
+
+interface SendInit {
+  method: "GET" | "HEAD" | "PUT" | "POST" | "DELETE";
+  key?: string;
+  query?: Record<string, string>;
+  headers?: Record<string, string>;
+  body?: string;
+  copy?: boolean;
+}
+
+async function send(
+  io: S3Io,
+  what: string,
+  init: SendInit,
+): Promise<{ response: Response; text: string }> {
+  const query = init.query ? `?${new URLSearchParams(init.query).toString()}` : "";
+  const url = `${bucketOrigin(io.options)}/${init.key === undefined ? "" : encodeKeyPath(init.key)}${query}`;
+  const aws = createS3Client(io.options);
+  for (let attempt = 1; ; attempt++) {
+    let problem: string;
+    try {
+      const signed = await aws.sign(url, {
+        method: init.method,
+        headers: init.headers,
+        body: init.body,
+      });
+      const signal = AbortSignal.timeout(init.copy ? COPY_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
+      io.onRequest();
+      const response =
+        init.method === "GET" || init.method === "HEAD"
+          ? await fetchSignedNoStore(signed, signal)
+          : await fetch(signed, { signal });
+      const text = await response.text();
+      if (response.status < 500) return { response, text };
+      problem = `HTTP ${response.status}${codeOf(text)}`;
+    } catch (err) {
+      problem = `no answer (${err instanceof Error ? err.name : "error"})`;
+    }
+    if (attempt === MAX_TRIES) throw new S3CopyError("failed", `${what}: ${problem}`);
+    await new Promise((resolve) => setTimeout(resolve, RETRY_PAUSE_MS * 2 ** (attempt - 1)));
+  }
+}
+
+const tag = (xml: string, name: string): string | null => {
+  const found = new RegExp(`<${name}>([^<]*)</${name}>`).exec(xml)?.[1];
+  return found === undefined ? null : unescapeXml(found);
+};
+
+/** S3's error code, for a message; its text is left out, because S3 names the key in it. */
+const codeOf = (xml: string): string => {
+  const code = xml.includes("<Error>") ? tag(xml, "Code") : null;
+  return code && /^[A-Za-z]+$/.test(code) ? ` ${code}` : "";
+};
+
+/** The result element of an answer, or the {@link S3CopyError} it amounts to, a 200 with an error included. */
+function resultOf(what: string, element: string, response: Response, text: string): string {
+  if (response.ok && text.includes(`<${element}`) && !text.includes("<Error>")) return text;
+  const code = codeOf(text).trim();
+  const message = `${what}: HTTP ${response.status}${code ? ` ${code}` : ""}`;
+  if (code === "NoSuchUpload") throw new S3CopyError("upload", message);
+  if (response.status === 412 || code === "NoSuchKey") throw new S3CopyError("source", message);
+  throw new S3CopyError("failed", message);
+}
+
+export interface ListedObject {
+  key: string;
+  size: number;
+  etag: string;
+  /** Milliseconds; S3 states whole seconds. */
+  lastModified: number;
+}
+
+/**
+ * One page of the objects under `prefix` whose keys sort after `after`, in key order. An answer that is not
+ * a listing, or an entry without a key, size, ETag or date, throws: a read error is never an empty listing.
+ */
+export async function listObjectsAfter(
+  io: S3Io,
+  prefix: string,
+  after: string | null,
+  maxKeys = 1000,
+): Promise<{ objects: ListedObject[]; more: boolean }> {
+  const { response, text } = await send(io, "listing objects", {
+    method: "GET",
+    query: {
+      "list-type": "2",
+      "encoding-type": "url",
+      "max-keys": String(maxKeys),
+      prefix,
+      ...(after === null ? {} : { "start-after": after }),
+    },
+  });
+  if (!response.ok || !text.includes("<ListBucketResult")) {
+    throw new S3CopyError("failed", `listing objects: HTTP ${response.status}${codeOf(text)}`);
+  }
+  const objects = [...text.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)].map((match) => {
+    const entry = match[1] as string;
+    const key = tag(entry, "Key");
+    const size = Number(tag(entry, "Size") ?? Number.NaN);
+    const etag = tag(entry, "ETag");
+    const lastModified = Date.parse(tag(entry, "LastModified") ?? "");
+    if (
+      key === null ||
+      etag === null ||
+      !Number.isSafeInteger(size) ||
+      Number.isNaN(lastModified)
+    ) {
+      throw new S3CopyError("failed", "listing objects: an entry could not be read");
+    }
+    // S3 writes a space as `+` in a url-encoded listing.
+    return { key: decodeURIComponent(key.replace(/\+/g, " ")), size, etag, lastModified };
+  });
+  const more = /<IsTruncated>\s*true\s*<\/IsTruncated>/.test(text);
+  if (more && objects.length === 0) {
+    throw new S3CopyError(
+      "failed",
+      "listing objects: a page with nothing on it says there is more",
+    );
+  }
+  return { objects, more };
+}
+
+/** What a HEAD in checksum mode says of an object. */
+export interface ObjectFacts {
+  size: number;
+  etag: string;
+  lastModified: number;
+  versionId: string | null;
+  /** Checksums of the whole object, base64 as S3 states them; a composite one is not among them. */
+  sha256: string | null;
+  crc64nvme: string | null;
+  lockMode: string | null;
+  lockUntil: string | null;
+  /** What a multipart copy has to carry over by hand. */
+  describing: Record<string, string>;
+}
+
+const DESCRIBING_HEADERS = [
+  "content-type",
+  "cache-control",
+  "content-disposition",
+  "content-encoding",
+  "content-language",
+  "expires",
+];
+
+/** The object at `key`, or null when S3 says there is none. */
+export async function headObject(io: S3Io, key: string): Promise<ObjectFacts | null> {
+  const { response } = await send(io, "reading an object's facts", {
+    method: "HEAD",
+    key,
+    headers: { "x-amz-checksum-mode": "ENABLED" },
+  });
+  if (response.status === 404) return null;
+  const h = response.headers;
+  const size = Number(h.get("content-length") ?? Number.NaN);
+  const etag = h.get("etag");
+  const lastModified = Date.parse(h.get("last-modified") ?? "");
+  if (!response.ok || etag === null || !Number.isSafeInteger(size) || Number.isNaN(lastModified)) {
+    throw new S3CopyError("failed", `reading an object's facts: HTTP ${response.status}`);
+  }
+  const composite = h.get("x-amz-checksum-type") === "COMPOSITE";
+  const whole = (value: string | null) => (composite || value?.includes("-") ? null : value);
+  const versionId = h.get("x-amz-version-id");
+  const describing: Record<string, string> = {};
+  for (const [name, value] of h) {
+    if (DESCRIBING_HEADERS.includes(name) || name.startsWith("x-amz-meta-")) {
+      describing[name] = value;
+    }
+  }
+  return {
+    size,
+    etag,
+    lastModified,
+    versionId: versionId === "null" ? null : versionId,
+    sha256: whole(h.get("x-amz-checksum-sha256")),
+    crc64nvme: whole(h.get("x-amz-checksum-crc64nvme")),
+    lockMode: h.get("x-amz-object-lock-mode"),
+    lockUntil: h.get("x-amz-object-lock-retain-until-date"),
+    describing,
+  };
+}
+
+/** The body of a small object, or null when S3 says there is none. */
+export async function readSmallObject(io: S3Io, key: string): Promise<string | null> {
+  const { response, text } = await send(io, "reading an object", { method: "GET", key });
+  if (response.status === 404) return null;
+  if (!response.ok) {
+    throw new S3CopyError("failed", `reading an object: HTTP ${response.status}${codeOf(text)}`);
+  }
+  return text;
+}
+
+const copySource = (io: S3Io, source: Pick<ListedObject, "key" | "etag">) => ({
+  "x-amz-copy-source": `${io.options.bucket}/${encodeKeyPath(source.key)}`,
+  "x-amz-copy-source-if-match": source.etag,
+});
+
+/** Copy an object of at most {@link SINGLE_COPY_MAX_BYTES} in one request, if it is still the one listed. */
+export async function copyObject(
+  io: S3Io,
+  source: Pick<ListedObject, "key" | "etag">,
+  destination: string,
+  algorithm: "SHA256" | "CRC64NVME",
+): Promise<void> {
+  const what = "copying an object";
+  const { response, text } = await send(io, what, {
+    method: "PUT",
+    key: destination,
+    copy: true,
+    headers: {
+      ...copySource(io, source),
+      "x-amz-checksum-algorithm": algorithm,
+      "x-amz-metadata-directive": "COPY",
+      "x-amz-tagging-directive": "REPLACE",
+    },
+  });
+  resultOf(what, "CopyObjectResult", response, text);
+}
+
+/** The size of each part but the last: `preferred`, or more when that would need too many parts. */
+export function partSizeFor(size: number, preferred: number): number {
+  return Math.max(preferred, Math.ceil(size / MAX_PARTS));
+}
+
+/** Begin a multipart copy whose object will carry a full-object CRC64NVME and the source's headers. */
+export async function createMultipartCopy(
+  io: S3Io,
+  destination: string,
+  describing: Record<string, string>,
+): Promise<string> {
+  const what = "beginning a multipart copy";
+  const { response, text } = await send(io, what, {
+    method: "POST",
+    key: destination,
+    query: { uploads: "" },
+    headers: {
+      ...describing,
+      "x-amz-checksum-algorithm": "CRC64NVME",
+      "x-amz-checksum-type": "FULL_OBJECT",
+    },
+  });
+  const id = tag(resultOf(what, "InitiateMultipartUploadResult", response, text), "UploadId");
+  if (!id) throw new S3CopyError("failed", `${what}: no upload id`);
+  return id;
+}
+
+/** A part S3 has: what the completion has to name. */
+export interface CopiedPart {
+  etag: string;
+  crc64nvme: string | null;
+}
+
+/** Copy bytes `first` to `last` (inclusive) of the source, if it is still the one listed, as one part. */
+export async function copyPart(
+  io: S3Io,
+  source: Pick<ListedObject, "key" | "etag">,
+  destination: string,
+  uploadId: string,
+  part: { number: number; first: number; last: number },
+): Promise<CopiedPart> {
+  const what = "copying a part";
+  const { response, text } = await send(io, what, {
+    method: "PUT",
+    key: destination,
+    copy: true,
+    query: { partNumber: String(part.number), uploadId },
+    headers: {
+      ...copySource(io, source),
+      "x-amz-copy-source-range": `bytes=${part.first}-${part.last}`,
+    },
+  });
+  const result = resultOf(what, "CopyPartResult", response, text);
+  const etag = tag(result, "ETag");
+  if (!etag) throw new S3CopyError("failed", `${what}: no ETag`);
+  return { etag, crc64nvme: tag(result, "ChecksumCRC64NVME") };
+}
+
+/** Assemble the parts, numbered from 1. S3 refuses it when the object would not be `size` bytes. */
+export async function completeMultipartCopy(
+  io: S3Io,
+  destination: string,
+  uploadId: string,
+  parts: readonly CopiedPart[],
+  size: number,
+): Promise<void> {
+  const what = "completing a multipart copy";
+  const listed = parts
+    .map(
+      ({ etag, crc64nvme }, i) =>
+        `<Part>${crc64nvme === null ? "" : `<ChecksumCRC64NVME>${crc64nvme}</ChecksumCRC64NVME>`}<ETag>${etag}</ETag><PartNumber>${i + 1}</PartNumber></Part>`,
+    )
+    .join("");
+  const { response, text } = await send(io, what, {
+    method: "POST",
+    key: destination,
+    copy: true,
+    query: { uploadId },
+    headers: {
+      "Content-Type": "application/xml",
+      "x-amz-checksum-type": "FULL_OBJECT",
+      "x-amz-mp-object-size": String(size),
+    },
+    body: `<CompleteMultipartUpload xmlns="http://s3.amazonaws.com/doc/2006-03-01/">${listed}</CompleteMultipartUpload>`,
+  });
+  resultOf(what, "CompleteMultipartUploadResult", response, text);
+}
+
+/** Take a copy out of sight. On this versioned bucket that adds a delete marker and removes no version. */
+export async function hideObject(io: S3Io, key: string): Promise<void> {
+  const { response, text } = await send(io, "deleting a copy", { method: "DELETE", key });
+  if (!response.ok && response.status !== 404) {
+    throw new S3CopyError("failed", `deleting a copy: HTTP ${response.status}${codeOf(text)}`);
+  }
+}

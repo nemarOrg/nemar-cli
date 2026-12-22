@@ -1718,6 +1718,21 @@ async function retentionRequest(): Promise<{ xml: string; md5: string }> {
   return { xml, md5: await computeMd5Base64(new TextEncoder().encode(xml)) };
 }
 
+/** Whether a retention mode and date, as S3 states them, are a lock this module sets. */
+export function isArchivalLock(
+  mode: string | null | undefined,
+  retainUntil: string | null | undefined,
+): boolean {
+  const until = Date.parse(retainUntil ?? "");
+  const floor = new Date();
+  floor.setFullYear(floor.getFullYear() + CONFIRMED_RETENTION_YEARS);
+  return (
+    (mode === "GOVERNANCE" || mode === "COMPLIANCE") &&
+    Number.isFinite(until) &&
+    until >= floor.getTime()
+  );
+}
+
 /**
  * Whether the object (or the named version of it) holds a GOVERNANCE or COMPLIANCE retention at
  * least {@link CONFIRMED_RETENTION_YEARS} years ahead, read with GetObjectRetention. Any other
@@ -1732,14 +1747,9 @@ async function retentionConfirmed(
     const res = await fetch(signed);
     if (!res.ok) return false;
     const xml = await res.text();
-    const mode = /<Mode>([A-Z]+)<\/Mode>/.exec(xml)?.[1];
-    const until = Date.parse(/<RetainUntilDate>([^<]+)<\/RetainUntilDate>/.exec(xml)?.[1] ?? "");
-    const floor = new Date();
-    floor.setFullYear(floor.getFullYear() + CONFIRMED_RETENTION_YEARS);
-    return (
-      (mode === "GOVERNANCE" || mode === "COMPLIANCE") &&
-      Number.isFinite(until) &&
-      until >= floor.getTime()
+    return isArchivalLock(
+      /<Mode>([A-Z]+)<\/Mode>/.exec(xml)?.[1],
+      /<RetainUntilDate>([^<]+)<\/RetainUntilDate>/.exec(xml)?.[1],
     );
   } catch {
     return false;
@@ -1785,7 +1795,7 @@ async function lockOneObject(
 }
 
 /** The bucket's origin: the test-only endpoint override when set, else the real host. */
-function bucketOrigin(options: PresignedUrlOptions): string {
+export function bucketOrigin(options: PresignedUrlOptions): string {
   const { bucket, region, endpointUrl } = options;
   // endpointUrl: the same test-only origin override every other function in this file honors (see
   // PresignedUrlOptions), unset in every deployment, so a test drives the lock through its real
@@ -1793,7 +1803,7 @@ function bucketOrigin(options: PresignedUrlOptions): string {
   return (endpointUrl ?? `https://${bucket}.s3.${region}.amazonaws.com`).replace(/\/+$/, "");
 }
 
-const encodeKeyPath = (key: string) => key.split("/").map(encodeURIComponent).join("/");
+export const encodeKeyPath = (key: string) => key.split("/").map(encodeURIComponent).join("/");
 
 /**
  * Nothing under `prepublish/` is ever locked (ADR "Unpublished data lives under one `prepublish/`
@@ -1806,6 +1816,29 @@ function refuseStagedLock(root: StorageRoot): void {
       `${storageRootDatasetId(root)} is stored under ${root}, where nothing is ever locked; it has to be promoted first`,
     );
   }
+}
+
+/**
+ * Lock one object of a public root at `key` (the full key), the named version when `versionId` is given:
+ * the lock {@link applyObjectLockBatch} sets, for a promotion, which locks each copy it verified.
+ */
+export async function lockObjectVersion(
+  options: PresignedUrlOptions,
+  root: StorageRoot,
+  key: string,
+  versionId: string | null,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  refuseStagedLock(root);
+  if (!key.startsWith(objectsPrefix(root))) {
+    throw new Error(`only an object under ${objectsPrefix(root)} is locked here`);
+  }
+  return lockOneObject(
+    createS3Client(options),
+    bucketOrigin(options),
+    encodeKeyPath(key),
+    versionId,
+    await retentionRequest(),
+  );
 }
 
 export async function applyObjectLockBatch(
@@ -2096,16 +2129,21 @@ async function putBucketPolicy(
  *
  * A dataset at `prepublish` is left out: it has nothing under `<id>/`, and an entry for it would
  * bring back the growth per private dataset that prefix ends (ADR 0194). A new deposit's tier is
- * `unknown`, so without this every one of them would add an entry at the next write.
+ * `unknown`, so without this every one of them would add an entry at the next write. `publishing`
+ * names one that is about to be promoted, whose entry has to be priced before its row says so.
  */
-export async function listDerivativeCarveOutCandidates(db: D1Database): Promise<string[]> {
+export async function listDerivativeCarveOutCandidates(
+  db: D1Database,
+  publishing: string | null = null,
+): Promise<string[]> {
   const placeholders = DERIVATIVE_CARVE_OUT_TIERS.map(() => "?").join(", ");
   const { results } = await db
     .prepare(
       `SELECT dataset_id FROM datasets
-        WHERE license_tier IN (${placeholders}) AND storage_location <> 'prepublish'`,
+        WHERE license_tier IN (${placeholders})
+          AND (storage_location <> 'prepublish' OR dataset_id = ?)`,
     )
-    .bind(...DERIVATIVE_CARVE_OUT_TIERS)
+    .bind(...DERIVATIVE_CARVE_OUT_TIERS, publishing)
     .all<{ dataset_id: string }>();
   return results.map((r) => r.dataset_id).filter(isValidDatasetId);
 }
@@ -2302,7 +2340,7 @@ export async function preflightDatasetPublicPolicy(
   }
   const [current, derivativeIds] = await Promise.all([
     getBucketPolicy(options),
-    listDerivativeCarveOutCandidates(db),
+    listDerivativeCarveOutCandidates(db, datasetId),
   ]);
   return preflightPublicPolicySize(current, options.bucket, datasetId, derivativeIds);
 }
@@ -2327,7 +2365,9 @@ export class NoBucketPolicyError extends Error {
  * cannot refuse a policy write made from a stale read, so a rewrite can put back a policy without the
  * entry a create wrote a moment before, and nothing in S3 shows it. The row does: it is claimed well
  * before its entry is written. A dataset being published is left out, because its entry is taken out
- * before its row changes.
+ * before its row changes, or it was promoted and never had one (ADR 0194). `s3_promote` among a
+ * request's steps without `s3_public_read` always means a promotion: a dataset that was at its public
+ * root all along records the two together (`stepS3PublicRead`).
  */
 async function privateDatasetsLeftPublic(
   db: D1Database,
@@ -2344,7 +2384,8 @@ async function privateDatasetsLeftPublic(
           AND NOT EXISTS (
             SELECT 1 FROM publication_requests pr
              WHERE pr.dataset_id = d.dataset_id AND pr.status <> 'published'
-               AND (pr.status = 'approving' OR pr.steps_completed LIKE '%"s3_public_read"%'))`,
+               AND (pr.status = 'approving' OR pr.steps_completed LIKE '%"s3_public_read"%'
+                    OR pr.steps_completed LIKE '%"s3_promote"%'))`,
     )
     .bind(JSON.stringify(dropped))
     .all<{ dataset_id: string }>();
@@ -2693,7 +2734,6 @@ export async function waitForPublicPropagation(
 ): Promise<PublicPropagationResult> {
   const maxAttempts = opts?.maxAttempts ?? 6;
   const delayMs = opts?.delayMs ?? 2000;
-  const { bucket, region } = options;
 
   // Grab any one blob under objects/ to probe (the first page is enough).
   let key: string | null = null;
@@ -2716,8 +2756,7 @@ export async function waitForPublicPropagation(
     return { checked: false, propagated: false, attempts: 0, key: null };
   }
 
-  const encodedKey = key.split("/").map(encodeURIComponent).join("/");
-  const url = `https://${bucket}.s3.${region}.amazonaws.com/${encodedKey}`;
+  const url = `${bucketOrigin(options)}/${encodeKeyPath(key)}`;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     let status = 0;
