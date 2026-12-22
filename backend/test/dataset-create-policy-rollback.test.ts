@@ -677,15 +677,17 @@ describe("a publication that could not be taken back is refused (#3318)", () => 
   describe.each(PATHS)("%s", (path, publish) => {
     // The publication itself takes an entry out and adds the 34 bytes of `prepublish/*`, so it needs 2.
     test.each([
+      [1, "attribution"],
       [2, "attribution"],
       [33, "attribution"],
       [33, "unknown"],
+      [44, "unknown"],
     ])(
-      "%i bytes free, tier %s: it fits, its undo does not, and nothing is changed",
+      "%i bytes free, tier %s: it or its undo does not fit, and nothing is changed",
       async (free, tier) => {
         seed(tier);
         const live = oldPolicyWithFree(free);
-        if (tier === "attribution") {
+        if (tier === "attribution" && free >= 2) {
           expect(policyByteSize(removePrivateDataset(live, BUCKET, ID))).toBeLessThanOrEqual(
             MAX_BUCKET_POLICY_BYTES,
           );
@@ -695,7 +697,7 @@ describe("a publication that could not be taken back is refused (#3318)", () => 
           const { answer } = await expectRefusedUntouched(publish);
           expect(answer).toMatchObject(REFUSED[path] as object);
           expect(JSON.stringify(answer)).toContain(
-            `${MAX_BUCKET_POLICY_BYTES + 34 - free} of 20480`,
+            `${MAX_BUCKET_POLICY_BYTES + (tier === "unknown" ? 45 : 34) - free} of 20480`,
           );
           expect(adminSubjects(calls)).toEqual([
             "[NEMAR] ALERT: bucket policy full, dataset creation refused",

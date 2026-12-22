@@ -531,8 +531,8 @@ describe("upload access to a private dataset at its public root", () => {
     else expect(body.upload_urls?.[FILE]).toContain("X-Amz-Signature=");
   }
 
-  function expectNothingIssued({ status, body }: Answer): void {
-    expect(status).toBe(503);
+  function expectNothingIssued({ status, body }: Answer, expected: 409 | 503): void {
+    expect(status).toBe(expected);
     expect(body).toMatchObject({ code: "dataset_storage_not_private", dataset_id: ID });
     expect(body.upload_urls ?? body.credentials ?? body.s3).toBeUndefined();
     expect(sessionPolicies).toEqual([]);
@@ -564,13 +564,13 @@ describe("upload access to a private dataset at its public root", () => {
     test.each([
       ["the policy has no entry for it", () => {}],
       ["there is no policy", () => s3.setBucketPolicy(null)],
-    ])("%s: 503, nothing issued, and one mail a day", async (_name, plant) => {
+    ])("%s: 409, nothing issued, and one mail a day", async (_name, plant) => {
       addDataset(ID, "public", OLD_ACTIVITY);
       plant();
       await withMailCapture(async (sent) => {
         for (let i = 0; i < 2; i++) {
           const answer = await ask(route, body);
-          expectNothingIssued(answer);
+          expectNothingIssued(answer, 409);
           expect(answer.body.error).toContain("trying again before then will not help");
           expect(answer.body.error).not.toContain("Try again in a few minutes");
         }
@@ -597,7 +597,7 @@ describe("upload access to a private dataset at its public root", () => {
           : stubbed(input, init)) as typeof fetch;
       await withMailCapture(async (sent) => {
         const answer = await ask(route, body);
-        expectNothingIssued(answer);
+        expectNothingIssued(answer, 503);
         expect(answer.body.error).toContain("Try again in a few minutes");
         expect(sendsTo(sent, ADMIN_MAIL)).toEqual([]);
       });
@@ -640,7 +640,7 @@ describe("upload access to a private dataset at its public root", () => {
     addDataset("nm000433", "public");
     await withMailCapture(async (sent) => {
       for (const id of [ID, "nm000433"]) {
-        expect((await ask("upload-credentials", {}, id)).status).toBe(503);
+        expect((await ask("upload-credentials", {}, id)).status).toBe(409);
       }
       expect(sendsTo(sent, ADMIN_MAIL)).toHaveLength(2);
     });

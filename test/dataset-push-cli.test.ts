@@ -559,6 +559,14 @@ describe("nemar dataset push (entry point)", () => {
       ["read-only access", READ_ONLY],
       ["an old CLI", { status: 426, body: { error: "CLI version too old" } }],
       ["no such dataset", { status: 404, body: { error: "Dataset not found" } }],
+      [
+        "storage that is open to anyone",
+        { status: 409, body: { error: "It is not private", code: "dataset_storage_not_private" } },
+      ],
+      [
+        "storage not shown to be private",
+        { status: 503, body: { error: "Not confirmed", code: "dataset_storage_not_private" } },
+      ],
     ])("a refusal is final, though the server confirms the place: %s", async (_name, refusal) => {
       const output = await stopped("refused-data", { refusal, download: true });
       expect(output).toContain("NEMAR refused upload credentials");

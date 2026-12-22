@@ -252,21 +252,24 @@ export async function refuseUnlessStagedIsPrivate(
  * It does not write the entry: that could undo a publication under way, which takes the entry out before
  * the row says `public`, and the policy may have no room for it.
  *
+ * A missing entry is answered 409 and not 5xx: the CLI takes a 5xx for no answer, and its push then falls back
+ * on AWS keys from the environment, which would store the files in the open place. A policy that could not be
+ * read is 503, so that the renewal of a long upload tries again.
+ *
  * Exempt are the two kinds of private row that have no entry on purpose: a mirror of public OpenNeuro data
  * (`source = 'openneuro'`), and the test dataset whose reset makes it private without one.
  */
 export async function refuseUnlessPublicRootIsPrivate(
   env: Bindings,
   row: StorageLocationRow & { visibility: string; source: string | null },
-): Promise<NotPrivateRefusal | null> {
+): Promise<{ status: 409 | 503; body: NotPrivateRefusal } | null> {
   const datasetId = row.dataset_id;
   if (row.visibility === "public" || isPrepublishRoot(storageRootOf(row))) return null;
   if (row.source === "openneuro" || datasetId === RESETTABLE_TEST_DATASET_ID) return null;
 
-  const refusal = (error: string): NotPrivateRefusal => ({
-    error,
-    code: "dataset_storage_not_private",
-    dataset_id: datasetId,
+  const refusal = (status: 409 | 503, error: string) => ({
+    status,
+    body: { error, code: "dataset_storage_not_private" as const, dataset_id: datasetId },
   });
   const options = s3OptionsFromEnv(env);
   let policy: Awaited<ReturnType<typeof getBucketPolicy>>;
@@ -277,6 +280,7 @@ export async function refuseUnlessPublicRootIsPrivate(
       `${DATASET_STORAGE_NOT_PRIVATE_TAG} ${datasetId}: the bucket policy could not be read: ${err instanceof Error ? err.message : String(err)}`,
     );
     return refusal(
+      503,
       `NEMAR could not confirm that the storage of ${datasetId} is private, so it gave no access to upload to it. Try again in a few minutes; if this comes back, write to support@nemar.org.`,
     );
   }
@@ -286,6 +290,7 @@ export async function refuseUnlessPublicRootIsPrivate(
   );
   await notifyStoragePolicyAlert(env, { condition: "dataset_entry_missing", datasetId });
   return refusal(
+    409,
     `The storage of ${datasetId} is not private at the moment, so NEMAR gave no access to upload to it. A NEMAR administrator has to correct this, and trying again before then will not help. Write to support@nemar.org to ask when it is done.`,
   );
 }

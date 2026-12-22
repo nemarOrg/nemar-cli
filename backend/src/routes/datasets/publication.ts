@@ -1622,7 +1622,7 @@ export function registerPublicationRoutes(datasetRoutes: DatasetsRouter): void {
     if (claim === null) return c.json(refuseMoveBegun(datasetId), 409);
     try {
       // Step 0: Step 3 puts the bucket policy back when the database fails, so ask, before anything is
-      // changed, whether that would fit.
+      // changed, whether both writes would fit.
       try {
         await assertPublicationCanBeUndone(s3OptionsFromEnv(c.env), datasetId, db);
       } catch (undoError) {
@@ -1633,7 +1633,7 @@ export function registerPublicationRoutes(datasetRoutes: DatasetsRouter): void {
         return c.json(
           {
             error: full
-              ? "The S3 bucket policy is too full to take this publication back if it failed. Nothing was changed."
+              ? "The S3 bucket policy is too full for this publication, or to take it back if it failed. Nothing was changed."
               : "Could not check the S3 bucket policy. Nothing was changed.",
             ...(full ? { code: "bucket_policy_full" } : {}),
             details,

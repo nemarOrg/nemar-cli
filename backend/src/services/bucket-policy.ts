@@ -914,17 +914,17 @@ export function preflightPublicPolicySize(
   };
 }
 
-/** What taking a publication back would come to, priced before it is made. */
+/** What a publication and taking it back would come to, priced before it is made. */
 export interface PublicationUndoPlan {
-  /** True when the policy after the undo fits, or making the dataset public writes none to take back. */
+  /** True when both writes fit, or making the dataset public writes none. */
   ok: boolean;
-  /** Size of the policy after the undo (the live policy's when no write is needed). */
+  /** Size of the larger of the two policies (the live policy's when no write is needed). */
   bytes: number;
 }
 
 /**
- * Price the undo of making `datasetId` public: the policy that the publication would write, with the dataset
- * made private again. It can be larger than the live policy, because every write adds the static entries that
+ * Price making `datasetId` public and its undo: the policy that the publication would write, and that one with
+ * the dataset made private again. The second can be larger than the live policy, because every write adds the static entries that
  * an older policy lacks. So a publication can fit while its undo does not, and its files would stay public.
  */
 export function planPublicationUndo(
@@ -935,7 +935,8 @@ export function planPublicationUndo(
 ): PublicationUndoPlan {
   const publish = planVisibilityTransition(policy, bucket, datasetId, false, derivativeIds);
   if (publish.noWriteNeeded) return { ok: true, bytes: publish.currentBytes };
-  const { bytes } = planVisibilityTransition(publish.next, bucket, datasetId, true, derivativeIds);
+  const undo = planVisibilityTransition(publish.next, bucket, datasetId, true, derivativeIds);
+  const bytes = Math.max(publish.bytes, undo.bytes);
   return { ok: bytes <= MAX_BUCKET_POLICY_BYTES, bytes };
 }
 

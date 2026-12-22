@@ -3749,6 +3749,11 @@ const isPrepublishNotPrivate = (error: unknown): boolean =>
   error instanceof ApiError &&
   (error.rawBody as { code?: unknown } | null | undefined)?.code === "prepublish_not_private";
 
+/** Whether the server refused an upload because the dataset's own storage is not shown to be private. */
+const isStorageNotPrivate = (error: unknown): boolean =>
+  error instanceof ApiError &&
+  (error.rawBody as { code?: unknown } | null | undefined)?.code === "dataset_storage_not_private";
+
 /**
  * The data copy of `nemar dataset push` and `nemar dataset update` when NEMAR issued upload
  * credentials: the renewing, location-log-driven copy, renewed through the same credentials
@@ -6842,7 +6847,7 @@ Examples:
               spinner.fail(`Could not request access: ${errorDetail(retryError)}`);
             }
             s3PushFailed = true;
-          } else if (!isTransientRenewError(credError)) {
+          } else if (!isTransientRenewError(credError) || isStorageNotPrivate(credError)) {
             // The server answered, and the answer is no: other credentials do not change it.
             stop(
               `NEMAR refused upload credentials for ${pushDatasetId}: ${errorDetail(credError)}`,

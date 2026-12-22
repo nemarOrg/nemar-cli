@@ -2410,8 +2410,8 @@ export async function preflightDatasetPublicPolicy(
 }
 
 /**
- * Throw a {@link BucketPolicyFullError} unless making `datasetId` public could be taken back: the policy
- * after the publication, with the dataset private again, has to fit. Reads only. For the paths that write
+ * Throw a {@link BucketPolicyFullError} unless making `datasetId` public fits and could be taken back: the
+ * policy after the publication has to fit, and so has that one with the dataset private again. Reads only. For the paths that write
  * the policy before the database and put it back when the database fails; asked before anything is changed,
  * so a refusal leaves everything as it was. A policy that cannot be read throws too.
  */
@@ -2430,7 +2430,7 @@ export async function assertPublicationCanBeUndone(
   const undo = planPublicationUndo(current, options.bucket, datasetId, derivativeIds);
   if (undo.ok) return;
   throw new BucketPolicyFullError(
-    `Bucket policy full: making ${datasetId} public could not be undone if a later step failed, because making it private again would write ${undo.bytes} of ${MAX_BUCKET_POLICY_BYTES} bytes; free space in the bucket policy first (#3318, ADR 0145)`,
+    `Bucket policy full: making ${datasetId} public, or making it private again if a later step failed, would write ${undo.bytes} of ${MAX_BUCKET_POLICY_BYTES} bytes; free space in the bucket policy first (#3318, ADR 0145)`,
     undo.bytes,
   );
 }

@@ -1214,7 +1214,7 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
       const notPrivate = await refuseUnlessStagedIsPrivate(c.env, root);
       if (notPrivate) return c.json(notPrivate, 503);
       const open = await refuseUnlessPublicRootIsPrivate(c.env, dataset);
-      if (open) return c.json(open, 503);
+      if (open) return c.json(open.body, open.status);
 
       // Generate presigned URLs using backend credentials
       let uploadUrls: Record<string, string>;
@@ -1333,7 +1333,7 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
       }
 
       const open = await refuseUnlessPublicRootIsPrivate(c.env, dataset);
-      if (open) return c.json(open, 503);
+      if (open) return c.json(open.body, open.status);
 
       // Update last_activity_at to prevent staleness cleanup
       await db
