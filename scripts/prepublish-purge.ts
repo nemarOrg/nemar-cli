@@ -204,6 +204,13 @@ function vanished(versions: readonly PrefixEntry[], groups: readonly Group[]): P
     .map(({ key }) => ({ key, because: "not checked" }));
 }
 
+/** The names that are hidden: the latest version of each is a delete marker, so no file is there now. */
+export function hiddenKeys(
+  versions: ReadonlyArray<Pick<PrefixEntry, "key" | "kind" | "isLatest">>,
+): Set<string> {
+  return new Set(versions.filter((v) => v.kind === "marker" && v.isLatest).map((v) => v.key));
+}
+
 /**
  * Throw unless the versions of `key` may be deleted here: it is a key of the staged copy as
  * `assertUnderStagedRoot` has it, or its name is one no path can carry, and then it has to begin with this very
@@ -311,9 +318,7 @@ async function purge(options: Options, ctx: S3Ctx, credentials: CredentialSource
 
   // Once more: checking many files takes a while.
   await assertDeletable();
-  const hidden = new Set(
-    versions.filter((v) => v.kind === "marker" && v.isLatest).map((v) => v.key),
-  );
+  const hidden = hiddenKeys(versions);
   let deleted = 0;
   const failed: string[] = [];
   for (const group of groups) {

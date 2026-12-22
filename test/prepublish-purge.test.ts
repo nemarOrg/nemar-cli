@@ -28,7 +28,7 @@ import {
   startPromotedWorld,
   text,
 } from "../backend/test/helpers/promoted-dataset";
-import { assertPurgeable, groupsOf } from "../scripts/prepublish-purge";
+import { assertPurgeable, groupsOf, hiddenKeys } from "../scripts/prepublish-purge";
 import { type StagedRoot, StorageLocationError, promotionRoots } from "../shared/storage-location";
 import { type RefusingProxy, startRefusingProxy } from "./helpers/refusing-proxy";
 import { toolOrFail } from "./scrub/helpers/require-tools";
@@ -200,6 +200,23 @@ describe("what the script may delete, and in which groups", () => {
     const cast = destination as unknown as StagedRoot;
     const theirs = `${destination}zarr/../x`;
     expect(() => assertPurgeable(cast, theirs, new Set([theirs]))).toThrow();
+  });
+
+  test("a name is hidden when its latest version is a delete marker, and not when an older one is", () => {
+    const version = (key: string, kind: "version" | "marker", isLatest: boolean) => ({
+      key,
+      kind,
+      isLatest,
+    });
+    expect([
+      ...hiddenKeys([
+        version("hidden", "marker", true),
+        version("hidden", "version", false),
+        version("written again", "version", true),
+        version("written again", "marker", false),
+        version("never hidden", "version", true),
+      ]),
+    ]).toEqual(["hidden"]);
   });
 
   test("a group is one stretch of names in S3's order, whatever order the listing came in", () => {
