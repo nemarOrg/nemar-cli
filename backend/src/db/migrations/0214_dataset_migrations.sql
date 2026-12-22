@@ -22,6 +22,7 @@
 -- publication request. `progress` is how far an unfinished pass got, `multipart` the one unfinished multipart
 -- copy, `stopped_*` what the last call stopped at (a key is named here and in the administrator's answer only).
 -- `lease` keeps two calls from working on one dataset at a time.
+-- `branch_looked_at` is when the daily look last read the dataset's git-annex branch.
 CREATE TABLE dataset_migrations (
   dataset_id TEXT PRIMARY KEY NOT NULL,
   run_id TEXT NOT NULL,
@@ -42,7 +43,8 @@ CREATE TABLE dataset_migrations (
   stopped_key TEXT,
   stopped_reason TEXT,
   lease TEXT,
-  lease_until TEXT
+  lease_until TEXT,
+  branch_looked_at TEXT
 );
 
 CREATE INDEX idx_dataset_migrations_open ON dataset_migrations(dataset_id)

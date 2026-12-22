@@ -2347,17 +2347,18 @@ const workerHandlers = recordHandlerFailures({
       );
 
       // #3323 (the same ADR): whether anything was stored at the public root of a private dataset after it
-      // moved to `prepublish/`, and whether the bucket policy still keeps private what has to be. It makes
+      // moved to `prepublish/`, whether the bucket policy still keeps private what has to be, and whether the
+      // git-annex branches of the moved ones still name their new place, 25 a day. It makes
       // things private again by writing the policy, and mails the administrators; it never copies, deletes or
       // makes anything public. PRODUCTION-ONLY, deliberately NOT in DEV_CRON_ALLOWLIST, and it refuses outside
-      // exact production on its own. At most 200 listings of one key and three D1 statements a run, and more
-      // only where something is wrong. It rejects, and so beats `failed`, when a dataset could not be looked at.
+      // exact production on its own. A listing request for each 1,000 folders of the bucket, two GitHub requests
+      // for each branch, five D1 statements, and more only where something is wrong. It rejects, and so beats `failed`, when a dataset could not be looked at.
       ctx.waitUntil(
         beat("moved-datasets-look", () => runMovedDatasetsLook(env))
           .then((r) => {
-            if (r.reopened + r.restored > 0) {
+            if (r.reopened + r.restored + r.misplaced > 0) {
               console.error(
-                `[storage-migration] looked at ${r.looked}; reopened ${r.reopened}, entries put back ${r.restored}`,
+                `[storage-migration] looked at ${r.looked}; reopened ${r.reopened}, entries put back ${r.restored}, branches at the old place ${r.misplaced}`,
               );
             }
           })

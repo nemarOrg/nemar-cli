@@ -10,21 +10,34 @@
  * WHAT CAN STILL ARRIVE at `<id>/`: every session and signed URL is over two hours after the row changed, and a
  * job outside the Worker with credentials of its own asks for the place when it starts and lives for six hours at
  * most, so the entry waits for seven. A person with keys to the bucket can write there at any time.
- * {@link lookAtMovedDatasets} finds that within a day, puts the entry back and tells the administrators.
+ * {@link lookAtMovedDatasets} looks at every moved dataset once a day, puts the entry back and tells the
+ * administrators.
  */
 
 import {
+  PREPUBLISH_SEGMENT,
   accessProbeKey,
   migrationRoots,
   publicStorageRoot,
 } from "../../../shared/storage-location.js";
 import type { Bindings } from "../types/bindings.js";
+import { checkRecordedPlace } from "./annex-repoint.js";
 import {
   MAX_BUCKET_POLICY_BYTES,
   isDatasetPrivate,
   planVisibilityTransition,
 } from "./bucket-policy.js";
-import { type Actor, NOT_STOPPED_SQL, phaseOf, readMove, step } from "./migration-record.js";
+import { getDatasetsToken } from "./github-auth.js";
+import {
+  type Actor,
+  NOT_STOPPED_SQL,
+  leaseMove,
+  phaseOf,
+  readMove,
+  releaseMove,
+  step,
+} from "./migration-record.js";
+import { annexedAt } from "./old-files.js";
 import { assertPublicRootPrivate } from "./prepublish.js";
 import {
   ENTRY_MUST_STAY_SQL,
@@ -33,7 +46,13 @@ import {
   entriesThatMustStay,
 } from "./public-root-entry.js";
 import { isExactProduction } from "./repull-switches.js";
-import { type S3Io, headObject, hideObject, listObjectsAfter } from "./s3-object-copy.js";
+import {
+  type S3Io,
+  headObject,
+  hideObject,
+  listObjectsAfter,
+  listTopFolders,
+} from "./s3-object-copy.js";
 import {
   BucketPolicyFullError,
   NoBucketPolicyError,
@@ -285,8 +304,8 @@ export async function dropEntries(
   return { kind: "dropped", bytesBefore, bytesAfter };
 }
 
-/** Old places listed in one run: one request to S3 each. */
-const LOOK_ROWS = 200;
+/** git-annex branches read in one run: two requests to GitHub and two to S3 each. */
+const LOOK_BRANCHES = 25;
 
 export interface MovedLookResult {
   skipped: boolean;
@@ -295,18 +314,22 @@ export interface MovedLookResult {
   reopened: number;
   /** Datasets whose entry the policy had lost, put back. */
   restored: number;
+  /** Datasets whose git-annex branch names the old place again. Told, and not corrected. */
+  misplaced: number;
   failed: number;
 }
 
 /**
- * The daily look at datasets that moved to `prepublish/`. Production only. It never deletes and never copies; it
- * writes to the policy only to make something private again.
+ * The daily look at every dataset that moved to `prepublish/`. Production only. It never deletes and never copies;
+ * it writes to the policy only to make something private again.
  *
- * One read of the policy, at most {@link LOOK_ROWS} listings of one key, three D1 statements, and more only for a
- * dataset where something is wrong. It rejects when one could not be looked at, after the others were.
+ * One read of the policy, a listing of the bucket's top-level folders (a request for each 1,000 of them, however
+ * many datasets moved), the git-annex branches of {@link LOOK_BRANCHES} datasets, those not looked at for the
+ * longest, four D1 statements, and more only for a dataset where something is wrong. It rejects when the folders
+ * could not be listed to the end, or one of these datasets could not be looked at.
  */
 export async function runMovedDatasetsLook(env: Bindings): Promise<MovedLookResult> {
-  const nothing = { looked: 0, reopened: 0, restored: 0, failed: 0 };
+  const nothing = { looked: 0, reopened: 0, restored: 0, misplaced: 0, failed: 0 };
   if (!isExactProduction(env)) return { skipped: true, ...nothing };
   const result = await lookAtMovedDatasets(env);
   if (result.failed > 0)
@@ -316,7 +339,14 @@ export async function runMovedDatasetsLook(env: Bindings): Promise<MovedLookResu
 
 /** {@link runMovedDatasetsLook} without its fence. */
 export async function lookAtMovedDatasets(env: Bindings): Promise<MovedLookResult> {
-  const result = { skipped: false, looked: 0, reopened: 0, restored: 0, failed: 0 };
+  const result = {
+    skipped: false,
+    looked: 0,
+    reopened: 0,
+    restored: 0,
+    misplaced: 0,
+    failed: 0,
+  };
   const options = s3OptionsFromEnv(env);
   const io: S3Io = { options, onRequest: () => {} };
   const failed = (id: string, err: unknown) => {
@@ -333,6 +363,8 @@ export async function lookAtMovedDatasets(env: Bindings): Promise<MovedLookResul
     for (const { dataset_id } of held) {
       if (isDatasetPrivate(policy, options.bucket, dataset_id)) continue;
       try {
+        // Asked again: the policy was read after the list, and a move may have ended in between.
+        if ((await entriesThatMustStay(env.DB, [dataset_id])).length === 0) continue;
         if (await holdEntry(env, dataset_id)) result.restored += 1;
       } catch (err) {
         failed(dataset_id, err);
@@ -340,27 +372,88 @@ export async function lookAtMovedDatasets(env: Bindings): Promise<MovedLookResul
     }
   }
 
+  // A folder is named when an object is stored in it now: old versions and delete markers do not count.
+  const folders = await listTopFolders(io);
   const { results: moved } = await env.DB.prepare(
     `SELECT m.dataset_id FROM dataset_migrations m JOIN datasets d ON d.dataset_id = m.dataset_id
       WHERE d.storage_location = 'prepublish' AND m.emptied_at IS NOT NULL AND m.rollback_at IS NULL
-      ORDER BY m.looked_at IS NOT NULL, m.looked_at LIMIT ?`,
-  )
-    .bind(LOOK_ROWS)
-    .all<{ dataset_id: string }>();
+      ORDER BY m.dataset_id`,
+  ).all<{ dataset_id: string }>();
+  // The files of every one of them are there, so a listing without it is not one of this bucket's content.
+  if (moved.length > 0 && !folders.has(`${PREPUBLISH_SEGMENT}/`)) {
+    throw new Error(
+      `the listing of the bucket names no ${PREPUBLISH_SEGMENT}/ and is not believed`,
+    );
+  }
   for (const { dataset_id } of moved) {
+    result.looked += 1;
+    if (!folders.has(migrationRoots(dataset_id).source)) continue;
     try {
-      if (await reopenIfOccupied(env, io, dataset_id)) result.reopened += 1;
-      result.looked += 1;
+      if (await reopenUnderLease(env, io, dataset_id)) result.reopened += 1;
     } catch (err) {
       failed(dataset_id, err);
     }
   }
-  if (moved.length > 0) {
-    await env.DB.prepare(
-      "UPDATE dataset_migrations SET looked_at = datetime('now') WHERE dataset_id IN (SELECT value FROM json_each(?))",
-    )
-      .bind(JSON.stringify(moved.map((row) => row.dataset_id)))
-      .run();
-  }
+  await lookAtBranches(env, io, result, failed);
   return result;
+}
+
+/**
+ * Whether the git-annex branches of moved datasets still name the new place. Every clone from before the move
+ * records the old one, and an older CLI may push that at any time. No file is lost or shown by it, so it is told
+ * and left to the administrator's command. A dataset whose move is under way is read by the move itself.
+ */
+async function lookAtBranches(
+  env: Bindings,
+  io: S3Io,
+  result: MovedLookResult,
+  failed: (id: string, err: unknown) => void,
+): Promise<void> {
+  const { results: due } = await env.DB.prepare(
+    `SELECT d.dataset_id, d.github_repo FROM dataset_migrations m JOIN datasets d ON d.dataset_id = m.dataset_id
+      WHERE d.storage_location = 'prepublish' AND m.entry_dropped_at IS NOT NULL AND m.rolled_back_at IS NULL
+      ORDER BY m.branch_looked_at IS NOT NULL, m.branch_looked_at, m.dataset_id LIMIT ?`,
+  )
+    .bind(LOOK_BRANCHES)
+    .all<{ dataset_id: string; github_repo: string | null }>();
+  if (due.length === 0) return;
+  // First, so that one that fails every time does not keep the others from their turn.
+  await env.DB.prepare(
+    "UPDATE dataset_migrations SET branch_looked_at = datetime('now') WHERE dataset_id IN (SELECT value FROM json_each(?))",
+  )
+    .bind(JSON.stringify(due.map((row) => row.dataset_id)))
+    .run();
+  const pat = await getDatasetsToken(env);
+  for (const { dataset_id, github_repo } of due) {
+    try {
+      const repo = github_repo?.split("/")[1];
+      if (!repo) throw new Error("its row names no repository");
+      const { destination } = migrationRoots(dataset_id);
+      const dataset = await annexedAt(io, destination);
+      if ((await checkRecordedPlace(repo, pat, dataset, destination)) !== "elsewhere") continue;
+      result.misplaced += 1;
+      console.error(`${TAG} ${dataset_id}: its git-annex branch names its old place again`);
+      await notifyStoragePolicyAlert(env, {
+        condition: "old_place_recorded",
+        datasetId: dataset_id,
+      });
+    } catch (err) {
+      failed(dataset_id, err);
+    }
+  }
+}
+
+/** {@link reopenIfOccupied}, while no call of the move works on the dataset. */
+async function reopenUnderLease(env: Bindings, io: S3Io, datasetId: string): Promise<boolean> {
+  const lease = await leaseMove(env.DB, datasetId);
+  if (lease === null) {
+    if ((await readMove(env.DB, datasetId))?.storage_location !== "prepublish") return false;
+    // Not silently: a call that was cut off holds its lease for some minutes and looks at nothing.
+    throw new Error("something is stored at its public place while a call of its move is at work");
+  }
+  try {
+    return await reopenIfOccupied(env, io, datasetId);
+  } finally {
+    await releaseMove(env.DB, datasetId, lease);
+  }
 }

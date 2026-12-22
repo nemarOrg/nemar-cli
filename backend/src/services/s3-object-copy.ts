@@ -210,6 +210,49 @@ export async function listObjectsAfter(
   return { objects, more };
 }
 
+/** Pages of {@link listTopFolders}, 1,000 folders each: more than there can be datasets. */
+const TOP_FOLDER_PAGES = 1000;
+
+/**
+ * Every folder at the top of the bucket that holds a current object, with its `/`. S3 folds the keys of a folder
+ * into one entry, so this costs a request for each 1,000 folders, whatever is in them. An answer that is not a
+ * complete listing, and a list that does not come to its end, throws: it is never taken for "nothing there".
+ */
+export async function listTopFolders(io: S3Io): Promise<Set<string>> {
+  const what = "listing the bucket's folders";
+  const folders = new Set<string>();
+  let token: string | null = null;
+  for (let page = 0; page < TOP_FOLDER_PAGES; page++) {
+    const { response, text } = await send(io, what, {
+      method: "GET",
+      query: {
+        "list-type": "2",
+        "encoding-type": "url",
+        "max-keys": "1000",
+        prefix: "",
+        delimiter: "/",
+        ...(token === null ? {} : { "continuation-token": token }),
+      },
+    });
+    const truncated = /<IsTruncated>\s*(true|false)\s*<\/IsTruncated>/.exec(text)?.[1];
+    if (!response.ok || truncated === undefined || !text.includes("</ListBucketResult>")) {
+      throw new S3CopyError("failed", `${what}: HTTP ${response.status}${codeOf(text)}`);
+    }
+    for (const [, entry] of text.matchAll(/<CommonPrefixes>([\s\S]*?)<\/CommonPrefixes>/g)) {
+      const folder = tag(entry as string, "Prefix");
+      if (folder === null) throw new S3CopyError("failed", `${what}: an entry could not be read`);
+      folders.add(decodeURIComponent(folder.replace(/\+/g, " ")));
+    }
+    if (truncated === "false") return folders;
+    const next = tag(text, "NextContinuationToken");
+    if (next === null || next === token) {
+      throw new S3CopyError("failed", `${what}: there is more, and the answer does not say where`);
+    }
+    token = next;
+  }
+  throw new S3CopyError("failed", `${what}: it did not end`);
+}
+
 /** What a HEAD in checksum mode says of an object. */
 export interface ObjectFacts {
   size: number;

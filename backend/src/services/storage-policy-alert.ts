@@ -1,7 +1,7 @@
 /**
  * Admin alerts about the shared S3 bucket policy (#2497, ADR 0145).
  *
- * Fifteen conditions, each logged with a stable tag every time and mailed to
+ * Sixteen conditions, each logged with a stable tag every time and mailed to
  * the admins at most once a day:
  *
  *  - `near_cap`: a policy write left it above 80% of AWS's 20,480-byte cap,
@@ -36,7 +36,9 @@
  *  - `old_storage_open`: private files of a dataset that moves, or moved, to `prepublish/` were at its public
  *    root without a policy entry, and whether the entry could be put back (keyed per dataset and outcome);
  *  - `entries_lost`: a write of the policy met another writer's, stopped, and left private datasets without
- *    their entries; which could be put back (keyed by the datasets and the outcome).
+ *    their entries; which could be put back (keyed by the datasets and the outcome);
+ *  - `old_place_recorded`: the git-annex branch of a dataset that moved to `prepublish/` names its old place
+ *    again (keyed per dataset). Nothing repairs it but the administrator's command.
  *
  * Each condition has its own daily key, so one never silences another.
  *
@@ -108,7 +110,8 @@ export type StoragePolicyAlert =
   | { condition: "staged_copy_moved_back"; datasetId: string }
   | { condition: "staged_copy_failed"; datasetId: string; reason: string }
   | { condition: "old_storage_open"; datasetId: string; reason: string; restored: boolean }
-  | { condition: "entries_lost"; restored: string[]; open: string[] };
+  | { condition: "entries_lost"; restored: string[]; open: string[] }
+  | { condition: "old_place_recorded"; datasetId: string };
 
 /** The conditions that are about one dataset, each mailed for each. */
 const PER_DATASET: ReadonlySet<StoragePolicyAlert["condition"]> = new Set([
@@ -119,6 +122,7 @@ const PER_DATASET: ReadonlySet<StoragePolicyAlert["condition"]> = new Set([
   "staged_copy_moved_back",
   "staged_copy_failed",
   "old_storage_open",
+  "old_place_recorded",
 ]);
 
 /** Why a staged file stays, as the mail says it. */
@@ -333,6 +337,15 @@ function describe(alert: StoragePolicyAlert): {
             : [
                 `Their entries were put back: ${alert.restored.join(", ")}. Their files could be read for some seconds.`,
               ]),
+        ],
+      };
+    case "old_place_recorded":
+      return {
+        subject: `[NEMAR] The git-annex branch of ${alert.datasetId} names its old storage again`,
+        headline: `A push sent clones of ${alert.datasetId} back to the place its files were moved from`,
+        lines: [
+          "A clone from before the move, with an older CLI or with git-annex by hand, had written the old place to the dataset's git-annex branch. Nothing is stored there any more, so a new clone finds no files. Nothing is lost, and nothing was changed.",
+          `Record the right place with: nemar admin storage migrate ${alert.datasetId} --apply --confirm ${alert.datasetId}. If it comes again, somebody still pushes from such a clone: they have to update the CLI and run nemar dataset get in it once.`,
         ],
       };
     case "rollback_incomplete":
