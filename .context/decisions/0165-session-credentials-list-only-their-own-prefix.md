@@ -120,6 +120,9 @@ A dataset under `prepublish/<id>/` (ADR 0194) is new, sits behind an owner switc
 1. `s3:ListBucket` carries `StringLike` on `s3:prefix` for `prepublish/<id>/objects/*`, for uploads and downloads; there is no `s3:CreateBucket` and no `s3:GetBucketLocation`.
 2. A new remote is set up in a sixth way, a variant of (e): the **Worker** writes the prefix's marker, a new random uuid, before it mints the first upload session (`ensureAnnexMarker`), and the CLI adopts it as it adopts any orphaned marker (ADR 0185).
    It adds no step and no conditional write to the CLI, and two first uploads cannot write two markers from two machines.
+   Such a marker is assigned, not orphaned, so the CLI also adopts it where ADR 0185 leaves an orphan alone: when origin has a git-annex branch that names no `nemar-s3`, which is what a deposit with no data file leaves.
+   Two clones that both do it take one uuid and are one remote.
+   A branch that names another uuid is still a conflict, and an origin that cannot be read still stops the setup.
    It is not (c): the Worker writes one object that git-annex only compares, never `remote.log` or the `git-annex` branch.
 3. The CLI copies with `--fast`, because `HEAD` of a missing key is expected to answer 403 under this policy.
 

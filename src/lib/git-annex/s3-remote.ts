@@ -784,12 +784,19 @@ function manualAnnexUuidAdoption(
   return `${markerNeeded}Delete nothing. Once a person has confirmed that no clone records ${uuid} for another remote, adopt it by hand in a clone of origin with its git-annex branch fetched: git annex initremote ${name} ${remoteArgs.join(" ")} uuid=${uuid}, then git push origin git-annex, then re-run. Otherwise reconcile per nemarOrg/nemar-cli#1320.`;
 }
 
-/** The rules of “An orphaned annex-uuid marker is adopted, never deleted”. */
+/**
+ * The rules of “An orphaned annex-uuid marker is adopted, never deleted”, and one of its own for a
+ * staged prefix, whose marker is no orphan: the server wrote it for whoever sets the remote up first
+ * (ADR 0165, amendment of 2026-12-21). So it is adopted even when origin has a git-annex branch that
+ * names no such remote, which is what a deposit with no data file leaves. Two clones that do so take
+ * the same uuid, and are the same remote.
+ */
 function decideAnnexUuidPreflight(args: {
   bucketUuid: string | null;
   branchUuids: string[];
   originHasAnnexBranch: boolean;
   adopt: boolean;
+  assigned: boolean;
   remoteArgs: string[];
   name: string;
 }): AnnexUuidPreflight {
@@ -799,7 +806,7 @@ function decideAnnexUuidPreflight(args: {
     return { kind: "clear", bucketUuid };
   }
   const recovery = manualAnnexUuidAdoption(bucketUuid, remoteArgs, name);
-  if (branchUuids.length === 0 && args.originHasAnnexBranch) {
+  if (branchUuids.length === 0 && args.originHasAnnexBranch && !args.assigned) {
     return {
       kind: "unchecked",
       reason: `Bucket ${bucketUuid}; branch none. Origin has a git-annex branch. ${recovery}`,
@@ -1087,11 +1094,13 @@ export async function preflightBucketAnnexUuid(
     ["git", "rev-parse", "--verify", "--quiet", "refs/remotes/origin/git-annex"],
     { cwd: datasetPath },
   );
+  const assigned = args.adoptWhenNothingPushed === true && isStagedObjectsPrefix(prefix);
   return decideAnnexUuidPreflight({
     bucketUuid,
     branchUuids: branch.uuids,
     originHasAnnexBranch: args.originAnnex === "merged" || originBranch.exitCode === 0,
-    adopt: args.adoptWhenNothingPushed === true && originBranch.exitCode === 1,
+    adopt: assigned || (args.adoptWhenNothingPushed === true && originBranch.exitCode === 1),
+    assigned,
     remoteArgs,
     name,
   });

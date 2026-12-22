@@ -721,11 +721,20 @@ describe(`a dataset the backend stores under prepublish/, on git-annex ${VERSION
     async (_name, id, remotes) => {
       NAMED_PREFIX[id] = `prepublish/${id}/objects`;
       const { out } = await publishedClone(id, "issue", remotes, { recordedPrefix: own(id) });
+      // The server writes a staged prefix's marker before it answers credentials for it. Origin has a
+      // git-annex branch that names no nemar-s3, as a deposit with no data file leaves it.
+      const uuid = crypto.randomUUID();
+      if (remotes === "none") {
+        standin.putObject("nemar", `${own(id)}annex-uuid`, new TextEncoder().encode(uuid));
+      }
       addRecordings(out, 2);
       const prsBefore = prCreates().length;
       const from = standin.log.length;
       const r = await update(out);
       expect(r.code, r.log).toBe(0);
+      if (remotes === "none") {
+        expect(await sh(out, ["git", "config", "remote.nemar-s3.annex-uuid"])).toBe(uuid);
+      }
       expect(prCreates()).toHaveLength(prsBefore + 1);
       const { seen, outside } = traffic(id, from);
       expect(seen.filter((e) => e.op === "PutObject").length).toBeGreaterThanOrEqual(2);
