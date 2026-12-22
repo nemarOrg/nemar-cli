@@ -16,6 +16,7 @@ import {
   BucketPolicyFullError,
   MAX_BUCKET_POLICY_BYTES,
   addPrivateDataset,
+  buildPublicAccessPolicy,
   isDerivativesPrivate,
   policyByteSize,
 } from "../src/services/bucket-policy";
@@ -24,7 +25,12 @@ import {
   claimDirectPublication,
   releaseDirectPublication,
 } from "../src/services/direct-publication";
-import { lookAtMovedDatasets, runMovedDatasetsLook } from "../src/services/migration-entry";
+import {
+  type MovedLookResult,
+  lookAtMovedDatasets,
+  lookProblem,
+  runMovedDatasetsLook,
+} from "../src/services/migration-entry";
 import { beginMove } from "../src/services/migration-record";
 import { OldFilesStay, deleteOldFiles } from "../src/services/old-files";
 import { promoteForApproval } from "../src/services/promotion";
@@ -1732,10 +1738,58 @@ describe("the daily look", () => {
       w.db
         .query("SELECT COUNT(*) AS n FROM dataset_migrations WHERE branch_looked_at IS NOT NULL")
         .get();
-    expect(await lookAtMovedDatasets(w.env())).toMatchObject({ failed: 25 });
+    expect(await lookAtMovedDatasets(w.env())).toMatchObject({ unread: 25, failed: 0 });
     expect(seen()).toEqual({ n: 25 });
-    expect(await lookAtMovedDatasets(w.env())).toMatchObject({ failed: 24 });
+    expect(await lookAtMovedDatasets(w.env())).toMatchObject({ unread: 24, failed: 0 });
     expect(seen()).toEqual({ n: 31 });
+  });
+
+  test("a branch that cannot be read is not said to be an open file, and hides none", async () => {
+    legacy();
+    await reach("done");
+    w.annexBranchAway = true;
+    expect(await lookAtMovedDatasets(w.env())).toMatchObject({ unread: 1, failed: 0 });
+    const end = (result: Pick<MovedLookResult, "failed" | "unread">) => lookProblem(result);
+    expect(end({ failed: 0, unread: 0 })).toBeNull();
+    expect(end({ failed: 0, unread: 1 })).toMatchObject({ name: "BranchesNotRead" });
+    expect(end({ failed: 0, unread: 1 })?.message).toContain("opens no file");
+    // A file that arrived, in the same run, behind a listing that fails.
+    movedRow(idOf(1));
+    put(`${idOf(1)}/${LATE}`, late);
+    w.s3.inject("ListObjectsV2", { status: 403, code: "AccessDenied", after: 1, times: 1 });
+    const both = await lookAtMovedDatasets(w.env());
+    expect(both).toMatchObject({ failed: 1, unread: 1 });
+    expect(end(both)).toMatchObject({ name: "MovedDatasetsNotSeen" });
+    expect(end(both)?.message).toContain("may have open files");
+    // Nor does it when the branches cannot be asked for at all.
+    w.db.run("UPDATE dataset_migrations SET emptied_at = '2026-01-01'");
+    failRow("dataset_migrations", "NEW.branch_looked_at IS NOT NULL");
+    w.s3.inject("ListObjectsV2", { status: 403, code: "AccessDenied", after: 1, times: 1 });
+    expect(await lookAtMovedDatasets(w.env())).toMatchObject({ failed: 1, unread: 1 });
+  });
+
+  test("a call that was cut off holds its lease: the entry is put back all the same, and it is told", async () => {
+    legacy();
+    await reach("done");
+    w.mayBePublic(ID);
+    put(`${OLD}${LATE}`, late);
+    w.db.run(
+      "UPDATE dataset_migrations SET lease = 'dead', lease_until = datetime('now', '+10 minutes')",
+    );
+    await withMailCapture(async (calls) => {
+      expect(await lookAtMovedDatasets(w.env())).toMatchObject({ reopened: 0, failed: 1 });
+      const mails = sendsTo(calls, ADMIN_MAIL);
+      expect(mails).toHaveLength(1);
+      expect(JSON.stringify(mails)).toContain(`the old storage of ${ID} was open`);
+    });
+    expect(w.hasEntry(ID)).toBe(true);
+    // The record is that call's until its lease ends.
+    expect(w.moveRecord(ID)).toMatchObject({ lease: "dead" });
+    expect(w.moveRecord(ID).entry_dropped_at).toBeTruthy();
+    outlast();
+    expect(await lookAtMovedDatasets(w.env())).toMatchObject({ reopened: 1, failed: 0 });
+    await finish();
+    expectMoved(new Map([...before, [LATE, "arrived late"]]));
   });
 });
 
@@ -2101,6 +2155,174 @@ describe("a policy write that ends after it left another private dataset open", 
     });
   }
 
+  /** The nth request for the policy from now on is answered with an error, and the ones after it are not. */
+  const noPolicy = (n: number, times = 1) =>
+    w.s3.inject("GetBucketPolicy", {
+      status: 503,
+      code: "ServiceUnavailable",
+      after: n - 1,
+      times,
+    });
+  const BOTH: Array<[string, () => Promise<unknown>]> = [
+    ["a drop", () => dropIt()],
+    ["a rewrite", () => rewrite()],
+  ];
+  async function lossy(): Promise<void> {
+    await world();
+    addsDerivative();
+  }
+
+  test.each(BOTH)("the second write is refused: %s", async (_name, act) => {
+    await lossy();
+    loseOther(2);
+    w.s3.inject("PutBucketPolicy", { status: 409, code: "OperationAborted", after: 1, times: 1 });
+    await ends(act, "HTTP 409", true);
+  });
+
+  test.each(BOTH)("the policy cannot be read for the second write: %s", async (_name, act) => {
+    await lossy();
+    loseOther(2);
+    noPolicy(3);
+    await ends(act, "503", true);
+  });
+
+  test.each(BOTH)("the write cannot be read back: %s", async (_name, act) => {
+    await lossy();
+    loseOther(2);
+    noPolicy(2);
+    await ends(act, "503", true);
+  });
+
+  test.each(BOTH)("the write was made, and its answer was lost: %s", async (_name, act) => {
+    await lossy();
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await real(input, init);
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (!(input instanceof Request) || !writesPolicy(input.method, url)) return response;
+      globalThis.fetch = real;
+      // It was made, from a read that is older than the entry of the other.
+      w.loseEntry(OTHER);
+      return new Response("", { status: 500 });
+    }) as typeof fetch;
+    try {
+      await ends(act, "HTTP 500", true);
+    } finally {
+      globalThis.fetch = real;
+    }
+  });
+
+  test.each(BOTH)("the database does not say who has to be private: %s", async (_name, act) => {
+    await lossy();
+    loseOther(2);
+    // Between the write and its read-back; the question after that is answered again.
+    w.next("GetBucketPolicy", () => w.db.run("ALTER TABLE publication_requests RENAME TO away"), 2);
+    w.next("GetBucketPolicy", () => w.db.run("ALTER TABLE away RENAME TO publication_requests"), 3);
+    await ends(act, "publication_requests", true);
+  });
+
+  test.each(BOTH)("a dataset that was just created is not in the list: %s", async (_name, act) => {
+    await lossy();
+    // Its row and its entry came after the policy was read, so the write took the entry out.
+    w.next("PutBucketPolicy", () =>
+      w.db.run(
+        "INSERT INTO datasets (dataset_id, name, owner_user_id, visibility) SELECT 'nm098900', 'x', owner_user_id, 'private' FROM datasets LIMIT 1",
+      ),
+    );
+    noPolicy(2);
+    await withMailCapture(async (calls) => {
+      await expect(act()).rejects.toThrow("nm098900");
+      expect(w.hasEntry("nm098900")).toBe(true);
+      expect(JSON.stringify(sendsTo(calls, ADMIN_MAIL))).toContain("nm098900");
+    });
+  });
+
+  test.each(BOTH)(
+    "nobody can say: %s: one alarm, no write, and none is said to be lost",
+    async (_name, act) => {
+      await lossy();
+      noPolicy(2, 2);
+      await withMailCapture(async (calls) => {
+        const err = await act().then(
+          () => null,
+          (thrown: unknown) => thrown,
+        );
+        expect(String(err)).toContain("NOT KNOWN");
+        expect(String(err)).not.toContain("lost");
+        expect(String(err)).not.toContain(OTHER);
+        const mails = sendsTo(calls, ADMIN_MAIL);
+        expect(mails).toHaveLength(1);
+        expect(JSON.stringify(mails)).toContain("could not be verified");
+        expect(JSON.stringify(mails)).not.toContain("were lost");
+      });
+      expect(w.s3.opCount("PutBucketPolicy")).toBe(1);
+    },
+  );
+
+  test.each(BOTH)(
+    "nobody can say of the second write: the one known to be lost is named: %s",
+    async (_name, act) => {
+      await lossy();
+      loseOther(2, 4);
+      // The read-back of the second write, and the look after it; then it answers again.
+      noPolicy(4, 2);
+      await withMailCapture(async (calls) => {
+        const err = String(
+          await act().then(
+            () => null,
+            (thrown: unknown) => thrown,
+          ),
+        );
+        expect(err).toContain("NOT KNOWN");
+        expect(err).toContain(`were lost and put back: ${OTHER}`);
+        const mail = JSON.stringify(sendsTo(calls, ADMIN_MAIL));
+        expect(mail).toContain("It is not known whether");
+        expect(mail).toContain(OTHER);
+      });
+      expect(w.hasEntry(OTHER)).toBe(true);
+      expect(w.s3.opCount("PutBucketPolicy")).toBe(3);
+    },
+  );
+
+  test.each(BOTH)(
+    "the write was refused and nothing is lost: the error is its own, and nobody is told: %s",
+    async (_name, act) => {
+      await lossy();
+      w.s3.inject("PutBucketPolicy", { status: 403, code: "AccessDenied", times: 1 });
+      await withMailCapture(async (calls) => {
+        await expect(act()).rejects.toThrow(/^Failed to update bucket policy: HTTP 403/);
+        expect(sendsTo(calls, ADMIN_MAIL)).toEqual([]);
+      });
+      expect(w.s3.opCount("PutBucketPolicy")).toBe(1);
+    },
+  );
+
+  test.each(BOTH)(
+    "the policy was deleted meanwhile: no other is made, which would open the bucket: %s",
+    async (_name, act) => {
+      await lossy();
+      w.next("GetBucketPolicy", () => w.s3.setBucketPolicy(null), 2);
+      await act().catch(() => {});
+      expect(w.s3.opCount("PutBucketPolicy")).toBe(1);
+      w.s3.setBucketPolicy(buildPublicAccessPolicy(BUCKET, []));
+    },
+  );
+
+  test("the entries that go are not put back by it, but for one that must stay by now", async () => {
+    await lossy();
+    // The answer to who lacks an entry has every dataset of the last 15 minutes in it.
+    w.db.run("UPDATE datasets SET created_at = datetime('now') WHERE dataset_id = ?", [ID]);
+    noPolicy(2);
+    await expect(dropIt()).rejects.toThrow(/^Failed to (get|read)/);
+    expect(w.hasEntry(ID)).toBe(false);
+    // Again, and the daily look finds a file between the write and the read-back.
+    w.s3.setBucketPolicy(addPrivateDataset(w.policy(), BUCKET, ID));
+    w.next("GetBucketPolicy", () => w.db.run("UPDATE dataset_migrations SET emptied_at = NULL"), 2);
+    noPolicy(2);
+    await expect(dropIt()).rejects.toThrow(ID);
+    expect(w.hasEntry(ID)).toBe(true);
+  });
+
   test("it could not be read back in three tries", async () => {
     await world();
     loseOther(2, 4, 6);
@@ -2332,6 +2554,21 @@ describe("a call that is slower than its lease", () => {
     expect(w.recordedLog(ID)).not.toContain(NEW);
     expectBack();
     expect(w.moveRecord(ID).stopped_reason).toBeNull();
+  });
+
+  test("the row is at another place, though nobody took its lease: the branch is not touched", async () => {
+    legacy();
+    await reach("migrating");
+    w.later(ID, 3);
+    const stale = await during(
+      beforeRecording,
+      () => {
+        w.db.run("UPDATE datasets SET storage_location = 'public'");
+      },
+      () => w.move(ID),
+    );
+    expect(stale).toMatchObject(TAKEN);
+    expect(w.recordedLog(ID)).not.toContain(NEW);
   });
 
   test("another went on: it changes nothing any more", async () => {
@@ -2594,6 +2831,67 @@ describe("a call that is slower than its lease", () => {
 });
 
 describe("the last looks", () => {
+  test("a move that is over does not say so while a file is at its public place", async () => {
+    legacy();
+    await reach("done");
+    w.mayBePublic(ID);
+    put(`${OLD}${LATE}`, late);
+    const dry = await w.move(ID, { execute: false });
+    expect(dry.body).toMatchObject({ state: "ready", step: "clear" });
+    expect(dry.body.message).toContain("anyone who knows its name may read it");
+    expect(w.hasEntry(ID)).toBe(false);
+    await withMailCapture(async (calls) => {
+      expect((await w.move(ID)).body).toMatchObject({ state: "more", step: "clear" });
+      expect(sendsTo(calls, ADMIN_MAIL)).toHaveLength(1);
+    });
+    expect(w.hasEntry(ID)).toBe(true);
+    await finish();
+    expectMoved(new Map([...before, [LATE, "arrived late"]]));
+  });
+
+  test.each([false, true])(
+    "nor when the place could not be listed; --apply: %p",
+    async (execute) => {
+      legacy();
+      await reach("done");
+      fail("ListObjectsV2", 0);
+      const answer = await w.move(ID, { execute });
+      expect(answer.status).toBe(500);
+      expect(JSON.stringify(answer.body)).not.toContain("nothing is left");
+      expect(state(await w.move(ID))).toBe("done");
+    },
+  );
+
+  test("after a rollback, a clone made during the move named prepublish/ again: the copy there has to stay", async () => {
+    legacy();
+    await reach("prepublish");
+    await w.move(ID, { action: "rollback" });
+    w.later(ID, 3);
+    const again = async (body = {}) => (await w.through(ID, { action: "rollback", ...body })).last;
+    expect(state(await again())).toBe("done");
+    w.db.run("UPDATE dataset_migrations SET rolled_back_at = datetime('now', '-8 hours')");
+    const line = w.stagedLine(ID, Math.floor(Date.now() / 1000) + 600);
+    w.pushRemoteLine(ID, line);
+    expect(recorded()).toBe(`${NEW}objects/`);
+
+    w.annexBranchAway = true;
+    const unread = await again();
+    expect(unread.status).toBe(500);
+    expect(JSON.stringify(unread.body)).not.toContain("may delete");
+    w.annexBranchAway = false;
+
+    const dry = await again({ execute: false });
+    expect(dry.body).toMatchObject({ state: "ready", step: "record" });
+    expect(dry.body.message).toContain("do not delete the copy there");
+    expect(recorded()).toBe(`${NEW}objects/`);
+
+    const done = await again();
+    expect(done.body).toMatchObject({ state: "done", step: "leftover" });
+    expect(done.body.message).toContain("may delete that copy");
+    expect(recorded()).toBe(`${OLD}objects/`);
+    expect(w.moveRecord(ID).lease).toBeNull();
+  });
+
   test("a clone that named the old place after the last file went: recorded again before the end is", async () => {
     legacy();
     await reach("prepublish");
