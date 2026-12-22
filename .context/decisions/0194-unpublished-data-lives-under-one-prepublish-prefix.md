@@ -90,7 +90,9 @@ Compaction has bought time twice and cannot fix this, because the policy still g
 - **A staged file under a name nobody stores a file under is refused**, by name, before the row changes and in every folder.
   S3 takes a name as it is written, and a request's path is resolved first, so a name with `.` or `..` in place of a folder is never put into a request: not for a copy, a lock, a delete or a look.
   Under `objects/` a name has to be a git-annex key, a chunk of one, or the marker.
-  A key is one path segment, but for the WORM backend, which keeps the file's folders in it.
+  A key may have slashes in it: a WORM key has the file's folders, a URL or VURL key the web address, empty segments included, and an external backend's whatever its program answers.
+  A key of a digest has none (measured with git-annex 10.20261215).
+- **A git-annex key with a `.` or `..` for a folder has its own answer**, because it may be a data file and its only copy: the depositor gives the file a SHA256E key (`git annex migrate`) and pushes, and nobody is told to remove it.
   One that arrives later stops the promotion, or is kept and reported by the daily look.
 - **One defect shows only in the copy: a staged file whose bytes are not its key's.**
   S3 computes the checksum while it copies.
@@ -151,6 +153,7 @@ Compaction has bought time twice and cannot fix this, because the policy still g
   Without it the job makes the same checks, writes only its own record, and says what it would delete.
 - **The early end is a local script**, `scripts/prepublish-purge.ts`, run by the owner, because the Worker may not delete a version.
   It asks the same questions by the same code, but for the 14 days, and one file that nothing answers for refuses the whole run.
+  A name with a dot segment that a person has hidden goes too: the delete names its keys in the request's body, where they are not resolved, and takes such a one only when it begins with this dataset's staged root as written and its latest version is a delete marker.
   It deletes by version id only what was listed before the files were checked, checks each group of 50 files again right before its versions go, stops there when a public file has changed, and calls it done only when a version listing shows none.
 - After the end nothing looks at the dataset's git-annex branch any more.
   An old clone that pushes the staged place after that sends new clones to a place that is empty.
