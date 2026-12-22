@@ -563,7 +563,8 @@ describe("a run that is cut off", () => {
   ])(
     "%s: it is told, nothing is recorded as ended, and the next run ends it",
     async (_n, op, after) => {
-      w.s3.inject(op, { code: "AccessDenied", status: 403, after });
+      // Once: a failure that lasts would be found by a later request, whatever became of this one.
+      w.s3.inject(op, { code: "AccessDenied", status: 403, after, times: 1 });
       await withMailCapture(async (calls) => {
         expect(await run({ inFlight: 1 })).toMatchObject({ failed: 1, ended: 0 });
         expect(mails(calls)[0]).toContain(`the staged copy of ${ID} could not be cleaned up`);
