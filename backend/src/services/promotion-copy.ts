@@ -137,28 +137,36 @@ export const FIRST_CURSOR: CopyCursor = {
   bytes: 0,
 };
 
-/** What was left as it is at the public root, though a staged file that arrived late has other bytes. */
+/**
+ * Staged files that only a person can settle, and what they were left with at the public root: `differs`
+ * for a public file with other bytes, `missing` for none, when the staged one is dated before the promotion
+ * and is not copied.
+ */
 export interface KeptPublic {
   count: number;
   /** The first of the staged files in key order, at most {@link KEPT_NAMED}, each as it is now. */
-  files: Array<{ key: string; etag: string }>;
+  files: Array<{ key: string; etag: string; public: KeptBecause }>;
 }
+
+export type KeptBecause = "differs" | "missing";
 
 /** How many files a {@link KeptPublic} names. */
 export const KEPT_NAMED = 20;
 
 /**
  * A look at the source of a promotion that is over, for what arrived too late for it. `since` is the start
- * of the promotion: a file written before that was settled then. `kept` is filled by the last pass.
+ * of the promotion. A date before it does not show that the promotion saw the file: Amazon dates an object
+ * uploaded in parts from the start of its upload, and it can land long after. `kept` is filled by the last
+ * pass.
  */
 export interface LateLook {
   since: number;
   kept: KeptPublic;
 }
 
-function keep(kept: KeptPublic, source: ListedObject): void {
+function keep(kept: KeptPublic, source: ListedObject, because: KeptBecause): void {
   kept.count += 1;
-  kept.files.push({ key: source.key, etag: source.etag });
+  kept.files.push({ key: source.key, etag: source.etag, public: because });
   // The same ones whatever order they were settled in, so two looks at one state say the same.
   kept.files.sort((a, b) => (sortsBefore(a.key, b.key) ? -1 : 1));
   kept.files.length = Math.min(kept.files.length, KEPT_NAMED);
@@ -558,8 +566,12 @@ async function settleOther(
   present: ListedObject | undefined,
   late: LateLook | null,
 ): Promise<Settled | "paused"> {
-  // Settled by the promotion. If there is no public one, it was deleted since, and stays so.
-  if (late !== null && source.lastModified < late.since) return "held";
+  if (late !== null && source.lastModified < late.since) {
+    // Settled by the promotion when there is a public one. When there is none, it was deleted since, or
+    // this file landed after the last listing under an earlier date: nothing here can tell which.
+    if (present === undefined) keep(late.kept, source, "missing");
+    return "held";
+  }
   const destination = run.to(source.key);
   if (present?.size === source.size) {
     if (MD5.test(bare(source.etag)) && source.etag === present.etag) return "held";
@@ -573,7 +585,7 @@ async function settleOther(
   }
   if (present !== undefined) {
     if (late !== null) {
-      keep(late.kept, source);
+      keep(late.kept, source, "differs");
       return "held";
     }
     // Asked after the listing, so what the end of the promotion let in since fails the condition below.
@@ -706,9 +718,10 @@ export async function checkAnnexedFiles(
  *
  * With `late` it is a look at the source of a promotion that is over. Under `objects/` it settles what is
  * missing at the public root, has another size there, or was written since. In the other folders it copies
- * only a file that was written since and has no public one: a public file is never replaced, and one that is
- * missing though its staged copy is older was deleted on purpose. `late.kept` then says which public files
- * were kept though a staged file written since has other bytes.
+ * only a file that was written since and has no public one: a public file is never replaced, and an older
+ * file without a public one may have been deleted on purpose. `late.kept` then holds what a person has to
+ * settle: a staged file written since whose public one has other bytes, and an older one that has none.
+ * `archives/` is not among the folders, so what stays behind there by design is never held against it.
  */
 export async function copyStagedFiles(
   run: CopyRun,

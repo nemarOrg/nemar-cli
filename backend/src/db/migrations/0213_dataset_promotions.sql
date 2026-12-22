@@ -8,8 +8,9 @@
 -- Worker may not list the parts of an upload.
 -- `finished_at` starts the 14 days after which the staged copy may be deleted. `late_checked_at` is when
 -- the source was looked at once more, after every upload session from before had ended, and
--- `late_cursor` how far that look got. It stays NULL while `late_kept` is set: the look found staged files,
--- written after the promotion had begun, whose public ones have other bytes. It replaces none of them, and
+-- `late_cursor` how far that look got. It stays NULL while `late_kept` is set: the look found staged files
+-- written after the promotion had begun whose public ones have other bytes, or older ones that have no public
+-- one. It replaces and copies none of them, and
 -- the staged copy must not be deleted before a person has settled each. `late_kept` names them, and says
 -- whether the administrators were told. `late_tried_at` is the last look, so that each gets its turn.
 CREATE TABLE dataset_promotions (

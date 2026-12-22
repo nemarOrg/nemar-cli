@@ -652,7 +652,7 @@ export interface LateCheckResult {
   /** Datasets for which something had arrived, all of it copied now. */
   copied: number;
   unfinished: number;
-  /** Datasets with a public file that was kept though a late staged one has other bytes. */
+  /** Datasets with a staged file that a person has to settle ({@link KeptPublic}). */
   kept: number;
   failed: number;
 }
@@ -685,7 +685,8 @@ interface KeptRecord extends KeptPublic {
  * finish is taken up again the next day, and the administrators are told when something is wrong. Production
  * only.
  *
- * A LATE FILE WHOSE PUBLIC ONE HAS OTHER BYTES is left where it is, and `late_checked_at` stays NULL, which
+ * A LATE FILE WHOSE PUBLIC ONE HAS OTHER BYTES is left where it is, and so is an older one that has no public
+ * one (deleted since, or landed late under the date its upload began). `late_checked_at` then stays NULL, which
  * keeps the staged copy from being deleted. The administrators are told once about the same files (again
  * when they change, or when the mail did not go out). They settle it in the bucket, and that is the
  * acknowledgment: with the staged file deleted (a plain delete, the version stays), or the public one made
@@ -710,7 +711,7 @@ async function reportKept(
   { count, files }: KeptPublic,
   recorded: string | null,
 ): Promise<KeptRecord> {
-  console.warn(`${TAG} late check of ${datasetId}: ${count} public file(s) kept, not settled yet`);
+  console.warn(`${TAG} late check of ${datasetId}: ${count} staged file(s) not settled yet`);
   const before = recorded === null ? null : (JSON.parse(recorded) as KeptRecord);
   const same = before?.count === count && JSON.stringify(before.files) === JSON.stringify(files);
   if (same && before.told) return before;
@@ -718,7 +719,7 @@ async function reportKept(
     condition: "promotion_late_kept",
     datasetId,
     count,
-    keys: files.map((file) => file.key),
+    files,
   });
   return { count, files, told: delivered > 0 };
 }

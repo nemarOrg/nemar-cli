@@ -26,8 +26,8 @@
  *    got no answer is not this;
  *  - `promotion_late_failed`: the look at a promoted dataset's staged storage, for a
  *    file that arrived after its promotion had listed it, failed (keyed per dataset);
- *  - `promotion_late_kept`: that look found such a file whose public one has other bytes and
- *    left both as they are (keyed per dataset). `promotion.ts` sends it once for the same files.
+ *  - `promotion_late_kept`: that look found a staged file whose public one has other bytes,
+ *    or an older one that has none, and left both as they are (keyed per dataset). `promotion.ts` sends it once for the same files.
  *
  * Each condition has its own daily key, so one never silences another.
  *
@@ -78,7 +78,12 @@ export type StoragePolicyAlert =
   | { condition: "derivatives_rewrite_failed"; datasetId: string; reason: string }
   | { condition: "prepublish_exposed"; reason: string }
   | { condition: "promotion_late_failed"; datasetId: string; reason: string }
-  | { condition: "promotion_late_kept"; datasetId: string; count: number; keys: string[] };
+  | {
+      condition: "promotion_late_kept";
+      datasetId: string;
+      count: number;
+      files: ReadonlyArray<{ key: string; public: "differs" | "missing" }>;
+    };
 
 function alertKey(alert: StoragePolicyAlert): string {
   if (alert.condition === "rollback_incomplete") return `rollback_incomplete:${alert.datasetId}`;
@@ -174,17 +179,32 @@ function describe(alert: StoragePolicyAlert): {
           "Until it succeeds the staged copy must not be deleted: it may be the only one of that file.",
         ],
       };
-    case "promotion_late_kept":
+    case "promotion_late_kept": {
+      const named = (which: "differs" | "missing") =>
+        alert.files.filter((file) => file.public === which).map((file) => file.key);
+      const [differs, missing] = [named("differs"), named("missing")];
       return {
-        subject: `[NEMAR] ALERT: late files of ${alert.datasetId} differ from the published ones`,
-        headline: `${alert.count} staged file(s) of ${alert.datasetId} arrived during its publication and differ from the public ones`,
+        subject: `[NEMAR] ALERT: staged files of ${alert.datasetId} need a decision after its publication`,
+        headline: `${alert.count} staged file(s) of ${alert.datasetId} do not agree with its public files`,
         lines: [
-          `The staged files: ${alert.keys.join(", ")}${alert.count > alert.keys.length ? ", and more" : ""}.`,
-          "The public files were not touched, and nothing was deleted. The staged copy is kept until each of these is settled.",
-          "To settle one, compare the two. If the public file is right, delete the staged one; if the staged one is, copy it over the public one. Section 10 of .context/sts-policy-canary-runbook.md has the commands. The next daily look then finishes by itself.",
+          ...(differs.length === 0
+            ? []
+            : [
+                `The public file has other content: ${differs.join(", ")}. If the public file is right, delete the staged one; if the staged one is, copy it over the public one.`,
+              ]),
+          ...(missing.length === 0
+            ? []
+            : [
+                `The public file is missing: ${missing.join(", ")}. If it was deleted on purpose, delete the staged one too; if not, the staged one landed too late to be published, and has to be copied to the public place.`,
+              ]),
+          ...(alert.count > alert.files.length
+            ? [`${alert.count - alert.files.length} more are not named here.`]
+            : []),
+          "Nothing was changed or deleted. The staged copy is kept until each of these is settled; the next daily look then finishes by itself. Section 10 of .context/sts-policy-canary-runbook.md has the commands.",
           "This mail is sent once for these files.",
         ],
       };
+    }
     case "rollback_incomplete":
       return {
         subject: `[NEMAR] ALERT: incomplete rollback of ${alert.datasetId}`,
