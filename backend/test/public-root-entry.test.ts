@@ -114,7 +114,7 @@ const COMPARED: Record<string, Array<[comparison: string, moving: string]>> = {
     ["IN ('public', 'prepublish')", "left out: its archive job would refuse to write"],
   ],
   "backend/src/services/dataset-migration.ts": [
-    ["= 'migrating'", "the copy is done: to prepublish"],
+    ["= 'migrating'", "the copy is done: to prepublish, by the call that holds it"],
     ["= 'prepublish'", "of the decade: neither waits for its entry alone"],
     ["= 'prepublish'", "a rollback begins from prepublish only"],
     ["= 'prepublish'", "to returning, from prepublish only"],
@@ -122,6 +122,7 @@ const COMPARED: Record<string, Array<[comparison: string, moving: string]>> = {
   "backend/src/services/migration-entry.ts": [
     ["= 'prepublish'", "not opened again: its files are at the public root by right"],
     ["= 'prepublish'", "not looked at: its public root is in use"],
+    ["= 'prepublish'", "its git-annex branch is the move's own to look at"],
   ],
   "backend/src/services/migration-record.ts": [
     ["<> 'promoting'", "may be worked on; a publication may not be interfered with"],
@@ -188,8 +189,11 @@ test("every SQL that compares a location is known, and what a moving dataset is 
 });
 
 test("a query for private datasets by their location is built from the one that knows of moves", () => {
-  // The beginning of a move, and the list of what has not moved, ask something else.
-  const others = ["backend/src/services/migration-record.ts"];
+  // The beginning and the end of a move, and the list of what has not moved, ask something else.
+  const others = [
+    "backend/src/services/dataset-migration.ts",
+    "backend/src/services/migration-record.ts",
+  ];
   const found = sources().filter((path) =>
     literals(path).some(
       (sql) =>
@@ -197,7 +201,7 @@ test("a query for private datasets by their location is built from the one that 
         /storage_location\s*(?:=|<>|!=|IN)/.test(withoutSet(sql)),
     ),
   );
-  expect(found).toEqual(others);
+  expect(found.sort()).toEqual(others);
   const user = literals("backend/src/services/s3.ts").filter((sql) =>
     sql.includes("${NEEDS_OWN_ENTRY_SQL}"),
   );

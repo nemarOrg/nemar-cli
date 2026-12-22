@@ -865,24 +865,31 @@ export function startS3Standin(
             .sort(byBytes);
           const delimiter = q.get("delimiter");
           if (delimiter) {
-            // One page of everything: a test's bucket is small, and no caller pages a folded listing.
-            const folders = new Set<string>();
-            const files = all.filter((k) => {
+            // A folder counts as one entry of a page, and a page that ends at one goes on after all of it.
+            const from = q.get("continuation-token");
+            const entries: Array<{ name: string; folder: boolean }> = [];
+            for (const k of all) {
               const cut = k.indexOf(delimiter, prefix.length);
-              if (cut < 0) return true;
-              folders.add(k.slice(0, cut + delimiter.length));
-              return false;
-            });
+              const name = cut < 0 ? k : k.slice(0, cut + delimiter.length);
+              if (entries.at(-1)?.name === name) continue;
+              if (from !== null && byBytes(name, from) <= 0) continue;
+              entries.push({ name, folder: cut >= 0 });
+            }
+            const shown = entries.slice(0, limit);
+            const more = entries.length > limit;
             record({ op: "ListObjectsV2", key: prefix, status: 200 });
             return xml(
-              `<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><IsTruncated>false</IsTruncated>${files
-                .map((k) => {
-                  const v = current(bucket, k) as StoredVersion;
-                  return `<Contents><Key>${keyOut(k, encode)}</Key><LastModified>${v.lastModified}</LastModified><ETag>${xmlEscape(v.etag)}</ETag><Size>${v.data.length}</Size></Contents>`;
+              `<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><IsTruncated>${more}</IsTruncated>${more ? `<NextContinuationToken>${xmlEscape(shown.at(-1)?.name as string)}</NextContinuationToken>` : ""}${shown
+                .filter(({ folder }) => !folder)
+                .map(({ name }) => {
+                  const v = current(bucket, name) as StoredVersion;
+                  return `<Contents><Key>${keyOut(name, encode)}</Key><LastModified>${v.lastModified}</LastModified><ETag>${xmlEscape(v.etag)}</ETag><Size>${v.data.length}</Size></Contents>`;
                 })
-                .join("")}${[...folders]
+                .join("")}${shown
+                .filter(({ folder }) => folder)
                 .map(
-                  (f) => `<CommonPrefixes><Prefix>${keyOut(f, encode)}</Prefix></CommonPrefixes>`,
+                  ({ name }) =>
+                    `<CommonPrefixes><Prefix>${keyOut(name, encode)}</Prefix></CommonPrefixes>`,
                 )
                 .join("")}</ListBucketResult>`,
             );
