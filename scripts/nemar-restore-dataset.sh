@@ -276,6 +276,16 @@ restore_dataset() {
 
     log_info "Input validation passed"
 
+    # The check below needs both; without them it would call every dataset not public.
+    local cmd missing=()
+    for cmd in curl jq; do
+        command_exists "$cmd" || missing+=("$cmd")
+    done
+    if [ ${#missing[@]} -gt 0 ]; then
+        log_error "Missing required commands: ${missing[*]}"
+        return 2
+    fi
+
     require_public_dataset "$dataset_id" || return 1
 
     # Derived variables

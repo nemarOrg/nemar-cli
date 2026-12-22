@@ -15,6 +15,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
@@ -66,6 +67,13 @@ async function run(script: string, args: string[], env: Record<string, string>) 
   return { code, out: stdout + stderr };
 }
 
+function runSync() {
+  const data = join(dir, "data");
+  mkdirSync(join(data, "zip_files"), { recursive: true });
+  const group = Bun.spawnSync(["id", "-gn", userInfo().username]).stdout.toString().trim();
+  return run("hallu-sync.sh", [], { DATA_DIR: data, S3_BASE: API, NEMAR_GROUP: group });
+}
+
 const called = () => (existsSync(calls) ? readFileSync(calls, "utf8") : "");
 const row = (dataset_id: string, visibility?: string) =>
   Response.json({ dataset: { dataset_id, visibility } });
@@ -98,6 +106,24 @@ test.each<[string, () => Response]>([
   T,
 );
 
+test.each(["jq", "curl"])(
+  "nemar-restore-dataset.sh names a missing %s instead of calling the dataset not public",
+  async (missing) => {
+    answer = () => row("nm001234", "public");
+    // A PATH with what the script needs before the check, and without the one tool.
+    const only = mkdtempSync(join(dir, "path-"));
+    for (const tool of ["bash", "date", "dirname", "basename", "mkdir", "rm", "jq", "curl"]) {
+      const found = Bun.which(tool);
+      if (tool !== missing && found) symlinkSync(found, join(only, tool));
+    }
+    const r = await run("nemar-restore-dataset.sh", RESTORE, { ...restoreEnv(), PATH: only });
+    expect(r.code).toBe(2);
+    expect(r.out).toContain(`Missing required commands: ${missing}`);
+    expect(r.out).not.toContain("is not public");
+  },
+  T,
+);
+
 test(
   "nemar-restore-dataset.sh goes on with a public dataset",
   async () => {
@@ -116,23 +142,39 @@ test(
   async () => {
     const listed = [
       { dataset_id: "nm000901", visibility: "private", latest_version: "v1.0.0" },
-      { dataset_id: "nm000902", latest_version: "v1.0.0" },
       { dataset_id: "nm000903", visibility: "public", latest_version: "v1.0.0" },
     ];
     answer = (path) =>
       path === "/datasets"
         ? Response.json({ datasets: listed })
         : new Response("", { status: 404 });
-    const data = join(dir, "data");
-    mkdirSync(join(data, "zip_files"), { recursive: true });
-    const group = Bun.spawnSync(["id", "-gn", userInfo().username]).stdout.toString().trim();
-    const r = await run("hallu-sync.sh", [], { DATA_DIR: data, S3_BASE: API, NEMAR_GROUP: group });
+    const r = await runSync();
     expect(r.out).toContain("nm000901: not public in the catalog (private); not synced");
-    expect(r.out).toContain("nm000902: not public in the catalog (unknown); not synced");
     expect(r.out).toContain("Sync complete: 1 datasets");
     expect(called()).toContain("nm000903");
     expect(called()).not.toContain("nm000901");
-    expect(called()).not.toContain("nm000902");
+    expect(r.code).toBe(0);
+  },
+  T,
+);
+
+test.each<[string, unknown]>([
+  ["no", undefined],
+  ["a null", null],
+  ["an empty", ""],
+])(
+  "hallu-sync.sh fails when a listed row has %s visibility, and syncs nothing",
+  async (_name, visibility) => {
+    const listed = [
+      { dataset_id: "nm000903", visibility: "public", latest_version: "v1.0.0" },
+      { dataset_id: "nm000902", visibility, latest_version: "v1.0.0" },
+    ];
+    answer = () => Response.json({ datasets: listed });
+    const r = await runSync();
+    expect(r.code).not.toBe(0);
+    expect(r.out).toContain("a row has no visibility");
+    expect(r.out).toContain("aborting discovery");
+    expect(called()).not.toContain("nm0009");
   },
   T,
 );
