@@ -697,7 +697,7 @@ describe("a rewrite that overlaps another policy write", () => {
   });
 
   /** Run `other` once, right after the first policy request with `method` was answered. */
-  function after(method: "GET" | "PUT", other: () => Promise<unknown>): void {
+  function overlapAfter(method: "GET" | "PUT", other: () => Promise<unknown>): void {
     let armed = true;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const req = input instanceof Request ? input : new Request(String(input), init);
@@ -727,7 +727,7 @@ describe("a rewrite that overlaps another policy write", () => {
   });
 
   test("a create that wrote its entry between the read and the write keeps it", async () => {
-    after("GET", async () => {
+    overlapAfter("GET", async () => {
       seedDataset("nm000222", "attribution", "private");
       await markPrivate("nm000222");
     });
@@ -738,7 +738,7 @@ describe("a rewrite that overlaps another policy write", () => {
   });
 
   test("a create that landed after the write is kept, and the answer says what was written", async () => {
-    after("PUT", async () => {
+    overlapAfter("PUT", async () => {
       seedDataset("nm000222", "attribution", "private");
       await markPrivate("nm000222");
     });
@@ -749,7 +749,7 @@ describe("a rewrite that overlaps another policy write", () => {
   });
 
   test("a stale write that drops an older private dataset's entry is put right", async () => {
-    after("PUT", async () => {
+    overlapAfter("PUT", async () => {
       const stale = withDerivativeCarveOuts(buildPublicAccessPolicy(BUCKET, []), BUCKET, [
         "nm000201",
       ]);
@@ -761,7 +761,7 @@ describe("a rewrite that overlaps another policy write", () => {
 
   test("a publication that landed after the write is not undone", async () => {
     seedApproval("nm000204");
-    after("PUT", () => markPublic("nm000204"));
+    overlapAfter("PUT", () => markPublic("nm000204"));
     await rewrite();
     expect(priv()).toEqual([]);
     expect(listDerivativeCarveOuts(stored(), BUCKET)).toEqual(["nm000201"]);
