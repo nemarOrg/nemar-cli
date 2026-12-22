@@ -1,7 +1,7 @@
 /**
  * Admin alerts about the shared S3 bucket policy (#2497, ADR 0145).
  *
- * Fourteen conditions, each logged with a stable tag every time and mailed to
+ * Fifteen conditions, each logged with a stable tag every time and mailed to
  * the admins at most once a day:
  *
  *  - `near_cap`: a policy write left it above 80% of AWS's 20,480-byte cap,
@@ -34,7 +34,9 @@
  *    recorded the public one (keyed per dataset);
  *  - `staged_copy_failed`: it could not go through a dataset's staged copy (keyed per dataset);
  *  - `old_storage_open`: private files of a dataset that moves, or moved, to `prepublish/` were at its public
- *    root without a policy entry, and whether the entry could be put back (keyed per dataset and outcome).
+ *    root without a policy entry, and whether the entry could be put back (keyed per dataset and outcome);
+ *  - `entries_lost`: a write of the policy met another writer's, stopped, and left private datasets without
+ *    their entries; which could be put back (keyed by the datasets and the outcome).
  *
  * Each condition has its own daily key, so one never silences another.
  *
@@ -105,7 +107,8 @@ export type StoragePolicyAlert =
     }
   | { condition: "staged_copy_moved_back"; datasetId: string }
   | { condition: "staged_copy_failed"; datasetId: string; reason: string }
-  | { condition: "old_storage_open"; datasetId: string; reason: string; restored: boolean };
+  | { condition: "old_storage_open"; datasetId: string; reason: string; restored: boolean }
+  | { condition: "entries_lost"; restored: string[]; open: string[] };
 
 /** The conditions that are about one dataset, each mailed for each. */
 const PER_DATASET: ReadonlySet<StoragePolicyAlert["condition"]> = new Set([
@@ -133,6 +136,9 @@ function alertKey(alert: StoragePolicyAlert): string {
   // An entry that could not be put back must be heard of, also on a day when one was.
   if (alert.condition === "old_storage_open" && !alert.restored) {
     return `${alert.condition}:open:${alert.datasetId}`;
+  }
+  if (alert.condition === "entries_lost") {
+    return `${alert.condition}:${alert.open.length > 0 ? `open:${alert.open.join(",")}` : alert.restored.join(",")}`;
   }
   if (PER_DATASET.has(alert.condition) && "datasetId" in alert) {
     return `${alert.condition}:${alert.datasetId}`;
@@ -309,6 +315,26 @@ function describe(alert: StoragePolicyAlert): {
           `Go on with: nemar admin storage migrate ${alert.datasetId} --apply --confirm ${alert.datasetId}. It puts the entry back if it is missing, copies what arrived, and deletes nothing it has not compared. Section 16 of .context/sts-policy-canary-runbook.md.`,
         ],
       };
+    case "entries_lost":
+      return {
+        subject:
+          alert.open.length === 0
+            ? "[NEMAR] ALERT: private datasets lost their bucket-policy entries for a time"
+            : "[NEMAR] ALERT: private datasets may be readable by anyone",
+        headline: "Two writes of the bucket policy met, and entries of private datasets were lost",
+        lines: [
+          ...(alert.open.length === 0
+            ? []
+            : [
+                `Their entries could NOT be put back, so their files can be read by a stranger who knows their names: ${alert.open.join(", ")}. Section 16 of .context/sts-policy-canary-runbook.md, "A private dataset without its entry", says how to add one by hand. Do it now.`,
+              ]),
+          ...(alert.restored.length === 0
+            ? []
+            : [
+                `Their entries were put back: ${alert.restored.join(", ")}. Their files could be read for some seconds.`,
+              ]),
+        ],
+      };
     case "rollback_incomplete":
       return {
         subject: `[NEMAR] ALERT: incomplete rollback of ${alert.datasetId}`,
@@ -452,6 +478,9 @@ export function policyWriteContext(env: Bindings): PolicyWriteContext {
         exactBytes,
         capBytes: MAX_BUCKET_POLICY_BYTES,
       });
+    },
+    onEntriesLost: async (lost) => {
+      await notifyStoragePolicyAlert(env, { condition: "entries_lost", ...lost });
     },
   };
 }
