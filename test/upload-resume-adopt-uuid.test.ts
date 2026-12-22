@@ -39,6 +39,8 @@ const CREDENTIALS: S3Credentials = {
   sessionToken: "dummy-upload-session",
 };
 const MOVED = "nm099935";
+/** Stored under `prepublish/`, with the marker the server writes there. */
+const STAGED = "nm099936";
 /** How many credentials {@link MOVED} was answered. */
 let moves = 0;
 let scratch: ReturnType<typeof makeScratch>;
@@ -140,7 +142,7 @@ describe.skipIf(!HAVE_GIT_ANNEX)("adopting the S3 remote of an interrupted uploa
     mkdirSync(join(scratch.root, "origins"));
     standin = startS3Standin({ region: REGION });
     cli = startIsolatedCli(({ method, path }) => {
-      const id = /^\/datasets\/(nm09993[0-5])\/upload-credentials$/.exec(path)?.[1];
+      const id = /^\/datasets\/(nm09993[0-6])\/upload-credentials$/.exec(path)?.[1];
       if (!id || method !== "POST") return new Response(null, { status: 404 });
       return Response.json({
         credentials: {
@@ -155,7 +157,7 @@ describe.skipIf(!HAVE_GIT_ANNEX)("adopting the S3 remote of an interrupted uploa
         s3: {
           bucket: BUCKET,
           region: REGION,
-          prefix: `${id === MOVED && moves > 1 ? "prepublish/" : ""}${id}/objects`,
+          prefix: `${id === STAGED || (id === MOVED && moves > 1) ? "prepublish/" : ""}${id}/objects`,
         },
       });
     });
@@ -310,6 +312,34 @@ describe.skipIf(!HAVE_GIT_ANNEX)("adopting the S3 remote of an interrupted uploa
         expect(lines.join("\n")).toContain("the dataset's storage moved from");
         expect(standin.keys(BUCKET, `${MOVED}/`)).toEqual([`${MOVED}/objects/annex-uuid`]);
         expect(standin.keys(BUCKET, "prepublish/")).toEqual([]);
+      }),
+    120_000,
+  );
+
+  test(
+    "an unreadable origin stops an upload to staged storage, where a guess could only be refused",
+    () =>
+      inEnv(async () => {
+        const marker = `prepublish/${STAGED}/objects/annex-uuid`;
+        standin.putObject(BUCKET, marker, new TextEncoder().encode(crypto.randomUUID()));
+        const fresh = await uploadTree("staged-unreadable-origin", STAGED);
+        let stderr = "";
+        const write = process.stderr.write;
+        const warn = console.warn;
+        process.stderr.write = ((chunk: string | Uint8Array) => {
+          stderr += String(chunk);
+          return true;
+        }) as typeof process.stderr.write;
+        console.warn = () => {};
+        try {
+          expect((await resume(fresh, STAGED)).status).toBe("fail");
+        } finally {
+          process.stderr.write = write;
+          console.warn = warn;
+        }
+        expect(stderr).toContain("origin's git-annex branch could not be fetched or merged");
+        expect(stderr).toContain(`${STAGED}.git' does not appear to be a git repository`);
+        expect(standin.keys(BUCKET, `prepublish/${STAGED}/`)).toEqual([marker]);
       }),
     120_000,
   );
