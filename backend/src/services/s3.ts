@@ -2558,7 +2558,10 @@ export async function dropMovedEntries(
     const gone = plan.dropped.every((id) => !isDatasetPrivate(verify, bucket, id));
     const held = new Set(listPrivateDatasets(verify, bucket));
     const lost = listPrivateDatasets(plan.next, bucket).filter((id) => !held.has(id));
-    leftPublic = await privateDatasetsLeftPublic(ctx.env.DB, verify, bucket, lost);
+    // The ones that go are not among them: until the end is recorded, the database asks for their entries.
+    leftPublic = (await privateDatasetsLeftPublic(ctx.env.DB, verify, bucket, lost)).filter(
+      (id) => !datasetIds.includes(id),
+    );
     if (gone && leftPublic.length === 0) {
       const released = await releasePublishedMeanwhile(options, ctx, restored);
       return { outcome: "dropped", bytesBefore, bytesAfter: released ?? written };

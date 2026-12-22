@@ -306,7 +306,7 @@ function describe(alert: StoragePolicyAlert): {
           alert.restored
             ? "Its public place is private again. Whatever was stored there may have been readable by a stranger who knew its name, since the entry went."
             : "Until the entry is written, whatever is stored at its public place can be read by a stranger who knows its name. Free space in the bucket policy if it is full, then run the command below.",
-          `Go on with: nemar admin storage migrate ${alert.datasetId} --execute --confirm ${alert.datasetId}. It puts the entry back if it is missing, copies what arrived, and deletes nothing it has not compared. Section 16 of .context/sts-policy-canary-runbook.md.`,
+          `Go on with: nemar admin storage migrate ${alert.datasetId} --apply --confirm ${alert.datasetId}. It puts the entry back if it is missing, copies what arrived, and deletes nothing it has not compared. Section 16 of .context/sts-policy-canary-runbook.md.`,
         ],
       };
     case "rollback_incomplete":

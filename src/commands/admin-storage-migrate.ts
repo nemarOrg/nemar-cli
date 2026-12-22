@@ -2,7 +2,7 @@
  * `nemar admin storage migrate`: move one private dataset from its public root to `prepublish/` (ADR 0194, #3323).
  *
  *   nemar admin storage migrate <id>                        what the next step would be; changes nothing
- *   nemar admin storage migrate <id> --execute --confirm <id>
+ *   nemar admin storage migrate <id> --apply --confirm <id>
  *   nemar admin storage migrate --list | --remaining
  *
  * The Worker decides and does everything (`backend/src/services/dataset-migration.ts`), in calls of some
@@ -29,10 +29,10 @@ import { plain } from "../lib/terminal-text.js";
 
 const HELP = `
 Moves ONE private dataset, stored at <id>/ behind its own bucket-policy entry, to prepublish/<id>/, where
-one entry keeps every unpublished dataset private. Without --execute it changes nothing and says what the next
+one entry keeps every unpublished dataset private. Without --apply it changes nothing and says what the next
 step would be. It is only for data that will be published.
 
-The steps, each of which --execute goes on to by itself:
+The steps, each of which --apply goes on to by itself:
   1. check everything, and close the dataset for uploads and publication
   2. two hours later: copy and compare its files, record the new place, open it for uploads again
   3. two hours later: copy what arrived late, and delete the old files, each only when the new one is the same
@@ -40,11 +40,11 @@ The steps, each of which --execute goes on to by itself:
 Downloads work all the time. A step that has to wait says until when; run the same command again then.
 It can be stopped at any point, and the same command goes on.
 
-  --execute                       do it; needs --confirm
+  --apply                         do it; needs --confirm
   --confirm <id>                  the dataset's id once more
   --publication-intended <text>   how the depositor said that it will be published; needed to begin with a
                                   dataset that has no open publication request, and recorded
-  --rollback                      take the move back (with --execute; otherwise what that would do)
+  --rollback                      take the move back (with --apply; otherwise what that would do)
   --drop-entries                  for a dataset that is done but for its policy entry, because dropping it
                                   alone would make the policy larger: drop those of its decade in one write
   --list                          every private dataset at its public root, and why it cannot move if it cannot
@@ -58,7 +58,7 @@ Exit codes:
   1  refused or stopped (it says why and what to do), could not be reached, or nobody is signed in.`;
 
 interface Options {
-  execute?: boolean;
+  apply?: boolean;
   confirm?: string;
   publicationIntended?: string;
   rollback?: boolean;
@@ -150,7 +150,7 @@ function filesOf(err: unknown): string[] {
 export const storageMigrateCommand = new Command("migrate")
   .description("Move one private dataset to prepublish/ (dry run by default)")
   .argument("[dataset-id]", "The dataset to move")
-  .option("--execute", "Do the next steps")
+  .option("--apply", "Do the next steps")
   .option("--confirm <id>", "The dataset's id once more")
   .option("--publication-intended <text>", "How the depositor said that it will be published")
   .option("--rollback", "Take the move back")
@@ -163,7 +163,7 @@ export const storageMigrateCommand = new Command("migrate")
     const json = o.json === true;
     const refuse = (message: string) => failMessage(message, { json, answered: true });
     const lists = o.list === true || o.remaining === true;
-    if (lists && (raw !== undefined || o.execute || o.rollback || o.dropEntries)) {
+    if (lists && (raw !== undefined || o.apply || o.rollback || o.dropEntries)) {
       return refuse("--list and --remaining take no dataset and no other option but --json.");
     }
     if (o.rollback && o.dropEntries) return refuse("Use --rollback or --drop-entries, not both.");
@@ -190,8 +190,8 @@ export const storageMigrateCommand = new Command("migrate")
 
     const id = checkedDatasetId(raw as string, json);
     if (id === null) return;
-    if (o.execute && o.confirm !== id) {
-      return refuse(`Nothing was done. To do it, repeat the id: --execute --confirm ${id}`);
+    if (o.apply && o.confirm !== id) {
+      return refuse(`Nothing was done. To do it, repeat the id: --apply --confirm ${id}`);
     }
     const action: StorageMigrationAction = o.rollback
       ? "rollback"
@@ -203,7 +203,7 @@ export const storageMigrateCommand = new Command("migrate")
         id,
         {
           action,
-          ...(o.execute ? { execute: true, confirm: id } : {}),
+          ...(o.apply ? { execute: true, confirm: id } : {}),
           ...(o.publicationIntended ? { publication_intended: o.publicationIntended } : {}),
         },
         json,

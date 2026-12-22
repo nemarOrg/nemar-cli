@@ -434,7 +434,7 @@ async function begin(call: MigrationCall, execute: boolean): Promise<Said> {
     return {
       ...wouldBe(
         "check",
-        `It can be moved: ${progress.files} data files, all of them right${undeclared ? ". It has no open publication request, so --execute needs --publication-intended" : ""}. The first step closes it for uploads and for publication until its files are copied, two hours or more.`,
+        `It can be moved: ${progress.files} data files, all of them right${undeclared ? ". It has no open publication request, so --apply needs --publication-intended" : ""}. The first step closes it for uploads and for publication until its files are copied, two hours or more.`,
       ),
       progress,
       archives,

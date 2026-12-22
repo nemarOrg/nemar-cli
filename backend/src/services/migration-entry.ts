@@ -134,7 +134,7 @@ export async function proveOldPlacePrivate(
 
 /**
  * When something is stored at `<id>/` of a dataset whose old place had been empty: open its move again, put the
- * entry back if it had gone, and tell the administrators. The next `--execute` copies what arrived and goes on from
+ * entry back if it had gone, and tell the administrators. The next `--apply` copies what arrived and goes on from
  * there. False when nothing is there, or when the dataset is being published by now and the files are its own.
  */
 export async function reopenIfOccupied(
