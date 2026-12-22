@@ -14,6 +14,9 @@ import { MAX_ARCHIVE_RETRIES, decideArchiveRetry } from "../../services/archive-
 import { isValidDatasetId } from "../../services/datasetId.js";
 import { getDatasetsToken } from "../../services/github-auth.js";
 import { triggerArchiveGeneration } from "../../services/github.js";
+import { resolveArchiveKey, s3OptionsFromEnv } from "../../services/s3.js";
+import { type StorageLocationRow, storageRootOf } from "../../services/storage-root.js";
+import type { Bindings } from "../../types/bindings.js";
 import type { WebhookRouter } from "../webhooks/shared.js";
 
 /**
@@ -204,6 +207,27 @@ export const LATEST_DATASET_VERSION_SQL = `SELECT version FROM dataset_versions
  ORDER BY created_at DESC
     LIMIT 1`;
 
+/**
+ * Whether the archive of `version` is missing where the dataset is read from. Asked only of a dataset that
+ * was promoted: for any other the archive job wrote where the row says, and nothing is asked of S3.
+ */
+async function wroteWhereNobodyReads(
+  env: Bindings,
+  datasetId: string,
+  version: string | undefined,
+): Promise<boolean> {
+  if (!version) return false;
+  const row = await env.DB.prepare(
+    `SELECT d.dataset_id, d.storage_location
+       FROM datasets d JOIN dataset_promotions p ON p.dataset_id = d.dataset_id
+      WHERE d.dataset_id = ?`,
+  )
+    .bind(datasetId)
+    .first<StorageLocationRow>();
+  if (row === null) return false;
+  return (await resolveArchiveKey(s3OptionsFromEnv(env), storageRootOf(row), version)) === null;
+}
+
 export function registerArchiveReadyRoutes(webhooks: WebhookRouter): void {
   webhooks.post("/archive-ready", async (c) => {
     const token = c.req.header("X-Webhook-Token");
@@ -257,6 +281,9 @@ export function registerArchiveReadyRoutes(webhooks: WebhookRouter): void {
     // acknowledged but deliberately not applied, rather than silently
     // treated the same as a normal write.
     let notLatestVersion = false;
+    // Set when a 'ready' callback is about a zip at a dataset's staged storage, which the dataset has left
+    // since (ADR 0194): the job began before the promotion and may have run for hours.
+    let elsewhere = false;
     try {
       if (status === "ready") {
         // Guard against a callback for an OLDER version clobbering the
@@ -293,6 +320,12 @@ export function registerArchiveReadyRoutes(webhooks: WebhookRouter): void {
           changed = exists ? 1 : 0;
           console.log(
             `[archive-ready] dataset=${body.dataset_id} 'ready' callback for version=${body.version} not applied: not the dataset's latest version`,
+          );
+        } else if (await wroteWhereNobodyReads(c.env, body.dataset_id, body.version)) {
+          elsewhere = true;
+          changed = 1;
+          console.log(
+            `[archive-ready] dataset=${body.dataset_id} 'ready' callback for version=${body.version} not applied: the dataset was promoted since, and the archive is not in its storage`,
           );
         } else {
           const { complete, absent, declared, unreadable, malformed } =
@@ -350,10 +383,11 @@ export function registerArchiveReadyRoutes(webhooks: WebhookRouter): void {
         // the dispatcher applies the same policy the workflow's own preflight
         // would, and skips instead.
         const row = await c.env.DB.prepare(
-          "SELECT archive_retry_count, file_size, total_files FROM datasets WHERE dataset_id = ?",
+          "SELECT archive_retry_count, file_size, total_files, storage_location FROM datasets WHERE dataset_id = ?",
         )
           .bind(body.dataset_id)
           .first<{
+            storage_location: string;
             archive_retry_count: number;
             file_size: number | null;
             total_files: number | null;
@@ -379,7 +413,11 @@ export function registerArchiveReadyRoutes(webhooks: WebhookRouter): void {
           // successful dispatch (in the waitUntil below), so a failed dispatch
           // can't consume a retry slot. Matches archiveRetrySweep's
           // dispatch-then-increment order.
-          retry = decideArchiveRetry("failed", row?.archive_retry_count ?? 0, body.version);
+          // A job started while the dataset is being promoted refuses to write, by design (ADR 0194). That
+          // is no failure to try again, or to count: the promotion clears the archive's state at its end.
+          if (row?.storage_location !== "promoting") {
+            retry = decideArchiveRetry("failed", row?.archive_retry_count ?? 0, body.version);
+          }
           retryTotalBytes = row?.file_size ?? null;
           retryTotalFiles = row?.total_files ?? null;
           const result = await c.env.DB.prepare(
@@ -461,6 +499,9 @@ export function registerArchiveReadyRoutes(webhooks: WebhookRouter): void {
       status,
       ...(notLatestVersion
         ? { applied: false, reason: "version is not the dataset's latest" }
+        : {}),
+      ...(elsewhere
+        ? { applied: false, reason: "the archive is not in the dataset's storage any more" }
         : {}),
     });
   });
