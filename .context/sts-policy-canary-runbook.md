@@ -481,6 +481,12 @@ A job that ends early loses nothing: the approval is started again and goes on.
 
 The approval says that "this does not pass by itself", and the dataset stays `promoting`: private, readable for those who may read it, closed for uploads, and its request cannot be denied.
 Nothing is lost, because the staged copy is complete.
+
+The same steps apply when the check before a promotion refuses a file, and the row is still `prepublish`.
+Then nothing was moved, the request can be denied, and the approval at a terminal names the file (`publish status` does not).
+A file of the wrong size needs none of this: its depositor runs `nemar dataset push` from a clone that has the file, which compares sizes and sends it again.
+A file "that cannot be verified" has the right size, so a push finds nothing to send: check its digest as below, and store it again with a CRC64NVME checksum (step 3), even if its bytes are right.
+
 What stopped it, and at which file:
 
 ```bash
@@ -546,14 +552,20 @@ These are checked before a promotion begins, so they stop one only when they cha
 
 Then approve again with `--resume`.
 
-## 10. A late file that differs from the published one
+## 10. Staged files that need a decision after a publication
 
-The mail "late files of ... differ from the published ones" is sent once for the same files.
-A staged file outside `objects/` was written after the promotion had begun, and the public file of that name has other bytes, usually because the publication made it anew.
-Neither was touched.
+The mail "staged files of ... need a decision after its publication" is sent once for the same files.
+It is about files outside `objects/`, in one of two cases:
+
+- **The public file has other content.** The staged one was written after the promotion had begun, and usually the publication has made the public one anew.
+- **The public file is missing.** The staged one is dated before the promotion.
+  Either the public one was deleted on purpose since, or the staged one landed after the promotion had listed the files: Amazon dates an object uploaded in parts from the start of its upload.
+
+Nothing was changed.
 The staged copy of the dataset is not deleted until each such file is settled; `dataset_promotions.late_kept` holds the list.
+All commands need an administrator's credentials.
 
-Compare the two, with an administrator's credentials:
+### The public file has other content
 
 ```bash
 aws s3 cp "s3://nemar/prepublish/<id>/<file>" /path/to/scratch/staged
@@ -561,18 +573,34 @@ aws s3 cp "s3://nemar/<id>/<file>" /path/to/scratch/public
 diff /path/to/scratch/staged /path/to/scratch/public
 ```
 
-- **The public one is right** (the usual case): delete the staged one.
-  Without a version id this only adds a delete marker, and the version stays:
+If the public one is right (the usual case), delete the staged one.
+If the staged one is right, copy it over the public one.
 
-  ```bash
-  aws s3api delete-object --bucket nemar --key "prepublish/<id>/<file>"
-  ```
+### The public file is missing
 
-- **The staged one is right**: copy it over the public one.
+See whether there was a public one:
 
-  ```bash
-  aws s3 cp "s3://nemar/prepublish/<id>/<file>" "s3://nemar/<id>/<file>" --copy-props metadata-directive
-  ```
+```bash
+aws s3api list-object-versions --bucket nemar --prefix "<id>/<file>" \
+  --query '{Versions: Versions[].[Key,LastModified], Deleted: DeleteMarkers[].[Key,LastModified]}'
+```
+
+A delete marker for exactly this file means that it was there and was deleted: delete the staged one too, unless the deletion was a mistake.
+Nothing for exactly this file means that it never arrived: copy the staged one to the public place.
+
+### The two commands
+
+Delete the staged one. Without a version id this only adds a delete marker, and the version stays:
+
+```bash
+aws s3api delete-object --bucket nemar --key "prepublish/<id>/<file>"
+```
+
+Copy the staged one to the public place:
+
+```bash
+aws s3 cp "s3://nemar/prepublish/<id>/<file>" "s3://nemar/<id>/<file>" --copy-props metadata-directive
+```
 
 Either way the next daily look finds nothing to report and finishes.
 The commands of sections 9 and 10 were not run against Amazon when this was written.

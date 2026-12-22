@@ -109,8 +109,10 @@ Compaction has bought time twice and cannot fix this, because the policy still g
   It never deletes, and the staged copy may not be deleted before that look has succeeded (`dataset_promotions.late_checked_at`).
 - **The publication's own files are never written over.**
   Outside `objects/` nothing in a public file's name says what its bytes are, and the later steps of a publication make some of them anew.
-  So the daily look copies such a file only if it was written since the promotion began and has no public one; it does not bring back an older one, which was deleted on purpose.
-  Where a late staged file and the public one differ, it keeps the public one, leaves `late_checked_at` empty, and tells the administrators once.
+  So the daily look copies such a file only if it was written since the promotion began and has no public one; it does not bring back an older one.
+  Two cases it cannot decide: a late staged file whose public one differs, and an older staged file with no public one.
+  The second was either deleted on purpose, or landed after the last listing under an earlier date, because Amazon dates an object uploaded in parts from the start of its upload.
+  In both it changes nothing, leaves `late_checked_at` empty, and tells the administrators once.
   They settle it in the bucket, which is the acknowledgment (runbook section 10); the next look then finishes.
   During the promotion a copy replaces only the object that was listed, by a condition S3 checks, and only while the row says `promoting`, so a second approval that is still copying cannot undo what the first one's publication wrote.
 - **An old clone could undo the move.**
