@@ -496,6 +496,28 @@ nemar dataset publish status <id>
 The file is named as `prepublish/<id>/objects/<key>`.
 Do not put that name, or this output, into a public issue: the dataset is not published.
 
+### A staged file has a name that NEMAR stores no file under
+
+`publish status` names the file while the dataset is `promoting`; before that, the approval at a terminal does.
+Such a name has a `.` or `..` in place of a folder, or it is under `objects/` and is no git-annex key.
+Neither git-annex nor NEMAR writes one, so find out what did before anything else.
+Until it is gone nothing asks S3 about it: it is not copied, locked or deleted.
+
+**Never put such a name into a command that takes `--key`, or into an address**: many programs resolve the dots, and the command then reaches another file.
+`delete-objects` takes names in the request's body, where they stay as they are written.
+Write the file by copying the name from the listing, check it, and only then send it.
+Without a version id this only adds a delete marker:
+
+```bash
+aws s3api list-objects-v2 --bucket nemar --prefix "prepublish/<id>/" --query 'Contents[].Key' --output json > /path/to/scratch/staged-names.json
+jq '{Objects: [{Key: "<the name, exactly as listed>"}]}' -n > /path/to/scratch/one-name.json
+jq --slurpfile names /path/to/scratch/staged-names.json '.Objects[].Key as $k | $names[0] | index($k) != null' /path/to/scratch/one-name.json
+aws s3api delete-objects --bucket nemar --delete file:///path/to/scratch/one-name.json
+```
+
+Expected: `true`, then an answer that names exactly this key under `Deleted` and has no `Errors`.
+Then approve again (with `--resume` when the dataset is `promoting`).
+
 ### The copy's checksum is not the one in the file's key
 
 The staged object is not the file its name says it is, or, much less likely, Amazon's copy went wrong.
@@ -555,11 +577,12 @@ Then approve again with `--resume`.
 ## 10. Staged files that need a decision after a publication
 
 The mail "staged files of ... need a decision after its publication" is sent once for the same files.
-It is about files outside `objects/`, in one of two cases:
+It is about files in one of three cases, the first two outside `objects/`:
 
 - **The public file has other content.** The staged one was written after the promotion had begun, and usually the publication has made the public one anew.
 - **The public file is missing.** The staged one is dated before the promotion.
   Either the public one was deleted on purpose since, or the staged one landed after the promotion had listed the files: Amazon dates an object uploaded in parts from the start of its upload.
+- **NEMAR stores no file under such a name.** Section 9 says how it is removed; do not use the commands below for it.
 
 Nothing was changed.
 The staged copy of the dataset is not deleted until each such file is settled; `dataset_promotions.late_kept` holds the list.
@@ -628,7 +651,8 @@ jq '[.Rules[].Expiration // {} | select(has("Days") or has("Date"))] | length' l
 ```
 
 Expected: the difference is the one rule `expire-noncurrent-prepublish-versions` and nothing removed, then `0`.
-If the first command fails, stop: an error is not an empty configuration.
+If the first command fails with the code `NoSuchLifecycleConfiguration`, the bucket has no rule at all: write `{"Rules": []}` into `lifecycle-live.json` and go on.
+**If it fails with anything else, stop**: an error is not an empty configuration.
 If the difference removes or changes any other rule, or the count is not `0`, stop.
 
 ```bash
@@ -640,7 +664,7 @@ diff <(jq -S '.Rules | sort_by(.ID)' lifecycle-merged.json) <(jq -S '.Rules | so
 ```
 
 Expected: `same`.
-If it is not, write the live configuration back from `lifecycle-live.json` (its `Rules` only, as above) and report it.
+If it is not, write the live configuration back from `lifecycle-live.json` (its `Rules` only, as above; `delete-bucket-lifecycle` when there was none) and report it.
 Keep `lifecycle-live.json`.
 
 ## 12. Before `PREPUBLISH_CLEANUP_ENABLED` is turned on
@@ -704,6 +728,10 @@ What to do depends on what the mail says of the public file:
   Compare the two yourself, by the digest in the key (section 9) or with `cmp`.
   When they are the same, delete the staged one by the command of section 10.
 
+- **NEMAR stores no file under such a name.**
+  Under `archives/` that is anything but a dataset's zip of a version.
+  Nothing was asked about it or done to it: section 9 says how it is removed.
+
 The next daily run looks again and goes on by itself.
 
 ## 14. Ending the grace period of one dataset early
@@ -736,7 +764,11 @@ bun run scripts/prepublish-purge.ts <id>
 bun run scripts/prepublish-purge.ts <id> --execute
 ```
 
-The first only reads.
+The first only reads; it checks every file.
+The second checks every file again before it deletes anything, and then once more in groups of 50, each group right before its own versions are deleted.
+What remains is the time one group takes, some seconds: a public file that is deleted in just that time still loses its staged copy, and here for good.
+The dataset's row and its git-annex branch are read before the first delete and not again.
+So do it when nobody works on the published dataset.
 Expected: that the dataset is published and its clones are sent to `<id>/`, the number of staged files, each with a public one that answers for it, and the versions and bytes that would go.
 The second ends with `Done: nothing is left under prepublish/<id>/, no version and no delete marker.`
 Only that line means that it is done.
@@ -748,6 +780,7 @@ Only that line means that it is done.
 | `Refused`, the git-annex branch | an old clone wrote the staged place back; with `--execute` it is corrected, and the run after that goes on |
 | `Refused`, staged files without a public one | it names them, and deleted nothing: section 13 |
 | `Not deleted: ...:access-denied` | the role lacks `s3:DeleteObjectVersion`, or something under `prepublish/` is locked, which nothing should be: bring it to the owner |
+| `STOPPED PARTWAY` | a public file went or changed while it ran, and it is named; what was deleted before that had public files that answered for it. Settle it by section 13 and start again |
 | `NOT DONE` | something is left, or arrived meanwhile: start it again |
 
 A multipart upload that was begun and never finished is not in a version listing.
