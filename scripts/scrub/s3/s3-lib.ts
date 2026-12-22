@@ -845,24 +845,23 @@ export const LIST_PAGE_ITEMS = 1000;
  * the last. Not the CLI's `--max-items`/`--starting-token`: for list-object-versions it counts only
  * `Versions`, and a page it truncates hands its delete markers out twice.
  */
-async function listPages(
+async function* pagesOf(
   ctx: S3Ctx,
   op: "list-objects-v2" | "list-object-versions",
   prefix: string,
   pageItems: number,
-): Promise<Array<Record<string, unknown>>> {
+): AsyncGenerator<Record<string, unknown>> {
   const name = op === "list-objects-v2" ? "ListObjectsV2" : "ListObjectVersions";
   const bad = () => new AwsCliError("bad-output", name);
-  const pages: Array<Record<string, unknown>> = [];
   const seen = new Set<string>();
   let next: string[] = [];
   for (;;) {
     const args = ["--bucket", ctx.bucket, "--prefix", prefix, "--max-keys", String(pageItems)];
     const out = await ctx.aws.api(op, [...args, "--no-paginate", ...next]);
-    pages.push(out);
+    yield out;
     if (out.IsTruncated !== true) {
       if (out.IsTruncated !== false && out.IsTruncated !== undefined) throw bad();
-      return pages;
+      return;
     }
     if (op === "list-objects-v2") {
       const token = str(out.NextContinuationToken);
@@ -881,6 +880,17 @@ async function listPages(
     if (seen.has(at)) throw bad();
     seen.add(at);
   }
+}
+
+async function listPages(
+  ctx: S3Ctx,
+  op: "list-objects-v2" | "list-object-versions",
+  prefix: string,
+  pageItems: number,
+): Promise<Array<Record<string, unknown>>> {
+  const pages: Array<Record<string, unknown>> = [];
+  for await (const page of pagesOf(ctx, op, prefix, pageItems)) pages.push(page);
+  return pages;
 }
 
 /** Every Version and DeleteMarker of EXACTLY `key`, page by page. */
@@ -931,6 +941,21 @@ export async function listPrefixVersions(
     ...collect(p.Versions, "version"),
     ...collect(p.DeleteMarkers, "marker"),
   ]);
+}
+
+/**
+ * True when any version or delete marker lies under the prefix: only a listing that shows neither
+ * proves a deletion (ADR 0085). Stops at the first entry.
+ */
+export async function hasAnyVersion(ctx: S3Ctx, prefix: string): Promise<boolean> {
+  for await (const page of pagesOf(ctx, "list-object-versions", prefix, 1)) {
+    for (const raw of [page.Versions, page.DeleteMarkers]) {
+      if (raw === undefined || raw === null) continue;
+      if (!Array.isArray(raw)) throw new AwsCliError("bad-output", "ListObjectVersions");
+      if (raw.length > 0) return true;
+    }
+  }
+  return false;
 }
 
 /** Current object keys under a prefix (list-objects-v2), page by page. */

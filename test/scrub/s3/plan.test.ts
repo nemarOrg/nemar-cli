@@ -214,8 +214,7 @@ describe("plan", () => {
       expect(plan.keys.map((k) => k.oldKey).sort()).toEqual([a.oldKey, b.oldKey, d.oldKey].sort());
       // Naming tags skips discovery: version/ is never listed; objects/ is listed, versions and
       // markers included (a recording masked by a delete marker still holds its bytes).
-      // The one listing is the check that no staged copy exists.
-      expect(standin.calls("ListObjectsV2").map((c) => c.key)).toEqual([`prepublish/${DATASET}/`]);
+      expect(standin.calls("ListObjectsV2")).toEqual([]);
       expect(
         standin.calls("ListObjectVersions").filter((c) => c.key === `${DATASET}/objects/`).length,
       ).toBe(1);
@@ -504,11 +503,17 @@ describe("plan", () => {
 
       // Anything under `prepublish/`: every stage works under the public root only.
       const staged = `prepublish/${DATASET}/objects/one`;
-      standin.putObject(BUCKET, staged, new TextEncoder().encode("x"));
+      const version = standin.putObject(BUCKET, staged, new TextEncoder().encode("x"));
       const dirStaged = tempDir("plan-staged");
       expectStopped(await run(standin, planArgs(dirStaged)), 3, "staged-copy-exists");
+      // Hidden by a delete marker, the bytes are still there; so is a marker alone.
+      const marker = standin.putDeleteMarker(BUCKET, staged);
+      expectStopped(await run(standin, planArgs(dirStaged)), 3, "staged-copy-exists");
+      standin.dropVersion(BUCKET, staged, version);
+      expectStopped(await run(standin, planArgs(dirStaged)), 3, "staged-copy-exists");
       expect(has(dirStaged, "plan.json")).toBe(false);
-      standin.putDeleteMarker(BUCKET, staged);
+      // Deleted by version, nothing is left: the plan goes on (the runs below are not refused).
+      standin.dropVersion(BUCKET, staged, marker);
 
       // A manifest that is not JSON must not echo what it holds.
       standin.putObject(
