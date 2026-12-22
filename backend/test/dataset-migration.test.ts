@@ -1,0 +1,1563 @@
+/**
+ * The move of a private dataset from its public root to `prepublish/` (ADR 0194, #3323), driven through the
+ * admin route over the world of `helpers/moving-dataset.ts`. After every request the Worker makes, in every test,
+ * it is asked whether a stranger could read any file of the dataset; and at the end whether anything was lost.
+ * `test/storage-migrate-cli.test.ts` has the same with the real CLI and a real git-annex.
+ *
+ * The copies are made small by the promotion's test limits: an object over 6 MiB goes in parts of 5 MiB.
+ *
+ * CI TIER: unit-pure. Offline: a request to any other host answers 503 here, and is a failure.
+ */
+
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { type StorageRoot, annexMarkerKey } from "../../shared/storage-location.js";
+import {
+  MAX_BUCKET_POLICY_BYTES,
+  addPrivateDataset,
+  isDerivativesPrivate,
+  policyByteSize,
+} from "../src/services/bucket-policy";
+import { deleteDatasetCascade } from "../src/services/deletion";
+import { lookAtMovedDatasets, runMovedDatasetsLook } from "../src/services/migration-entry";
+import { OldFilesStay, deleteOldFiles } from "../src/services/old-files";
+import { promoteForApproval } from "../src/services/promotion";
+import { markDatasetPrivate, markDatasetPublic, s3OptionsFromEnv } from "../src/services/s3";
+import { listObjectsAfter } from "../src/services/s3-object-copy";
+import { cleanStagedCopies } from "../src/services/staged-cleanup";
+import { atMostAtOnce } from "../src/services/staged-copy";
+import { policyWriteContext } from "../src/services/storage-policy-alert";
+import { sendsTo, withMailCapture } from "./helpers/cloudflare-email";
+import { type Answer, type MovingWorld, startMovingWorld } from "./helpers/moving-dataset";
+import { ADMIN_MAIL, BUCKET, DAY, UUID, sha256Key, text } from "./helpers/promoted-dataset";
+
+const ID = "nm098701";
+const MIB = 1024 ** 2;
+const OLD = `${ID}/`;
+const NEW = `prepublish/${ID}/`;
+const marker = (root: string) => annexMarkerKey(root as StorageRoot);
+
+const md5 = (data: Uint8Array) => createHash("md5").update(data).digest("hex");
+const dataFile = (words: string) => `objects/${sha256Key(text(words))}`;
+const DATA = dataFile("a recording");
+const FILES: Record<string, Uint8Array> = {
+  [DATA]: text("a recording"),
+  [dataFile("another")]: text("another"),
+  [`objects/MD5E-s8--${md5(text("an md5 k"))}.edf`]: text("an md5 k"),
+  "objects/WORM-s9-m17--sub-01/eeg/notes.txt": text("no digest"),
+  "objects/URL--http://example.org//a/b.edf": text("from the web"),
+  "version/v0.1.0.json": text('{"a":1}'),
+  "zarr/a store/.zattrs+x": text("{ }"),
+  "nemar-derivatives/run/file.json": text("{}"),
+  "qa/report.html": text("<p>"),
+};
+const ZIPS = [`archives/${ID}_v0.1.0.zip`, "archives/v0.1.0.zip"];
+/** So many small data files. */
+const many = (n: number) =>
+  Object.fromEntries(
+    Array.from({ length: n }, (_, i) => [dataFile(`file ${i}`), text(`file ${i}`)]),
+  );
+
+let w: MovingWorld;
+let before: Map<string, string>;
+const realError = console.error;
+const realWarn = console.warn;
+
+const state = (answer: Answer) => answer.body.state;
+const at = (key: string) => w.s3.current(BUCKET, key);
+const put = (key: string, data: Uint8Array, opts?: Parameters<MovingWorld["s3"]["putObject"]>[3]) =>
+  w.s3.putObject(BUCKET, key, data, opts);
+/** What the dataset is read as, at one of its two places; archives are built again and not part of it. */
+const contents = (root: string) =>
+  new Map(
+    w
+      .live(root)
+      .filter((key) => !key.startsWith(`${root}archives/`))
+      .map((key) => [key.slice(root.length), w.read(key) as string]),
+  );
+
+function legacy(files = FILES, row?: Record<string, unknown>): void {
+  const zips = Object.fromEntries(ZIPS.map((zip) => [zip, text("zip")]));
+  w.legacy(ID, { ...files, ...zips }, row);
+  before = contents(OLD);
+}
+
+/** The recorded place on origin's git-annex branch, by the line that counts: the latest. */
+function recorded(): string {
+  const lines = w
+    .recordedLog(ID)
+    .split("\n")
+    .map((line) => ({
+      at: Number.parseFloat(/timestamp=([\d.]+)s/.exec(line)?.[1] ?? ""),
+      prefix: /fileprefix=(\S+)/.exec(line)?.[1] as string,
+    }));
+  return lines.sort((a, b) => b.at - a.at)[0]?.prefix as string;
+}
+
+type Point = "migrating" | "copying" | "prepublish" | "clearing" | "emptied" | "done";
+/** From the beginning to a point of the move. */
+async function reach(point: Point): Promise<void> {
+  expect(state((await w.through(ID)).last)).toBe("waiting");
+  expect(w.where(ID).storage_location).toBe("migrating");
+  if (point === "migrating") return;
+  w.later(ID, 3);
+  if (point === "copying") {
+    w.limits = { requests: 12, inFlight: 1 };
+    for (let i = 0; i < 3; i++) expect(state(await w.move(ID))).toBe("more");
+    w.limits = {};
+    expect(w.live(NEW).length).toBeGreaterThan(1);
+    expect(w.where(ID).storage_location).toBe("migrating");
+    return;
+  }
+  expect(state((await w.through(ID)).last)).toBe("waiting");
+  expect(w.where(ID).storage_location).toBe("prepublish");
+  if (point === "prepublish") return;
+  w.later(ID, 3);
+  if (point === "clearing") {
+    // Stopped by S3 after the first deletes.
+    w.s3.inject("DeleteObject", { status: 403, code: "AccessDenied", after: 2, times: 1 });
+    w.limits = { inFlight: 1 };
+    expect((await w.through(ID)).last.status).toBe(500);
+    w.limits = {};
+    expect(w.s3.opCount("DeleteObject")).toBe(3);
+    return;
+  }
+  expect(state((await w.through(ID)).last)).toBe("waiting");
+  expect(w.live(OLD)).toEqual([]);
+  expect(w.moveRecord(ID).emptied_at).toBeTruthy();
+  if (point === "emptied") return;
+  w.later(ID, 8);
+  expect(state((await w.through(ID)).last)).toBe("done");
+}
+const finish = () => w.drive(ID, (a) => state(a) === "done");
+
+/** The end: all of it under `prepublish/`, nothing current at `<id>/`, no entry, nothing locked. */
+function expectMoved(files = before): void {
+  expect(contents(NEW)).toEqual(files);
+  expect(w.live(OLD)).toEqual([]);
+  expect(w.live(`${NEW}archives/`)).toEqual([]);
+  expect(w.where(ID)).toEqual({ storage_location: "prepublish", visibility: "private" });
+  expect(w.hasEntry(ID)).toBe(false);
+  expect(recorded()).toBe(`${NEW}objects/`);
+  expect(w.live(NEW).filter((key) => at(key)?.lock)).toEqual([]);
+  expectPlainDeletes();
+}
+/** Back where it was, and complete. */
+function expectBack(files = before): void {
+  expect(contents(OLD)).toEqual(files);
+  expect(w.where(ID)).toEqual({ storage_location: "public", visibility: "private" });
+  expect(w.hasEntry(ID)).toBe(true);
+  expect(recorded()).toBe(`${OLD}objects/`);
+  expect(w.live(OLD).filter((key) => at(key)?.lock)).toEqual([]);
+  expectPlainDeletes();
+}
+/** Every version of a deleted file is still in the bucket's history, and no delete marker was removed. */
+function expectPlainDeletes(): void {
+  expect(w.s3.calls("DeleteObject").filter((call) => call.versionId)).toEqual([]);
+  expect(w.s3.opCount("DeleteObjects")).toBe(0);
+}
+
+beforeEach(async () => {
+  console.error = () => {};
+  console.warn = () => {};
+  w = await startMovingWorld();
+});
+afterEach(() => {
+  const { exposed, strangers } = w;
+  w.stop();
+  console.error = realError;
+  console.warn = realWarn;
+  expect(exposed).toEqual([]);
+  expect(strangers).toEqual([]);
+});
+
+describe("a whole move", () => {
+  test("every folder but archives, compared, nothing locked; the entry goes last", async () => {
+    legacy();
+    const large = new Uint8Array(12 * MIB).fill(7);
+    put(`${OLD}objects/${sha256Key(large)}`, large);
+    before = contents(OLD);
+    w.limits = { singleCopyMaxBytes: 6 * MIB, partBytes: 5 * MIB };
+    w.s3.setTagged(BUCKET, `${OLD}${ZIPS[0]}`);
+
+    // 1 and 2. Checked in one call, and closed.
+    const begun = await w.move(ID);
+    expect(begun.status, JSON.stringify(begun.body)).toBe(200);
+    expect(begun.body).toMatchObject({
+      state: "waiting",
+      step: "copy",
+      archives: { files: 2, bytes: 6 },
+    });
+    expect(Date.parse(begun.body.wait_until as string) - Date.now()).toBeGreaterThan(128 * 60_000);
+    expect(w.where(ID).storage_location).toBe("migrating");
+    expect(contents(NEW).size).toBe(0);
+    // 3. It does not go on before its time, and says the same again.
+    expect((await w.move(ID)).body).toMatchObject({ state: "waiting", step: "copy" });
+    w.later(ID, 2.1);
+    expect((await w.move(ID)).body).toMatchObject({ state: "waiting", step: "copy" });
+    expect(w.s3.opCount("CopyObject")).toBe(0);
+    w.later(ID, 0.1);
+
+    // 4. Copied, in place on the branch, and then the row. The old files are all there.
+    const moved = (await w.through(ID)).last;
+    expect(moved.body, JSON.stringify(moved.body)).toMatchObject({
+      state: "waiting",
+      step: "clear",
+    });
+    expect(w.where(ID).storage_location).toBe("prepublish");
+    expect(contents(NEW)).toEqual(before);
+    expect(contents(OLD)).toEqual(before);
+    expect(recorded()).toBe(`${NEW}objects/`);
+    expect(w.hasEntry(ID)).toBe(true);
+    expect(w.s3.opCount("PutObjectRetention")).toBe(0);
+    expect(w.s3.opCount("DeleteObject")).toBe(0);
+    expect(w.live(`${NEW}archives/`)).toEqual([]);
+    expect(
+      w.db.query("SELECT archive_status, archive_size FROM datasets WHERE dataset_id = ?").get(ID),
+    ).toEqual({ archive_status: null, archive_size: null });
+    // The marker before any other object, and every copy names the version it was listed as.
+    expect(w.s3.calls("CopyObject")[0]?.key).toBe(marker(NEW));
+    for (const c of [...w.s3.calls("CopyObject"), ...w.s3.calls("UploadPartCopy")]) {
+      expect(c.ifMatch, c.key).toMatch(/^"[0-9a-f]{32}"$/);
+    }
+
+    // 5 and 6. Not before its time; then the old files go, zips and all.
+    expect((await w.move(ID)).body).toMatchObject({ state: "waiting", step: "clear" });
+    expect(w.s3.opCount("DeleteObject")).toBe(0);
+    w.later(ID, 2.2);
+    const emptied = (await w.through(ID)).last;
+    expect(emptied.body, JSON.stringify(emptied.body)).toMatchObject({
+      state: "waiting",
+      step: "drop",
+    });
+    expect(w.live(OLD)).toEqual([]);
+    expect(w.hasEntry(ID)).toBe(true);
+
+    // 7. The entry last of all.
+    w.later(ID, 5);
+    const done = (await w.through(ID)).last;
+    expect(done.body).toMatchObject({ state: "done", step: "over" });
+    expectMoved();
+    for (const other of ["nm000111", "nm000222"]) expect(w.hasEntry(other)).toBe(true);
+    expect(w.audits(ID)).toEqual(["begun", "moved", "clearing", "emptied", "entry_dropped"]);
+    const after = w.moveRecord(ID);
+    expect(after).toMatchObject({ progress: null, multipart: null, lease: null, stopped_at: null });
+    expect(after.migrated_at).toBeTruthy();
+    // And nothing more is done when it is asked again.
+    const asked = w.s3.log.length;
+    expect(state(await w.move(ID))).toBe("done");
+    expect(w.s3.log.length).toBe(asked);
+  });
+
+  test("an entry of its own that goes makes the policy smaller by its length", async () => {
+    legacy();
+    const size = policyByteSize(w.policy());
+    await reach("done");
+    expect(policyByteSize(w.policy())).toBe(size - `"arn:aws:s3:::${BUCKET}/${ID}/*",`.length);
+  });
+
+  test("in many small calls it is the same", async () => {
+    legacy({ ...FILES, ...many(70) });
+    w.s3.setPageSize(30);
+    w.limits = { requests: 25, inFlight: 2 };
+    let calls = 0;
+    for (;;) {
+      const { last, calls: n } = await w.through(ID);
+      calls += n;
+      if (state(last) === "done") break;
+      expect(state(last), JSON.stringify(last.body)).toBe("waiting");
+      w.later(ID, 8);
+    }
+    expect(calls).toBeGreaterThan(20);
+    expectMoved();
+  });
+
+  test("a dataset with no data file and no git-annex branch", async () => {
+    legacy({ "version/v0.1.0.json": text("{}") });
+    w.s3.putDeleteMarker(BUCKET, marker(OLD));
+    Bun.spawnSync(["git", "--git-dir", `${w.origins}/${ID}.git`, "branch", "-D", "git-annex"]);
+    before = contents(OLD);
+    await finish();
+    expect(contents(NEW)).toEqual(before);
+    expect(w.live(OLD)).toEqual([]);
+    expect(w.hasEntry(ID)).toBe(false);
+  });
+
+  test("a dry run at every point changes nothing at all", async () => {
+    legacy();
+    // The probe object of prepublish/ is made by whoever looks first.
+    await w.move(ID, { execute: false });
+    const everything = () =>
+      JSON.stringify([
+        w.where(ID),
+        w.moveRecord(ID),
+        [...w.s3.snapshot()].map(([key, versions]) => [key, versions.length]),
+        w.s3.bucketPolicy(),
+        w.audits(ID),
+        w.recordedLog(ID),
+      ]);
+    const look = async (action: string) => {
+      const was = everything();
+      const answer = await w.call("POST", `/admin/storage/migrations/${ID}`, { action });
+      expect(answer.body.executed ?? false).toBe(false);
+      expect(everything()).toBe(was);
+      return answer;
+    };
+    const ready = await look("move");
+    expect(ready.body).toMatchObject({ state: "ready", step: "check", progress: { files: 5 } });
+    const seen: unknown[] = [];
+    for (;;) {
+      await w.through(ID);
+      seen.push((await look("move")).body.state);
+      await look("rollback");
+      if (w.moveRecord(ID).entry_dropped_at) break;
+      w.later(ID, 8);
+      seen.push((await look("move")).body.state);
+      await look("rollback");
+    }
+    expect(seen).toEqual(["waiting", "ready", "waiting", "ready", "done"]);
+    expectMoved();
+  });
+});
+
+describe("what it asks before anything is changed", () => {
+  async function refused(code: string, status = 409): Promise<Answer> {
+    const answer = await w.move(ID);
+    expect(answer.body, JSON.stringify(answer.body)).toMatchObject({ code });
+    expect(answer.status).toBe(status);
+    expect(w.where(ID).storage_location).toBe("public");
+    expect(w.moveRecord(ID)).toBeNull();
+    expect(w.s3.opCount("CopyObject") + w.s3.opCount("DeleteObject")).toBe(0);
+    expect(w.audits(ID)).toEqual([]);
+    // The dry run says the same.
+    const dry = await w.call("POST", `/admin/storage/migrations/${ID}`, { action: "move" });
+    expect(dry.body.code).toBe(code);
+    return answer;
+  }
+
+  const UNMOVABLE: Array<[string, string]> = [
+    ["published before", "UPDATE datasets SET first_published_at = datetime('now')"],
+    ["a concept DOI", "UPDATE datasets SET concept_doi = '10.82901/nemar.x'"],
+    ["a version DOI", "UPDATE datasets SET latest_version_doi = '10.82901/nemar.x.v1.0.0'"],
+    ["withdrawn", "UPDATE datasets SET withdrawn_at = datetime('now')"],
+    [
+      "a recorded version",
+      `INSERT INTO dataset_versions (dataset_id, version, doi) VALUES ('${ID}', '1.0.0', '10.82901/x')`,
+    ],
+    [
+      "promoted before",
+      `INSERT INTO dataset_promotions (dataset_id, run_id, started_at) VALUES ('${ID}', 'x', datetime('now'))`,
+    ],
+    ["a request that was published", "UPDATE publication_requests SET status = 'published'"],
+    ["an approval that is running", "UPDATE publication_requests SET status = 'approving'"],
+    [
+      "a publication that has changed something",
+      `UPDATE publication_requests SET steps_completed = '["ci_check","s3_public_read"]'`,
+    ],
+    [
+      "a publication that was cut off in a step",
+      "UPDATE publication_requests SET current_step = 's3_public_read'",
+    ],
+    [
+      "on the owner's list",
+      `INSERT INTO storage_exceptions (dataset_id, reason) VALUES ('${ID}', 'too large')`,
+    ],
+  ];
+  test.each<[string, string]>([
+    ...UNMOVABLE,
+    ["a mirror", "UPDATE datasets SET source = 'openneuro'"],
+    ["an exemplar", "UPDATE datasets SET is_exemplar = 1"],
+    ["no repository", "UPDATE datasets SET github_repo = NULL"],
+  ])("refused, and listed so: %s", async (_name, sql) => {
+    legacy();
+    w.db.run(sql);
+    const answer = await refused("not_movable");
+    const list = await w.call("GET", "/admin/storage/migrations");
+    const [listed] = list.body.datasets as Array<{ blocked: string }>;
+    expect(answer.body.error).toContain(listed?.blocked as string);
+  });
+
+  test.each(UNMOVABLE)("the statement that begins it asks again: %s", async (_name, sql) => {
+    legacy();
+    // After every question was answered: the last request before the row changes lists the archives.
+    const real = globalThis.fetch;
+    let listed = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await real(input, init);
+      const asked = new URL(input instanceof Request ? input.url : String(input)).searchParams;
+      if (asked.get("prefix") === `${OLD}archives/`) {
+        listed += 1;
+        w.db.run(sql);
+      }
+      return response;
+    }) as typeof fetch;
+    const answer = await w.move(ID);
+    globalThis.fetch = real;
+    expect(listed).toBe(1);
+    expect(answer.body.code, JSON.stringify(answer.body)).toBe("changed_meanwhile");
+    expect(w.where(ID).storage_location).toBe("public");
+    expect(w.moveRecord(ID)).toBeNull();
+    expect(w.audits(ID)).toEqual([]);
+  });
+
+  test("a public dataset is refused", async () => {
+    legacy();
+    w.mayBePublic(ID);
+    w.db.run("UPDATE datasets SET visibility = 'public'");
+    expect((await w.move(ID)).body).toMatchObject({ code: "not_movable" });
+    expect(w.moveRecord(ID)).toBeNull();
+  });
+
+  test("without an open request it needs the depositor's word, and keeps it", async () => {
+    legacy();
+    w.db.run("DELETE FROM publication_requests");
+    expect((await w.move(ID)).body.code).toBe("publication_not_intended");
+    expect(w.moveRecord(ID)).toBeNull();
+    const dry = await w.call("POST", `/admin/storage/migrations/${ID}`, { action: "move" });
+    expect(dry.body).toMatchObject({ state: "ready" });
+    expect(dry.body.message).toContain("--publication-intended");
+    const said = "wrote on 2026-12-01 that it goes with their paper";
+    expect(state(await w.move(ID, { publication_intended: said }))).toBe("waiting");
+    expect(w.moveRecord(ID).publication_intended).toBe(said);
+  });
+
+  test("the policy has to keep both places private", async () => {
+    legacy();
+    w.mayBePublic(ID);
+    const policy = w.s3.bucketPolicy() as string;
+    w.loseEntry(ID);
+    await refused("old_place_open");
+    w.s3.setBucketPolicy(JSON.parse(policy.replace(`"arn:aws:s3:::${BUCKET}/prepublish/*",`, "")));
+    await refused("prepublish_not_private");
+  });
+
+  const lockFor = (ms: number) => ({
+    lockMode: "GOVERNANCE",
+    lockUntil: new Date(Date.now() + ms),
+  });
+  type Lock = Parameters<MovingWorld["s3"]["putObject"]>[3];
+  const WRONG: Array<[name: string, path: string, words: string, code: string, opts?: Lock]> = [
+    ["a folder nobody knows", "other/file.txt", "x", "unknown_files"],
+    ["a file beside the folders", "file.txt", "x", "unknown_files"],
+    ["a zip that is no version's", "archives/mine.zip", "x", "file_not_right"],
+    ["a data file of the wrong size", dataFile("full"), "ful", "file_not_right"],
+    ["a dot segment in a key", "objects/URL--http&c%%x/../y", "x", "file_not_right"],
+    ["a dot segment elsewhere", "zarr/../version/x", "x", "file_not_right"],
+    ["no key of git-annex", "objects/notes.txt", "x", "file_not_right"],
+    [
+      "a data file nothing can be compared by",
+      "objects/WORM-s1-m1--x",
+      "x",
+      "file_not_right",
+      { noChecksum: true },
+    ],
+    ["a locked data file", dataFile("locked"), "locked", "file_not_right", lockFor(30_000 * DAY)],
+    ["another file with a short lock", "qa/locked.html", "x", "file_not_right", lockFor(DAY)],
+    ["a locked zip", `archives/${ID}_v0.2.0.zip`, "x", "file_not_right", lockFor(DAY)],
+  ];
+  test.each(WRONG.map(([name, path, words, code, opts]) => ({ name, path, words, code, opts })))(
+    "refused, and named: $name",
+    async ({ path, words, code, opts }) => {
+      legacy();
+      put(`${OLD}${path}`, text(words), opts);
+      const answer = await refused(code);
+      expect(answer.body.key).toBe(path.startsWith("other") ? `${OLD}other/` : `${OLD}${path}`);
+      expect(answer.body.error).not.toContain(path);
+    },
+  );
+
+  test("a file of another folder that was made in parts without a checksum is refused", async () => {
+    legacy();
+    put(`${OLD}zarr/big`, text("x"), { noChecksum: true });
+    (at(`${OLD}zarr/big`) as { etag: string }).etag = `"${"0".repeat(32)}-2"`;
+    expect((await refused("file_not_right")).body.key).toBe(`${OLD}zarr/big`);
+  });
+
+  test("a place that is not free is refused, and a copy from before is not in the way", async () => {
+    legacy();
+    put(`${NEW}version/other.json`, text("{}"));
+    expect((await refused("destination_not_empty")).body.key).toBe(`${NEW}version/other.json`);
+    w.s3.putDeleteMarker(BUCKET, `${NEW}version/other.json`);
+    put(marker(NEW), text(UUID.replace("1", "2")));
+    await refused("destination_not_empty");
+    w.s3.putDeleteMarker(BUCKET, marker(NEW));
+    put(`${NEW}${DATA}`, text("a recording"));
+    expect(state(await w.move(ID))).toBe("waiting");
+  });
+
+  test("a git-annex branch that cannot take the place is refused", async () => {
+    legacy();
+    w.pushRemoteLine(ID, w.stagedLine(ID, 1_790_000_000).replace("1111", "3333"));
+    await refused("git_annex");
+  });
+
+  test.each(["ListObjectsV2", "HeadObject", "GetBucketPolicy"] as const)(
+    "%s fails: an error, and nothing begins",
+    async (op) => {
+      legacy();
+      w.s3.inject(op, { status: 403, code: "AccessDenied", times: 1 });
+      expect((await w.move(ID)).status).toBeGreaterThanOrEqual(500);
+      expect(w.where(ID).storage_location).toBe("public");
+      expect(w.moveRecord(ID)).toBeNull();
+    },
+  );
+});
+
+describe("it is not begun by accident", () => {
+  const url = `/admin/storage/migrations/${ID}`;
+  beforeEach(() => legacy());
+  const nothingBegan = () => {
+    expect(w.moveRecord(ID)).toBeNull();
+    expect(w.where(ID).storage_location).toBe("public");
+  };
+
+  test.each<[string, unknown, string]>([
+    ["no confirmation", { action: "move", execute: true }, "not_confirmed"],
+    ["another id", { action: "move", execute: true, confirm: "nm098702" }, "not_confirmed"],
+    ["a key nobody knows", { action: "move", exceute: true, confirm: ID }, "invalid_body"],
+    ["no action", { execute: true, confirm: ID }, "invalid_body"],
+    ["execute as text", { action: "move", execute: "true", confirm: ID }, "invalid_body"],
+    ["a list of ids", { action: "move", execute: true, confirm: [ID] }, "invalid_body"],
+    ["no object", "move", "invalid_body"],
+    [
+      "too short a word for what the depositor said",
+      { action: "move", execute: true, confirm: ID, publication_intended: "yes" },
+      "invalid_body",
+    ],
+  ])("%s", async (_name, body, code) => {
+    expect(await w.call("POST", url, body)).toMatchObject({ status: 400, body: { code } });
+    nothingBegan();
+  });
+
+  test("an id that is none, and one that does not exist", async () => {
+    expect((await w.call("POST", "/admin/storage/migrations/nm12", {})).status).toBe(400);
+    expect(await w.move("nm098799")).toMatchObject({ status: 404, body: { code: "not_found" } });
+  });
+
+  test("a member, and nobody", async () => {
+    w.db.run("UPDATE users SET role = 'member'");
+    expect((await w.move(ID)).status).toBe(403);
+    expect((await w.call("GET", "/admin/storage/migrations")).status).toBe(403);
+    const headers = { Authorization: "" };
+    const body = { action: "move", execute: true, confirm: ID };
+    expect((await w.call("POST", url, body, { headers })).status).toBe(401);
+    nothingBegan();
+  });
+});
+
+describe("while its files are being moved", () => {
+  const JOB = {
+    headers: { "X-Webhook-Token": "standin-token" },
+    env: { NEMAR_WEBHOOK_TOKEN: "standin-token" },
+  };
+  async function moving(location: "migrating" | "returning"): Promise<void> {
+    legacy();
+    if (location === "migrating") return reach("copying");
+    await reach("prepublish");
+    expect(state(await w.move(ID, { action: "rollback" }))).toBe("waiting");
+  }
+
+  test.each(["migrating", "returning"] as const)(
+    "%s: nothing is written, nothing is published, and readers go on",
+    async (location) => {
+      await moving(location);
+      expect(w.where(ID).storage_location).toBe(location);
+      const writes = () =>
+        w.s3.opCount("PutObject") + w.s3.opCount("CopyObject") + w.s3.opCount("PutBucketPolicy");
+      const count = writes();
+      for (const [path, body] of [
+        [`/datasets/${ID}/upload-credentials`, {}],
+        [`/datasets/${ID}/upload-urls`, { files: ["a.edf"] }],
+        [`/admin/datasets/${ID}/manifest/0.1.0`, {}],
+      ] as const) {
+        const answer = await w.call("POST", path, body);
+        expect(answer.status, `${path} ${JSON.stringify(answer.body)}`).toBe(409);
+        expect(answer.body, path).toMatchObject({ code: "migration_running", dataset_id: ID });
+        expect(answer.body.error).toContain("nothing can be added");
+      }
+
+      // A publication, by each way there is.
+      w.screensClean(ID);
+      const approve = await w.call("POST", `/admin/publish/${ID}/approve`, { skip_ci_check: true });
+      expect(approve, JSON.stringify(approve.body)).toMatchObject({
+        status: 409,
+        body: { code: "migration_running" },
+      });
+      expect(
+        w.db.query("SELECT status, current_step FROM publication_requests").get() as object,
+      ).toEqual({ status: "requested", current_step: null });
+      const flip = await w.call("PATCH", `/admin/datasets/${ID}/visibility`, {
+        visibility: "public",
+      });
+      expect(flip.status).toBeGreaterThanOrEqual(400);
+      expect(w.where(ID)).toEqual({ storage_location: location, visibility: "private" });
+      expect(writes()).toBe(count);
+      expect(w.hasEntry(ID)).toBe(true);
+
+      // Reading goes on from the place that is complete.
+      const manifest = await w.call("GET", `/datasets/${ID}/manifest/0.1.0`);
+      expect(manifest).toEqual({ status: 200, body: { a: 1 } });
+      const where = await w.call("GET", `/webhooks/storage-location/${ID}`, undefined, JOB);
+      const root = location === "migrating" ? OLD : NEW;
+      expect(where.body).toEqual({ dataset_id: ID, location, root });
+    },
+  );
+
+  test("an approval that read the row before the move began is refused at its mark", async () => {
+    legacy();
+    w.screensClean(ID);
+    // The row changes between the approval's first look and the statement that marks the request.
+    w.next("GetBucketPolicy", () => {
+      w.db.run("UPDATE datasets SET storage_location = 'migrating'");
+    });
+    const approve = await w.call("POST", `/admin/publish/${ID}/approve`, { skip_ci_check: true });
+    expect(approve, JSON.stringify(approve.body)).toMatchObject({
+      status: 409,
+      body: { error: "request_changed" },
+    });
+    expect(w.db.query("SELECT status FROM publication_requests").get()).toEqual({
+      status: "requested",
+    });
+    expect(w.hasEntry(ID)).toBe(true);
+  });
+
+  test("a failed archive job is not started again, and one that wrote to the old place is not believed", async () => {
+    await moving("migrating");
+    const report = (body: object) =>
+      w.call("POST", "/webhooks/archive-ready", { dataset_id: ID, version: "0.1.0", ...body }, JOB);
+    const archive = () =>
+      w.db
+        .query("SELECT archive_status, archive_retry_count FROM datasets WHERE dataset_id = ?")
+        .get(ID) as object;
+    expect((await report({ status: "failed" })).status).toBe(200);
+    expect(archive()).toEqual({ archive_status: "failed", archive_retry_count: 0 });
+    expect(state((await w.through(ID)).last)).toBe("waiting");
+    await report({ status: "ready", size: 3 });
+    expect(archive()).toEqual({ archive_status: null, archive_retry_count: 0 });
+  });
+
+  test("two calls at once: one works, the other is told, and nothing is done twice", async () => {
+    legacy({ ...FILES, ...many(30) });
+    await reach("migrating");
+    w.later(ID, 3);
+    const both = await Promise.all([w.move(ID), w.move(ID)]);
+    expect(both.map((a) => a.body.code ?? a.body.state).sort()).toEqual([
+      "migration_busy",
+      "waiting",
+    ]);
+    w.later(ID, 3);
+    const three = await Promise.all([w.move(ID), w.move(ID), w.move(ID, { action: "rollback" })]);
+    expect(three.filter((a) => a.body.code === "migration_busy")).toHaveLength(2);
+    await finish();
+    expectMoved();
+    for (const key of w.live(NEW)) expect(w.s3.versions(BUCKET, key), key).toHaveLength(1);
+    expect(w.audits(ID)).toEqual(["begun", "moved", "clearing", "emptied", "entry_dropped"]);
+  });
+
+  test("a call that was cut off holds the dataset for a quarter of an hour, and no longer", async () => {
+    legacy();
+    await reach("migrating");
+    w.later(ID, 3);
+    const lease = (until: string) =>
+      w.db.run(
+        `UPDATE dataset_migrations SET lease = 'x', lease_until = datetime('now', '${until}')`,
+      );
+    lease("+15 minutes");
+    expect((await w.move(ID)).body.code).toBe("migration_busy");
+    lease("-1 seconds");
+    expect(state((await w.through(ID)).last)).toBe("waiting");
+    expect(w.moveRecord(ID)).toMatchObject({ lease: null, lease_until: null });
+  });
+});
+
+type Op = Parameters<MovingWorld["s3"]["inject"]>[0];
+const fail = (op: Op, after: number) =>
+  w.s3.inject(op, { status: 403, code: "AccessDenied", after, times: 1 });
+/** The next change of a row that is `when` fails. */
+const failRow = (table: string, when: string) =>
+  w.db.run(
+    `CREATE TRIGGER cut BEFORE UPDATE ON ${table} WHEN ${when} BEGIN SELECT RAISE(ABORT, 'D1 is away'); END`,
+  );
+function mend(): void {
+  w.annexBranchAway = false;
+  w.db.run("DROP TRIGGER IF EXISTS cut");
+  w.s3.clearFaults();
+}
+
+describe("stopped, and run again", () => {
+  /** Where a call is cut, by a request that fails. */
+  const CUTS: Array<[string, Point, () => void]> = [
+    ["the first copy", "migrating", () => fail("CopyObject", 0)],
+    ["a later copy", "migrating", () => fail("CopyObject", 4)],
+    ["a copy, before it was compared", "migrating", () => fail("HeadObject", 3)],
+    ["a listing while copying", "migrating", () => fail("ListObjectsV2", 3)],
+    [
+      "the git-annex branch",
+      "migrating",
+      () => {
+        w.annexBranchAway = true;
+      },
+    ],
+    [
+      "the row, after the branch",
+      "migrating",
+      () => failRow("datasets", "NEW.storage_location = 'prepublish'"),
+    ],
+    ["the look for late files", "prepublish", () => fail("ListObjectsV2", 2)],
+    ["the first delete", "prepublish", () => fail("DeleteObject", 0)],
+    ["a later delete", "prepublish", () => fail("DeleteObject", 5)],
+    [
+      "the record of the empty place",
+      "prepublish",
+      () => failRow("dataset_migrations", "NEW.emptied_at IS NOT NULL"),
+    ],
+    ["the policy's write", "emptied", () => fail("PutBucketPolicy", 0)],
+    ["the policy's read-back", "emptied", () => fail("GetBucketPolicy", 1)],
+    [
+      "the record of the dropped entry",
+      "emptied",
+      () => failRow("dataset_migrations", "NEW.entry_dropped_at IS NOT NULL"),
+    ],
+  ];
+
+  test.each(CUTS)("at %s", async (_name, point, cut) => {
+    legacy();
+    await reach(point);
+    w.later(ID, 8);
+    cut();
+    const stopped = (await w.through(ID)).last;
+    expect(stopped.status, JSON.stringify(stopped.body)).toBe(500);
+    expect(stopped.body.code).toBe("migration_stopped");
+    expect(stopped.body.error).toContain("run the same command again");
+    expect(w.moveRecord(ID).stopped_reason).toBeTruthy();
+    expect(w.moveRecord(ID).lease).toBeNull();
+    // Wherever it was cut, the dataset is complete at the place it is read from.
+    const root = w.where(ID).storage_location === "migrating" ? OLD : NEW;
+    expect(contents(root)).toEqual(before);
+    // And the record asks for the entry until it is known to be of no use.
+    expect(w.moveRecord(ID).entry_dropped_at).toBeNull();
+    mend();
+    await finish();
+    expectMoved();
+    expect(w.moveRecord(ID).stopped_reason).toBeNull();
+  });
+
+  test("a file whose bytes are not its key's: named, repaired, and it goes on", async () => {
+    legacy();
+    const right = "what the key promises";
+    const key = dataFile(right);
+    put(`${OLD}${key}`, text("something else, longer").slice(0, right.length));
+    await reach("migrating");
+    w.later(ID, 3);
+    const stopped = (await w.through(ID)).last;
+    expect(stopped).toMatchObject({ status: 409, body: { key: `${OLD}${key}`, step: "copy" } });
+    expect(stopped.body.error).toContain("does not pass by itself");
+    expect(stopped.body.error).not.toContain("SHA256E");
+    expect(at(`${NEW}${key}`)).toBeUndefined();
+    put(`${OLD}${key}`, text(right));
+    before = contents(OLD);
+    await finish();
+    expectMoved();
+  });
+});
+
+describe("what arrives late", () => {
+  const LATE = dataFile("arrived late");
+  const late = text("arrived late");
+  const withLate = () => new Map([...before, [LATE, "arrived late"]]);
+
+  test("during the first wait, and while it is copied: copied with the rest", async () => {
+    legacy();
+    await reach("migrating");
+    put(`${OLD}${LATE}`, late);
+    w.later(ID, 3);
+    w.next("CopyObject", () => put(`${OLD}version/v0.2.0.json`, text("{ }")), 3);
+    before = new Map([...contents(OLD), ["version/v0.2.0.json", "{ }"]]);
+    expect(state((await w.through(ID)).last)).toBe("waiting");
+    expect(contents(NEW)).toEqual(before);
+    await finish();
+    expectMoved();
+  });
+
+  test("after the row changed: copied before anything is deleted", async () => {
+    legacy();
+    await reach("prepublish");
+    put(`${OLD}${LATE}`, late);
+    put(`${OLD}version/v0.2.0.json`, text("{ }"));
+    const all = contents(OLD);
+    w.later(ID, 3);
+    let there = 0;
+    w.next("DeleteObject", () => {
+      there = w.live(NEW).length;
+    });
+    expect(state((await w.through(ID)).last)).toBe("waiting");
+    expect(there).toBe(all.size);
+    await finish();
+    expectMoved(all);
+  });
+
+  test("while old files are being deleted: copied, and then deleted", async () => {
+    legacy();
+    await reach("prepublish");
+    w.later(ID, 3);
+    // One where the deletes have not been yet, and one where they have.
+    w.next("DeleteObject", () => put(`${OLD}zarr/zzz`, text("{ }")), 2);
+    w.next("DeleteObject", () => put(`${OLD}archives/v9.9.9.zip`, text("z")), 9);
+    await finish();
+    expectMoved(new Map([...before, ["zarr/zzz", "{ }"]]));
+  });
+
+  test("after the old place was found empty: the entry stays, and it goes on from there", async () => {
+    legacy();
+    await reach("emptied");
+    put(`${OLD}${LATE}`, late);
+    w.later(ID, 8);
+    expect((await w.move(ID)).body).toMatchObject({ state: "more", step: "clear" });
+    expect(w.hasEntry(ID)).toBe(true);
+    expect(w.s3.opCount("PutBucketPolicy")).toBe(0);
+    expect(w.moveRecord(ID).emptied_at).toBeNull();
+    await finish();
+    expectMoved(withLate());
+    expect(w.audits(ID).slice(3)).toEqual(["emptied", "reopened", "emptied", "entry_dropped"]);
+  });
+
+  test("in the moment the entry goes: it is put back at once, and the administrators are told", async () => {
+    legacy();
+    await reach("emptied");
+    w.later(ID, 8);
+    // From the write of the policy to the listing after it, that one file is open. Nothing can prevent that.
+    w.mayBePublic(ID);
+    w.next("PutBucketPolicy", () => put(`${OLD}${LATE}`, late));
+    await withMailCapture(async (calls) => {
+      expect((await w.move(ID)).body).toMatchObject({ state: "more", step: "clear" });
+      const mails = sendsTo(calls, ADMIN_MAIL);
+      expect(mails).toHaveLength(1);
+      expect(JSON.stringify(mails)).toContain(`the old storage of ${ID} was open`);
+      expect(JSON.stringify(mails)).not.toContain(sha256Key(late));
+    });
+    expect(w.hasEntry(ID)).toBe(true);
+    expect(w.moveRecord(ID)).toMatchObject({ entry_dropped_at: null, emptied_at: null });
+    await finish();
+    expectMoved(withLate());
+  });
+
+  test("long after: the daily look finds it, closes the place, and the move goes on", async () => {
+    legacy();
+    await reach("done");
+    w.mayBePublic(ID);
+    put(`${OLD}${LATE}`, late);
+    expect(await lookAtMovedDatasets(w.env())).toMatchObject({ looked: 1, reopened: 1, failed: 0 });
+    expect(w.hasEntry(ID)).toBe(true);
+    // Not twice for one file.
+    expect(await lookAtMovedDatasets(w.env())).toMatchObject({ looked: 0, reopened: 0 });
+    await finish();
+    expectMoved(withLate());
+    expect(await lookAtMovedDatasets(w.env())).toMatchObject({ looked: 1, reopened: 0 });
+  });
+
+  test("a file that differs from a newer one, or was deleted at the new place, waits for a person", async () => {
+    legacy();
+    await reach("prepublish");
+    // An older session's manifest after the dataset wrote its own; and one an administrator deleted since.
+    put(`${NEW}version/v0.2.0.json`, text("the dataset's own"));
+    put(`${OLD}version/v0.2.0.json`, text("a late one"));
+    w.s3.putDeleteMarker(BUCKET, `${NEW}qa/report.html`);
+    w.later(ID, 3);
+    const stopped = (await w.through(ID)).last;
+    expect(stopped).toMatchObject({
+      status: 409,
+      body: {
+        code: "migration_stopped",
+        files: [
+          { key: `${OLD}qa/report.html`, because: "missing" },
+          { key: `${OLD}version/v0.2.0.json`, because: "differs" },
+        ],
+      },
+    });
+    expect(w.s3.opCount("DeleteObject")).toBe(0);
+    expect(w.read(`${NEW}version/v0.2.0.json`)).toBe("the dataset's own");
+    // Settled in the bucket, which is the answer.
+    w.s3.putDeleteMarker(BUCKET, `${OLD}qa/report.html`);
+    w.s3.putDeleteMarker(BUCKET, `${OLD}version/v0.2.0.json`);
+    await finish();
+    before.delete("qa/report.html");
+    expectMoved(new Map([...before, ["version/v0.2.0.json", "the dataset's own"]]));
+  });
+
+  test("a data file at the new place that does not verify is not written over", async () => {
+    legacy();
+    await reach("prepublish");
+    const worm = "objects/WORM-s9-m17--sub-01/eeg/notes.txt";
+    put(`${NEW}${worm}`, text("rewritten"));
+    w.later(ID, 3);
+    w.date(`${OLD}${worm}`, Date.now());
+    const stopped = (await w.through(ID)).last;
+    expect(stopped.body.files).toEqual([{ key: `${OLD}${worm}`, because: "differs" }]);
+    expect(w.read(`${NEW}${worm}`)).toBe("rewritten");
+    expect(w.read(`${OLD}${worm}`)).toBe("no digest");
+  });
+
+  test("a name no request can carry is kept, and stops it", async () => {
+    legacy();
+    await reach("prepublish");
+    const key = `${OLD}objects/URL--http&c%%x/../y`;
+    put(key, text("x"));
+    w.later(ID, 3);
+    const stopped = (await w.through(ID)).last;
+    expect(stopped.body.files).toEqual([{ key, because: "unaddressable" }]);
+    expect(w.s3.opCount("DeleteObject")).toBe(0);
+  });
+
+  test("a folder nobody knows stops it, and is not deleted", async () => {
+    legacy();
+    await reach("prepublish");
+    put(`${OLD}other/x`, text("x"));
+    w.later(ID, 3);
+    const stopped = (await w.through(ID)).last;
+    expect(stopped).toMatchObject({ status: 409, body: { key: `${OLD}other/` } });
+    expect(w.s3.opCount("DeleteObject")).toBe(0);
+  });
+});
+
+describe("the entry in the bucket policy", () => {
+  const others = () => {
+    for (const id of ["nm000111", "nm000222"]) expect(w.hasEntry(id), id).toBe(true);
+  };
+
+  test.each(["migrating", "copying", "prepublish", "clearing", "emptied"] as const)(
+    "every writer of the policy keeps it: at %s",
+    async (point) => {
+      legacy();
+      await reach(point);
+      // The administrator's rewrite after a change of tier, and another dataset made public and private again.
+      w.db.run("UPDATE datasets SET license_tier = 'noderiv'");
+      w.db.run(
+        "INSERT INTO datasets (dataset_id, name, owner_user_id, visibility, license_tier) SELECT 'nm000333', 'x', owner_user_id, 'public', 'noderiv' FROM datasets LIMIT 1",
+      );
+      const writes = w.s3.opCount("PutBucketPolicy");
+      expect((await w.call("POST", "/admin/storage/policy/rewrite", {})).status).toBe(200);
+      expect(w.hasEntry(ID)).toBe(true);
+      const [options, ctx] = [s3OptionsFromEnv(w.env()), policyWriteContext(w.env())];
+      await markDatasetPublic(options, "nm000222", ctx);
+      expect(w.hasEntry(ID)).toBe(true);
+      await markDatasetPrivate(options, "nm000222", ctx);
+      expect(w.hasEntry(ID)).toBe(true);
+      expect(w.s3.opCount("PutBucketPolicy")).toBe(writes + 3);
+      // Whoever asks for this one's to go is refused, until its old place is known to be empty.
+      if (point !== "emptied") {
+        await expect(markDatasetPublic(options, ID, ctx)).rejects.toThrow("stays");
+        expect(w.hasEntry(ID)).toBe(true);
+      }
+      others();
+    },
+  );
+
+  test.each(["migrating", "copying", "prepublish", "clearing"] as const)(
+    "a rewrite that loses it puts it back: at %s",
+    async (point) => {
+      legacy();
+      await reach(point);
+      // Another writer puts back a policy without it between the write and the read-back. For that moment
+      // nothing can help; what counts is that the rewrite does not end like that.
+      w.mayBePublic(ID);
+      w.db.run(
+        "INSERT INTO datasets (dataset_id, name, owner_user_id, visibility, license_tier) SELECT 'nm000333', 'x', owner_user_id, 'public', 'noderiv' FROM datasets LIMIT 1",
+      );
+      w.next("GetBucketPolicy", () => w.loseEntry(ID), 2);
+      const writes = w.s3.opCount("PutBucketPolicy");
+      const answer = await w.call("POST", "/admin/storage/policy/rewrite", {});
+      expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+      expect(w.s3.opCount("PutBucketPolicy")).toBe(writes + 2);
+      expect(w.hasEntry(ID)).toBe(true);
+      others();
+    },
+  );
+
+  test.each(["migrating", "prepublish", "clearing"] as const)(
+    "one that was lost is put back by the daily look, and by the next call: at %s",
+    async (point) => {
+      legacy();
+      await reach(point);
+      w.mayBePublic(ID);
+      w.loseEntry(ID);
+      await withMailCapture(async (calls) => {
+        expect(await lookAtMovedDatasets(w.env())).toMatchObject({ restored: 1, failed: 0 });
+        expect(sendsTo(calls, ADMIN_MAIL)).toHaveLength(1);
+      });
+      expect(w.hasEntry(ID)).toBe(true);
+      w.loseEntry(ID);
+      w.later(ID, 3);
+      await w.move(ID);
+      expect(w.hasEntry(ID)).toBe(true);
+      others();
+    },
+  );
+
+  test("one that cannot be put back is an alarm of its own, on the same day too", async () => {
+    legacy();
+    await reach("prepublish");
+    w.mayBePublic(ID);
+    await withMailCapture(async (calls) => {
+      w.loseEntry(ID);
+      await lookAtMovedDatasets(w.env());
+      w.loseEntry(ID);
+      w.s3.inject("PutBucketPolicy", { status: 403, code: "AccessDenied" });
+      expect(await lookAtMovedDatasets(w.env())).toMatchObject({ restored: 0, failed: 1 });
+      const mails = sendsTo(calls, ADMIN_MAIL);
+      expect(mails).toHaveLength(2);
+      expect(JSON.stringify(mails[1])).toContain("may be readable by anyone");
+    });
+  });
+
+  /** Answer the Worker's listings of the old place with `answer`, but those it makes while going through it. */
+  async function whileListingsFail(answer: () => Response, work: () => Promise<void>) {
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const asked = new URL(input instanceof Request ? input.url : String(input)).searchParams;
+      return asked.get("prefix") === OLD && asked.get("max-keys") === "1"
+        ? answer()
+        : real(input, init);
+    }) as typeof fetch;
+    await work();
+    globalThis.fetch = real;
+  }
+  test.each<[string, () => Response]>([
+    ["a refusal", () => new Response("<Error><Code>AccessDenied</Code></Error>", { status: 403 })],
+    ["a server's error", () => new Response("", { status: 500 })],
+    ["an answer that is no listing", () => new Response("<html></html>")],
+  ])("a listing that fails is not an empty one: %s", async (_name, answer) => {
+    legacy();
+    await reach("clearing");
+    await whileListingsFail(answer, async () => {
+      expect((await w.through(ID)).last.status).toBe(500);
+    });
+    expect(w.moveRecord(ID)).toMatchObject({ emptied_at: null, entry_dropped_at: null });
+    expect(state((await w.through(ID)).last)).toBe("waiting");
+    w.later(ID, 8);
+    await whileListingsFail(answer, async () => {
+      expect((await w.move(ID)).status).toBe(500);
+    });
+    expect(w.hasEntry(ID)).toBe(true);
+    expect(w.s3.opCount("PutBucketPolicy")).toBe(0);
+    expect(w.moveRecord(ID).entry_dropped_at).toBeNull();
+    await finish();
+    expectMoved();
+  });
+
+  test("it does not go before seven hours, however empty the place is", async () => {
+    legacy();
+    await reach("emptied");
+    const movedAgo = (minutes: number) =>
+      w.db.run(
+        `UPDATE dataset_migrations SET migrated_at = datetime('now', '-${minutes} minutes')`,
+      );
+    movedAgo(419);
+    expect(state(await w.move(ID))).toBe("waiting");
+    expect(w.hasEntry(ID)).toBe(true);
+    movedAgo(421);
+    expect(state(await w.move(ID))).toBe("done");
+  });
+
+  describe("inside a wildcard", () => {
+    const TEN = Array.from({ length: 10 }, (_, i) => `nm09870${i}`);
+    beforeEach(() => {
+      for (const id of TEN) w.legacy(id, { [DATA]: text("a recording") });
+      before = contents(OLD);
+      expect(w.s3.bucketPolicy()).toContain("/nm09870?/*");
+    });
+
+    test("alone it would make the policy larger, so it stays, and does no harm", async () => {
+      const policy = w.s3.bucketPolicy();
+      const answer = await w.drive(ID, (a) => state(a) === "entry_waits");
+      expect(answer.body.message).toContain("wildcard");
+      expect(w.s3.bucketPolicy()).toBe(policy);
+      expect(w.live(OLD)).toEqual([]);
+      expect(contents(NEW)).toEqual(before);
+      expect(w.moveRecord(ID).entry_dropped_at).toBeNull();
+      expect(w.moveRecord(ID).emptied_at).toBeTruthy();
+      // The rest of the decade is not ready.
+      expect(state(await w.move(ID, { action: "drop_entries" }))).toBe("entry_waits");
+      expect(w.s3.bucketPolicy()).toBe(policy);
+    });
+
+    test("the whole decade goes in one write, and not while one of them has files again", async () => {
+      for (const id of TEN) await w.drive(id, (a) => state(a) === "entry_waits");
+      w.db.run("UPDATE dataset_migrations SET migrated_at = datetime('now', '-8 hours')");
+      const url = `/admin/storage/migrations/${ID}`;
+      const dry = await w.call("POST", url, { action: "drop_entries" });
+      expect(dry.body).toMatchObject({ state: "ready", executed: false });
+      for (const id of TEN) expect(dry.body.message).toContain(id);
+      expect(w.s3.opCount("PutBucketPolicy")).toBe(0);
+
+      put(`nm098707/${LATE_KEY}`, text("late"));
+      const held = await w.move(ID, { action: "drop_entries" });
+      expect(held.body).toMatchObject({ state: "more", step: "clear" });
+      expect(held.body.message).toContain("nm098707");
+      expect(w.s3.opCount("PutBucketPolicy")).toBe(0);
+      await w.drive("nm098707", (a) => state(a) === "entry_waits");
+
+      const gone = await w.move(ID, { action: "drop_entries" });
+      expect(gone.body, JSON.stringify(gone.body)).toMatchObject({ state: "done" });
+      expect(w.s3.opCount("PutBucketPolicy")).toBe(1);
+      for (const id of TEN) {
+        expect(w.hasEntry(id), id).toBe(false);
+        expect(w.moveRecord(id).entry_dropped_at).toBeTruthy();
+        expect(w.audits(id).at(-1)).toBe("entry_dropped");
+      }
+      others();
+    });
+  });
+  const LATE_KEY = dataFile("late");
+
+  test("--drop-entries is for a dataset that is done but for its entry", async () => {
+    legacy();
+    await reach("migrating");
+    expect((await w.move(ID, { action: "drop_entries" })).body.code).toBe("not_ready");
+    w.later(ID, 3);
+    await w.through(ID);
+    expect((await w.move(ID, { action: "drop_entries" })).body.code).toBe("not_ready");
+    expect(w.hasEntry(ID)).toBe(true);
+  });
+});
+
+describe("the delete of old files", () => {
+  async function deleteAll() {
+    const io = { options: s3OptionsFromEnv(w.env()), onRequest: () => {} };
+    const { objects } = await listObjectsAfter(io, OLD, null);
+    const place = { db: w.env().DB, io, pat: "standin" };
+    const verdicts = await deleteOldFiles(place, ID, objects, null, atMostAtOnce(3));
+    return new Map(objects.map((o, i) => [o.key.slice(OLD.length), verdicts[i]]));
+  }
+  async function moved(files = FILES): Promise<void> {
+    legacy(files);
+    await reach("prepublish");
+    w.later(ID, 3);
+  }
+
+  test("of nothing but what the new place answers for", async () => {
+    await moved();
+    const hour = Date.now() + 3_600_000;
+    const other = dataFile("another");
+    w.s3.putDeleteMarker(BUCKET, `${NEW}${DATA}`); // no counterpart
+    put(`${NEW}${other}`, text("anothre")); // the same size, other bytes
+    put(`${NEW}version/v0.1.0.json`, text('{"b":1}'));
+    w.date(`${OLD}version/v0.1.0.json`, hour); // the old one is the newer
+    const report = `${OLD}qa/report.html`;
+    w.s3.setLock(BUCKET, report, at(report)?.versionId as string, "GOVERNANCE", new Date(hour));
+    const kept = [...(await deleteAll())].filter(([, verdict]) => verdict !== "deleted");
+    expect(new Map(kept)).toEqual(
+      new Map([
+        [DATA, "missing"],
+        [other, "differs"],
+        ["version/v0.1.0.json", "differs"],
+        ["qa/report.html", "locked"],
+      ]),
+    );
+    expect(w.live(OLD).sort()).toEqual(kept.map(([path]) => `${OLD}${path}`).sort());
+  });
+
+  test("a file rewritten at the new place since counts for the old one, whatever it holds", async () => {
+    await moved();
+    put(`${NEW}version/v0.1.0.json`, text("made anew"));
+    expect(new Set((await deleteAll()).values())).toEqual(new Set(["deleted"]));
+    expect(w.read(`${NEW}version/v0.1.0.json`)).toBe("made anew");
+  });
+
+  test.each<[string, string]>([
+    ["the row says public", "UPDATE datasets SET storage_location = 'public'"],
+    ["the row says migrating", "UPDATE datasets SET storage_location = 'migrating'"],
+    ["it is being published", "UPDATE datasets SET storage_location = 'promoting'"],
+    ["it is being taken back", "UPDATE datasets SET storage_location = 'returning'"],
+    ["no record", "DELETE FROM dataset_migrations"],
+    ["not moved yet", "UPDATE dataset_migrations SET migrated_at = NULL"],
+    ["old sessions", "UPDATE dataset_migrations SET migrated_at = datetime('now', '-129 minutes')"],
+    ["a move that is over", "UPDATE dataset_migrations SET entry_dropped_at = datetime('now')"],
+    ["a rollback", "UPDATE dataset_migrations SET rollback_at = datetime('now')"],
+    ["rolled back", "UPDATE dataset_migrations SET rolled_back_at = datetime('now')"],
+    ["public", "UPDATE datasets SET visibility = 'public'"],
+    ["published once", "UPDATE datasets SET first_published_at = datetime('now')"],
+    ["a DOI", "UPDATE datasets SET concept_doi = '10.82901/nemar.x'"],
+    [
+      "promoted once",
+      `INSERT INTO dataset_promotions (dataset_id, run_id, started_at) VALUES ('${ID}', 'x', datetime('now'))`,
+    ],
+  ])("nothing goes: %s", async (_name, sql) => {
+    await moved();
+    w.db.run(sql);
+    await expect(deleteAll()).rejects.toBeInstanceOf(OldFilesStay);
+    expect(w.s3.opCount("DeleteObject")).toBe(0);
+  });
+
+  test("the conditions are asked again for each group", async () => {
+    await moved(many(60));
+    // Published by somebody, in the middle: the second group does not go.
+    w.next("DeleteObject", () => {
+      w.db.run("UPDATE datasets SET first_published_at = datetime('now')");
+    });
+    const stopped = (await w.through(ID)).last;
+    expect(stopped).toMatchObject({ status: 409, body: { step: "clear" } });
+    expect(stopped.body.error).toContain("it was published");
+    expect(w.s3.opCount("DeleteObject")).toBe(50);
+    expect(w.live(OLD).length).toBeGreaterThan(10);
+  });
+
+  test("a clone that named the old place again: recorded once more, before anything goes", async () => {
+    await moved();
+    const later = Math.floor(Date.now() / 1000) + 600;
+    w.pushRemoteLine(ID, w.stagedLine(ID, later).replace(NEW, OLD));
+    expect(recorded()).toBe(`${OLD}objects/`);
+    expect((await w.move(ID)).body).toMatchObject({ state: "more", step: "clear" });
+    expect(w.s3.opCount("DeleteObject")).toBe(0);
+    expect(recorded()).toBe(`${NEW}objects/`);
+    await finish();
+    expectMoved();
+  });
+
+  test("the job that deletes staged copies does not touch the dataset", async () => {
+    legacy();
+    await reach("done");
+    w.later(ID, 24 * 30);
+    const result = await cleanStagedCopies(w.env({ PREPUBLISH_CLEANUP_ENABLED: "1" }));
+    expect(result).toMatchObject({ files: 0, failed: 0 });
+    expectMoved();
+  });
+});
+
+describe("taken back", () => {
+  const rollback = async () => (await w.through(ID, { action: "rollback" })).last;
+
+  test.each(["migrating", "copying"] as const)(
+    "at %s: the row and the branch go back",
+    async (p) => {
+      legacy();
+      await reach(p);
+      expect((await rollback()).body).toMatchObject({ state: "done", step: "over" });
+      expectBack();
+      expect(w.live(OLD)).toContain(`${OLD}${ZIPS[0]}`);
+      expect(w.s3.opCount("DeleteObject")).toBe(0);
+      expect(w.audits(ID)).toEqual(["begun", "rolled_back"]);
+      // And it can be moved again: what was copied is not in the way.
+      await finish();
+      expectMoved();
+    },
+  );
+
+  test("after the branch had the new place, and before the row had", async () => {
+    legacy();
+    await reach("migrating");
+    w.later(ID, 3);
+    failRow("datasets", "NEW.storage_location = 'prepublish'");
+    expect((await w.move(ID)).status).toBe(500);
+    expect(recorded()).toBe(`${NEW}objects/`);
+    mend();
+    expect(state(await rollback())).toBe("done");
+    expectBack();
+  });
+
+  test.each(["prepublish", "clearing", "emptied", "done"] as const)(
+    "at %s: private first, then closed, then copied back with what was added since",
+    async (point) => {
+      legacy();
+      await reach(point);
+      put(`${NEW}${dataFile("added since")}`, text("added since"));
+      put(`${NEW}version/v0.1.0.json`, text("made anew"));
+      const now = contents(NEW);
+      const copies = w.s3.opCount("CopyObject");
+
+      const closed = await w.move(ID, { action: "rollback" });
+      expect(closed.body, JSON.stringify(closed.body)).toMatchObject({
+        state: "waiting",
+        step: "return",
+      });
+      expect(w.where(ID).storage_location).toBe("returning");
+      expect(w.hasEntry(ID)).toBe(true);
+      expect(w.live(`${OLD}access-probe.txt`)).toEqual([]);
+      // Not before the sessions for the new place are over, and the move itself does not go on.
+      expect(state(await w.move(ID, { action: "rollback" }))).toBe("waiting");
+      expect((await w.move(ID)).body.code).toBe("being_taken_back");
+      expect(w.s3.opCount("CopyObject")).toBe(copies);
+
+      w.later(ID, 2.2);
+      const last = await rollback();
+      expect(last.body, JSON.stringify(last.body)).toMatchObject({ state: "done" });
+      expectBack(now);
+      // The copy stays for a person.
+      expect(contents(NEW)).toEqual(now);
+      expect(w.audits(ID).slice(-3)).toEqual(["rollback_begun", "returning", "rolled_back"]);
+    },
+  );
+
+  test("nothing is copied while the entry cannot be written, and the record asks for it", async () => {
+    legacy();
+    await reach("done");
+    w.s3.inject("PutBucketPolicy", { status: 403, code: "AccessDenied" });
+    expect((await w.move(ID, { action: "rollback" })).status).toBe(500);
+    expect(w.hasEntry(ID)).toBe(false);
+    expect(w.moveRecord(ID)).toMatchObject({ entry_dropped_at: null, returning_at: null });
+    expect(w.where(ID).storage_location).toBe("prepublish");
+    expect(w.live(OLD)).toEqual([]);
+    // Nobody can publish it now.
+    w.screensClean(ID);
+    const approve = await w.call("POST", `/admin/publish/${ID}/approve`, { skip_ci_check: true });
+    expect(approve.body.code).toBe("migration_running");
+    mend();
+    expect(state(await rollback())).toBe("waiting");
+    w.later(ID, 3);
+    expect(state(await rollback())).toBe("done");
+    expectBack();
+  });
+
+  test("a stranger who can read the old place all the same stops it before anything is copied", async () => {
+    legacy();
+    await reach("emptied");
+    w.mayBePublic(ID);
+    // Another statement of the policy lets everyone read, whatever the entry says.
+    const policy = w.policy();
+    policy.Statement.push({
+      Sid: "Other",
+      Effect: "Allow",
+      Principal: "*",
+      Action: "s3:GetObject",
+      NotResource: `arn:aws:s3:::${BUCKET}/staging/*`,
+    });
+    w.s3.setBucketPolicy(policy);
+    expect(await w.move(ID, { action: "rollback" })).toMatchObject({
+      status: 409,
+      body: { code: "migration_stopped" },
+    });
+    expect(w.where(ID).storage_location).toBe("prepublish");
+    expect(w.live(OLD)).toEqual([]);
+  });
+
+  test("a policy without room refuses it, and nothing is changed", async () => {
+    legacy();
+    await reach("done");
+    let policy = w.policy();
+    // Every second id, so that none of them is compacted.
+    for (let i = 100_000; ; i += 2) {
+      const next = addPrivateDataset(policy, BUCKET, `on${i}`);
+      if (policyByteSize(next) > MAX_BUCKET_POLICY_BYTES) break;
+      policy = next;
+    }
+    w.s3.setBucketPolicy(policy);
+    const record = w.moveRecord(ID);
+    const answer = await w.move(ID, { action: "rollback" });
+    expect(answer.status).toBe(409);
+    expect(answer.body.error).toContain("Bucket policy full");
+    expect(w.moveRecord(ID).entry_dropped_at).toBe(record.entry_dropped_at as string);
+    expect(w.moveRecord(ID).rollback_at).toBeNull();
+    expect(w.live(OLD)).toEqual([]);
+  });
+
+  test("an entry lost before it is copied back is there again before the first file", async () => {
+    legacy();
+    await reach("done");
+    await w.move(ID, { action: "rollback" });
+    w.later(ID, 3);
+    w.loseEntry(ID);
+    const order: string[] = [];
+    w.next("PutBucketPolicy", () => order.push("entry"));
+    w.next("CopyObject", () => order.push("copy"));
+    expect(state(await rollback())).toBe("done");
+    expect(order).toEqual(["entry", "copy"]);
+    expectBack();
+  });
+
+  test.each<[string, () => void]>([
+    ["a copy", () => fail("CopyObject", 2)],
+    ["a listing", () => fail("ListObjectsV2", 4)],
+    ["the row", () => failRow("datasets", "NEW.storage_location = 'public'")],
+  ])("cut off at %s, it goes on", async (_name, cut) => {
+    legacy();
+    await reach("done");
+    await w.move(ID, { action: "rollback" });
+    w.later(ID, 3);
+    cut();
+    expect((await rollback()).status).toBe(500);
+    expect(w.where(ID).storage_location).toBe("returning");
+    expect(contents(NEW)).toEqual(before);
+    mend();
+    expect(state(await rollback())).toBe("done");
+    expectBack();
+  });
+
+  test("there is nothing to take back of a dataset that is not on its way", async () => {
+    legacy();
+    const code = async () => (await w.move(ID, { action: "rollback" })).body.code;
+    expect(await code()).toBe("nothing_to_take_back");
+    w.db.run("UPDATE datasets SET storage_location = 'prepublish'");
+    expect(await code()).toBe("nothing_to_move");
+    w.db.run("UPDATE datasets SET storage_location = 'promoting'");
+    expect(await code()).toBe("being_published");
+  });
+});
+
+describe("moved, and then published", () => {
+  async function approveThrough(): Promise<Answer> {
+    w.screensClean(ID);
+    let token: string | undefined;
+    for (let i = 0; i < 30; i++) {
+      const answer = await w.call("POST", `/admin/publish/${ID}/approve`, {
+        resume: true,
+        skip_ci_check: true,
+        s3_promote_continuation_token: token,
+      });
+      if (!answer.body.hasMore) return answer;
+      token = answer.body.s3_promote_continuation_token as string;
+    }
+    throw new Error("the approval did not end");
+  }
+  const promote = (onStart: () => Promise<void>) =>
+    promoteForApproval({
+      env: w.env(),
+      datasetId: ID,
+      repoName: ID,
+      pat: "standin",
+      approverId: 1,
+      continuation: undefined,
+      onStart,
+    });
+
+  test.each(["migrating", "prepublish", "clearing"] as const)(
+    "not while old private files are at its public place: at %s",
+    async (point) => {
+      legacy();
+      await reach(point);
+      const location = w.where(ID).storage_location;
+      const answer = await approveThrough();
+      expect(answer).toMatchObject({ status: 409, body: { code: "migration_running" } });
+      // The promotion itself refuses as well, for a caller that did not ask.
+      const outcome = await promote(async () => {
+        throw new Error("it began");
+      });
+      expect(outcome).toMatchObject({ kind: "refused", code: "migration_running" });
+      expect(w.where(ID)).toEqual({ storage_location: location, visibility: "private" });
+      expect(w.hasEntry(ID)).toBe(true);
+    },
+  );
+
+  test.each<[string, string]>([
+    [
+      "the old place was found occupied",
+      "UPDATE dataset_migrations SET entry_dropped_at = NULL, emptied_at = NULL",
+    ],
+    [
+      "a call of the move is at work",
+      "UPDATE dataset_migrations SET lease = 'x', lease_until = datetime('now', '+5 minutes')",
+    ],
+  ])("the statement that begins a promotion asks again: %s", async (_name, sql) => {
+    legacy();
+    await reach("done");
+    // `onStart` runs when every question was answered, right before the row changes.
+    await expect(
+      promote(async () => {
+        w.db.run(sql);
+      }),
+    ).rejects.toThrow("did not begin");
+    expect(w.where(ID)).toEqual({ storage_location: "prepublish", visibility: "private" });
+    expect(w.live(OLD)).toEqual([]);
+  });
+
+  test.each([false, true])("like any staged one; its entry left behind: %p", async (left) => {
+    if (left) {
+      for (const i of [0, 2, 3, 4, 5, 6, 7, 8, 9]) w.legacy(`nm09870${i}`, {});
+    }
+    legacy();
+    if (left) await w.drive(ID, (a) => state(a) === "entry_waits");
+    else await reach("done");
+    expect(w.hasEntry(ID)).toBe(left);
+    w.mayBePublic(ID);
+    const answer = await approveThrough();
+    expect(answer.body.steps_completed, JSON.stringify(answer.body)).toEqual(
+      expect.arrayContaining(["s3_promote", "s3_public_read"]),
+    );
+    expect(w.where(ID).storage_location).toBe("public");
+    expect(contents(OLD)).toEqual(before);
+    expect(w.hasEntry(ID)).toBe(false);
+    // Its tier keeps the derivatives private.
+    expect(isDerivativesPrivate(w.policy(), BUCKET, ID)).toBe(true);
+    if (left) for (const id of ["nm098700", "nm098709"]) expect(w.hasEntry(id), id).toBe(true);
+    // The daily look has nothing to do with it any more, and it is not moved again.
+    expect(await lookAtMovedDatasets(w.env())).toMatchObject({ reopened: 0, restored: 0 });
+    expect(w.hasEntry(ID)).toBe(false);
+    expect((await w.move(ID)).status).toBe(409);
+    expect((await w.move(ID, { action: "rollback" })).status).toBe(409);
+  });
+});
+
+describe("the list", () => {
+  const list = async () =>
+    (await w.call("GET", "/admin/storage/migrations")).body.datasets as Array<
+      Record<string, unknown>
+    >;
+
+  test("names each private dataset that is not there yet, its entry, and why it cannot move", async () => {
+    legacy(FILES, { file_size: 1234, total_files: 9 });
+    w.legacy("nm098702", {}, { first_published_at: "2026-01-01" });
+    w.db.run(
+      "INSERT INTO datasets (dataset_id, name, owner_user_id, visibility, storage_location) SELECT 'nm098703', 'new', owner_user_id, 'private', 'prepublish' FROM datasets LIMIT 1",
+    );
+    const rows = await list();
+    expect(rows.map((r) => r.dataset_id)).toEqual([ID, "nm098702"]);
+    expect(rows[0]).toEqual({
+      dataset_id: ID,
+      location: "public",
+      step: "public",
+      bytes: 1234,
+      files: 9,
+      entry: ID,
+      request: "requested",
+      blocked: null,
+      stopped: null,
+    });
+    expect(rows[1]?.blocked).toContain("published before");
+    const steps: unknown[] = [];
+    const step = async () => (await list()).find((r) => r.dataset_id === ID)?.step;
+    for (let i = 0; i < 4; i++) {
+      await w.through(ID);
+      steps.push(await step());
+      w.later(ID, 8);
+    }
+    expect(steps).toEqual(["copy", "clear", undefined, undefined]);
+  });
+});
+
+test("a dataset that is deleted on its way: both places and its record go, and its entry stays", async () => {
+  // An id the test environment may delete.
+  const id = "xx098701";
+  w.legacy(id, { [DATA]: text("a recording") });
+  await w.through(id);
+  w.later(id, 3);
+  await w.through(id);
+  expect(w.where(id).storage_location).toBe("prepublish");
+  const result = await deleteDatasetCascade(w.env().DB, w.env(), id);
+  expect(result.steps.d1).toMatchObject({ success: true });
+  expect([...w.live(`${id}/`), ...w.live(`prepublish/${id}/`)]).toEqual([]);
+  expect(w.moveRecord(id)).toBeNull();
+  expect(w.hasEntry(id)).toBe(true);
+  expect(result.warnings.join(" ")).toContain("stays");
+});
+
+describe("the daily look", () => {
+  test.each(["test", "development", "staging", "", "Production", undefined])(
+    "in %p it does nothing",
+    async (ENVIRONMENT) => {
+      legacy();
+      await reach("migrating");
+      const requests = w.s3.log.length;
+      const result = await runMovedDatasetsLook(w.env({ ENVIRONMENT } as never));
+      expect(result).toMatchObject({ skipped: true, looked: 0 });
+      expect(w.s3.log.length).toBe(requests);
+    },
+  );
+
+  test("a listing that fails is a failure, and the others are looked at", async () => {
+    legacy();
+    await reach("done");
+    w.legacy("nm098702", { [DATA]: text("a recording") });
+    await w.drive("nm098702", (a) => state(a) === "done");
+    w.s3.inject("ListObjectsV2", { status: 403, code: "AccessDenied", times: 1 });
+    expect(await lookAtMovedDatasets(w.env())).toMatchObject({ looked: 1, failed: 1, reopened: 0 });
+    expect(w.moveRecord(ID).looked_at).toBeTruthy();
+  });
+});
