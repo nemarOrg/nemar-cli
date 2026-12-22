@@ -108,9 +108,11 @@ Detail: [`.rules/release-and-repull.md`](.rules/release-and-repull.md).
 
 `VECTORIZE_VISIBILITY_FILTER = "1"` is set in production `[vars]` and staging `[env.dev.vars]`, by the owner (ADR 0126); `backend/test/vectorize-switch-flag.test.ts` fails a change that sets it anywhere else or changes its value.
 
-### The prepublish switch is the owner's
+### The prepublish switches are the owner's
 
-`PREPUBLISH_DEPOSITS_ENABLED` (new deposits stored under `prepublish/<id>/`) is in no table of `backend/wrangler-sccn.toml` (`backend/test/prepublish-switch-flag.test.ts` fails a change that adds it); only the owner adds it, after promotion has passed its test on Amazon, because a dataset stored there cannot be published before that (ADR 0194).
+`PREPUBLISH_DEPOSITS_ENABLED` (new deposits stored under `prepublish/<id>/`) and `PREPUBLISH_CLEANUP_ENABLED` (the daily delete of the staged copy of a dataset published 14 days ago) are in no table of `backend/wrangler-sccn.toml` (`backend/test/prepublish-switch-flag.test.ts` fails a change that adds one).
+Only the owner adds one: the first after promotion has passed its test on Amazon, because a dataset stored there cannot be published before that; the second after reading what the job says it would delete (ADR 0194).
+No agent runs `scripts/prepublish-purge.ts` against a real bucket.
 
 ### The compute switches are the owner's
 

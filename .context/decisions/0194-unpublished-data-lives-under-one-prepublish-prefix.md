@@ -123,6 +123,33 @@ Compaction has bought time twice and cannot fix this, because the policy still g
   A web approval runs in a public repository's workflow, so the approval's words and `last_error` never name a file.
   `publish status` does, to those who may see the dataset.
 
+## How a staged copy is deleted (phase 5a)
+
+- **Two questions, asked anew before each group of files.**
+  Of the dataset: the row is `public`, the promotion finished 14 days ago, the daily look for late files is done and kept nothing, and origin's git-annex branch names the public root.
+  Of each file: its public counterpart answers for it.
+  When the branch names the staged place again, the public one is recorded, the administrators are told, and nothing is deleted that day.
+- **What answers for a file.**
+  For a data file, a public one with the archival lock and a checksum that S3 states: the digest in its key, or the staged file's.
+  A promotion copies nothing it cannot compare, so a data file that cannot be compared stays.
+  For any other file, the same size and the same bytes, or a public file written after both the promotion's end and the staged one, because a publication writes some of them anew.
+  A staged file that is the newer of the two stays, whatever the public one's date: something wrote it that no promotion saw.
+  Where S3 states nothing to compare, a public file that is newer than the staged one counts, as it does during a promotion.
+  An `archives/` zip needs none, because a promotion never copies one.
+  A deleted public file is no counterpart.
+- **What nothing answers for stays**, is named to the administrators once, and keeps the end from being recorded (runbook section 13).
+- **A plain delete, of the object that was listed.**
+  The version stays until the lifecycle rule on `prepublish/` expires it, 30 days later (runbook section 11).
+  `source_deleted_at` is set when a listing of the staged root was answered and names nothing.
+- **`PREPUBLISH_CLEANUP_ENABLED` is the owner's.**
+  Without it the job makes the same checks, writes only its own record, and says what it would delete.
+- **The early end is a local script**, `scripts/prepublish-purge.ts`, run by the owner, because the Worker may not delete a version.
+  It asks the same questions by the same code, but for the 14 days, and one file that nothing answers for refuses the whole run.
+  It deletes by version id only what was listed before the files were checked, and calls it done only when a version listing shows none.
+- After the end nothing looks at the dataset's git-annex branch any more.
+  An old clone that pushes the staged place after that sends new clones to a place that is empty.
+  Only a CLI from before 0.10.80, or git-annex by hand, can do that, and an administrator then has to record the public place again.
+
 ## Consequences
 
 - The policy size no longer depends on how many private datasets exist, so the cap refuses no creation, and a publication only when its license needs an entry.

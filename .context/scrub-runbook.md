@@ -137,9 +137,8 @@ A delete marker does not clear it: the check lists versions, and only a listing 
 What to do depends on the dataset's `storage_location`:
 
 - `public`: the staged copy is only the kept copy of a finished promotion.
-  With the owner's go, end its grace period early for this dataset: remove every version and marker under `prepublish/D/` by version id, then plan again.
+  The owner ends its grace period early for this dataset with `scripts/prepublish-purge.ts`, which removes every version and marker under `prepublish/D/` by version id ([section 14 of the prepublish runbook](sts-policy-canary-runbook.md)); then plan again.
   A clone that has not yet fetched the new `fileprefix` loses its source for the annexed files.
-  The command is part of phase 5 of [the prepublish plan](plans/prepublish/plan.md); until it ships, stop here.
 - `prepublish` or `promoting`: do not delete anything, because `prepublish/D/` is the source copy, and may be the only one.
   These tools cannot scrub such a dataset; take it to the owner.
 
