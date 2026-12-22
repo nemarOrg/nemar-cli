@@ -714,7 +714,7 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
           await assertPrepublishPrivate(s3OptionsFromEnv(c.env));
         } catch (error) {
           const refusal = await prepublishNotPrivateRefusal(c.env, null, error);
-          return c.json({ ...refusal, message: `No dataset was created. ${refusal.message}` }, 503);
+          return c.json({ ...refusal, error: `No dataset was created. ${refusal.error}` }, 503);
         }
       }
 
@@ -1393,8 +1393,26 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
         return c.json({ error: "Dataset not found" }, 404);
       }
 
+      const root = storageRootOf(dataset);
+      // Where the objects are, and whether they may be added to: `promoting` is a no. A push with keys
+      // NEMAR did not issue is held to this answer (`nemar dataset push`).
+      const place = {
+        storage_location: dataset.storage_location,
+        s3: {
+          bucket: c.env.S3_BUCKET,
+          region: c.env.AWS_REGION,
+          prefix: objectsWirePrefix(root),
+        },
+      };
       if (dataset.visibility === "public") {
-        return c.json({ error: "Public datasets do not require download credentials" }, 400);
+        return c.json(
+          {
+            error: "Public datasets do not require download credentials",
+            code: "dataset_public",
+            ...place,
+          },
+          400,
+        );
       }
 
       // Owner or admin can always download; otherwise check collaborator status
@@ -1409,7 +1427,6 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
         }
       }
 
-      const root = storageRootOf(dataset);
       const notPrivate = await refuseUnlessStagedIsPrivate(c.env, root);
       if (notPrivate) return c.json(notPrivate, 503);
       const policy = generateDownloadPolicy(c.env.S3_BUCKET, root);
@@ -1440,11 +1457,7 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
             session_token: token.sessionToken,
             expiration: token.expiration,
           },
-          s3: {
-            bucket: c.env.S3_BUCKET,
-            region: c.env.AWS_REGION,
-            prefix: objectsWirePrefix(root),
-          },
+          ...place,
         });
       } catch (error) {
         console.error("Failed to generate download credentials:", error);

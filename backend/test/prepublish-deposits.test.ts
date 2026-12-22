@@ -372,7 +372,7 @@ describe("the prefix is not proven private: nothing is issued", () => {
     const { status, body } = await create("Unproven");
     expect(status).toBe(503);
     expect(body).toMatchObject({ code: "prepublish_not_private" });
-    expect(body.message).toStartWith("No dataset was created. ");
+    expect(body.error).toStartWith("No dataset was created. ");
     expect(body.dataset_id).toBeUndefined();
     expect(rowsOf("datasets")).toBe(0);
     expect(githubLog).toEqual([]);
@@ -390,7 +390,6 @@ describe("the prefix is not proven private: nothing is issued", () => {
       const { status, body } = await create("Unproven");
       expect(status).toBe(500);
       expect(body).toMatchObject({
-        error: "Failed to secure dataset storage",
         code: "prepublish_not_private",
         rolled_back: true,
       });
@@ -422,10 +421,10 @@ describe("the prefix is not proven private: nothing is issued", () => {
         const { status, body } = await ask();
         expect(status).toBe(503);
         if (exposed) {
-          expect(body.message).toContain("trying again before then will not help");
-          expect(body.message).not.toContain("Try again in a few minutes");
+          expect(body.error).toContain("trying again before then will not help");
+          expect(body.error).not.toContain("Try again in a few minutes");
         } else {
-          expect(body.message).toContain("Try again in a few minutes");
+          expect(body.error).toContain("Try again in a few minutes");
         }
       }
       // One mail a day, whichever dataset asked.

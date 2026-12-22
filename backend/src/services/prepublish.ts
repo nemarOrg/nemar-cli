@@ -152,11 +152,11 @@ export async function assertPrepublishPrivate(options: PresignedUrlOptions): Pro
 
 /** What a route answers when {@link assertPrepublishPrivate} throws. */
 export interface NotPrivateRefusal {
+  /** The sentence a person reads; the CLI shows this field. */
   error: string;
   code: "prepublish_not_private";
   /** Absent when the refusal came before any id was claimed. */
   dataset_id?: string;
-  message: string;
 }
 
 /**
@@ -177,12 +177,11 @@ export async function prepublishNotPrivateRefusal(
     await notifyStoragePolicyAlert(env, { condition: "prepublish_exposed", reason: err.reason });
   }
   return {
-    error: "Failed to secure dataset storage",
-    code: "prepublish_not_private",
-    ...(datasetId === null ? {} : { dataset_id: datasetId }),
-    message: exposed
+    error: exposed
       ? "The storage for unpublished data is not private at the moment, so NEMAR gave no access to it. A NEMAR administrator has to correct this, and trying again before then will not help. Write to support@nemar.org to ask when it is done."
       : "NEMAR could not confirm that the storage for unpublished data is private, so it gave no access to it. Try again in a few minutes; if this comes back, write to support@nemar.org.",
+    code: "prepublish_not_private",
+    ...(datasetId === null ? {} : { dataset_id: datasetId }),
   };
 }
 
