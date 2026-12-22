@@ -54,7 +54,7 @@ import {
   listObjectsAfter,
 } from "../backend/src/services/s3-object-copy.js";
 import { type PresignedUrlOptions, isArchivalLock } from "../backend/src/services/s3.js";
-import { moveRecordedRemote } from "../shared/annex-remote-log.js";
+import { moveRecordedRemote, remoteLogFields } from "../shared/annex-remote-log.js";
 import {
   annexMarkerKey,
   objectsPrefix,
@@ -481,7 +481,12 @@ export async function runPromotionCanary(
     await must(scratch, false, "git", "clone", "-q", "-b", "git-annex", origin, mover);
     const uuid = await must(deposit, false, "git", "config", `remote.${REMOTE}.annex-uuid`);
     const log = readFileSync(join(mover, "remote.log"), "utf8");
-    const move = moveRecordedRemote(log, REMOTE, uuid, destination, Math.floor(Date.now() / 1000));
+    // git-annex dates a line a second after the one before it when the clock is not later, so the old clone's
+    // own, from when it was enabled, can be ahead of the clock here. The move of a real dataset comes later.
+    const oldLog = await must(old, false, "git", "show", "git-annex:remote.log");
+    const oldDate = Number.parseFloat(remoteLogFields(oldLog, uuid)?.get("timestamp") ?? "0");
+    const now = Math.max(Math.floor(Date.now() / 1000), Math.floor(oldDate) + 1);
+    const move = moveRecordedRemote(log, REMOTE, uuid, destination, now);
     if (move.kind !== "moved")
       throw new Error("the canary's own git-annex branch could not be moved");
     writeFileSync(join(mover, "remote.log"), move.log);
