@@ -190,6 +190,67 @@ describe("POST /datasets/:id/upload-urls, sandbox exemption and admin bypass", (
   });
 });
 
+describe("POST /datasets/:id/upload-urls, file names", () => {
+  const signing = (id: string, files: string[]) =>
+    app.request(
+      `/datasets/${id}/upload-urls`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${KEY}`,
+          "content-type": "application/json",
+          "X-CLI-Version": CLI_VERSION,
+        },
+        body: JSON.stringify({ files }),
+      },
+      {
+        DB: realD1(db),
+        ENVIRONMENT: "test",
+        S3_BUCKET: "nemar",
+        AWS_REGION: "us-east-2",
+        AWS_ACCESS_KEY_ID: "AKIATEST",
+        AWS_SECRET_ACCESS_KEY: "secret",
+      } as Bindings,
+    );
+
+  test("every signed address is under the dataset's own objects/", async () => {
+    const id = await seed({ role: "member", serviceAccess: 1, sandbox: false });
+    const files = ["sub-01/eeg/a b.edf", "dataset_description.json"];
+    const res = await signing(id, files);
+    expect(res.status).toBe(200);
+    const { upload_urls } = (await res.json()) as { upload_urls: Record<string, string> };
+    expect(Object.keys(upload_urls)).toEqual(files);
+    for (const url of Object.values(upload_urls)) {
+      expect(new URL(url).pathname.startsWith(`/${id}/objects/`)).toBe(true);
+    }
+  });
+
+  for (const char of ["\t", "\n", "\r"]) {
+    test(`a name with ${JSON.stringify(char)} is refused, and nothing is signed`, async () => {
+      const id = await seed({ role: "member", serviceAccess: 1, sandbox: false });
+      const res = await signing(id, ["dataset_description.json", `sub-01/a${char}b.json`]);
+      expect(res.status).toBe(400);
+      const body = (await res.json()) as Record<string, unknown>;
+      expect(String(body.error)).toStartWith("Invalid file path");
+      expect(body.upload_urls).toBeUndefined();
+    });
+  }
+
+  for (const char of ["\t", "\n", "\r"]) {
+    test(`dots around ${JSON.stringify(char)} do not reach another dataset`, async () => {
+      // `new URL` drops these characters, and what is left would climb out of the prefix.
+      const id = await seed({ role: "member", serviceAccess: 1, sandbox: false });
+      const name = `.${char}./.${char}./${SANDBOX_ID}/objects/x.json`;
+      expect(new URL(`https://s3.test/${id}/objects/${name}`).pathname).toBe(
+        `/${SANDBOX_ID}/objects/x.json`,
+      );
+      const res = await signing(id, [name]);
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as Record<string, unknown>).upload_urls).toBeUndefined();
+    });
+  }
+});
+
 describe("POST /datasets, a plain member without service access", () => {
   test("is refused when creating a real dataset in production", async () => {
     db.query(

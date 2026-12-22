@@ -123,11 +123,21 @@ export function createS3Client(options: PresignedUrlOptions): AwsClient {
   });
 }
 
+/** Whether a key holds a control character or half of a surrogate pair, which no address carries faithfully. */
+function hasUnaddressable(key: string): boolean {
+  for (const char of key) {
+    const code = char.codePointAt(0) as number;
+    if (code < 0x20 || code === 0x7f || (code >= 0xd800 && code <= 0xdfff)) return true;
+  }
+  return false;
+}
+
 /**
- * Reject a traversal, a `.` segment, an absolute path, a backslash, a NUL byte, `#` or `?` in
- * an S3 key. Each is checked on the raw string and on its URL-decoded form,
- * decoded once (so `%2e%2e` and `%23` are caught). A twice-encoded `%252e` or
- * `%2523` is accepted: `new URL` does not decode it either, so it stays one
+ * Reject a traversal, a `.` segment, an absolute path, a backslash, a control
+ * character, half of a surrogate pair, `#` or `?` in an S3 key. Each is checked
+ * on the raw string and on its URL-decoded form, decoded once (so `%2e%2e` and
+ * `%23` are caught). A twice-encoded `%252e` or `%2523` is accepted: `new URL`
+ * does not decode it either, so it stays one
  * literal path segment. A malformed escape (a bare `%`, as in `100%.txt`)
  * cannot be decoded and is rejected with the same error.
  *
@@ -155,7 +165,8 @@ export function assertValidS3Key(key: string, label = "S3 key"): void {
     decoded.includes("..") ||
     decoded.startsWith("/") ||
     decoded.includes("\\") ||
-    decoded.includes("\0") ||
+    hasUnaddressable(decoded) ||
+    hasUnaddressable(key) ||
     decoded.includes("#") ||
     decoded.includes("?") ||
     key.includes("..") ||
@@ -180,10 +191,16 @@ export async function generatePresignedPutUrls(
 
   const aws = createS3Client(options);
   const urls: Record<string, string> = {};
+  const origin = `https://${bucket}.s3.${region}.amazonaws.com`;
+  const under = new URL(`${origin}/${prefix}/`).pathname;
 
   for (const file of files) {
     assertValidS3Key(file, "file path");
     const key = `${prefix}/${file}`;
+    // Every address signed here is one under the prefix.
+    if (!new URL(`${origin}/${key}`).pathname.startsWith(under)) {
+      throw new Error(`Invalid file path: ${file}`);
+    }
     // Include X-Amz-Expires in URL BEFORE signing so it's part of the signature
     const url = `https://${bucket}.s3.${region}.amazonaws.com/${key}?X-Amz-Expires=${expiresIn}`;
 
