@@ -81,6 +81,7 @@ const ADMIN_NOTICE = "admin-only notice for the allowlist test";
  */
 const PARAM_VALUES: Record<string, string> = {
   id: PRIVATE_DATASET,
+  dataset_id: PRIVATE_DATASET,
   datasetId: "nm099900",
   dataset: "nm099900",
   version: "1.0.0",
