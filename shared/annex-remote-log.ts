@@ -50,6 +50,20 @@ export function remoteLogFields(remoteLog: string, uuid: string): Map<string, st
   return currentLines(remoteLog).get(uuid)?.fields ?? null;
 }
 
+/**
+ * Whether two lines of `uuid` share its latest date and name different prefixes. git-annex then goes by one of
+ * them, and not by a rule anything here can rely on, so the place is not known until a later line says it.
+ */
+export function placeIsAmbiguous(remoteLog: string, uuid: string): boolean {
+  const latest = currentLines(remoteLog).get(uuid)?.at;
+  const prefixes = remoteLog
+    .split("\n")
+    .map((line) => currentLines(line).get(uuid))
+    .filter((line) => line !== undefined && line.at === latest)
+    .map((line) => line?.fields.get("fileprefix"));
+  return new Set(prefixes).size > 1;
+}
+
 /** The uuids the log currently names `name`; a remote renamed away from it no longer counts. */
 export function uuidsNamedInRemoteLog(remoteLog: string, name: string): string[] {
   return [...currentLines(remoteLog).values()]

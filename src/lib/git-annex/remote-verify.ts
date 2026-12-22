@@ -21,7 +21,11 @@
  * remote and the mismatch, and nothing is verified.
  */
 
-import { remoteLogFields, uuidsNamedInRemoteLog } from "../../../shared/annex-remote-log.js";
+import {
+  placeIsAmbiguous,
+  remoteLogFields,
+  uuidsNamedInRemoteLog,
+} from "../../../shared/annex-remote-log.js";
 import {
   isStagedObjectsPrefix,
   objectsWirePrefix,
@@ -585,6 +589,10 @@ export async function placeProblemAfterFetch(
   listed: { bucket: string; prefix: string; region: string },
 ): Promise<string | null> {
   const before = await listedPlaceProblem(path, name, listed);
+  if (before === null && (await recordIsAmbiguous(path, name))) {
+    await fetchOriginAnnexBranch(path);
+    await takeOriginsPlace(path, name, listed);
+  }
   if (before !== null) {
     const origin = await fetchOriginAnnexBranch(path);
     if (origin.state !== "merged") {
@@ -602,11 +610,17 @@ export async function placeProblemAfterFetch(
   return useRecordedConfiguration(path, name);
 }
 
+/** Whether this clone records two places for `name` under one date ({@link placeIsAmbiguous}). */
+async function recordIsAmbiguous(path: string, name: string): Promise<boolean> {
+  const log = await remoteLogAt(path, "refs/heads/git-annex").catch(() => "");
+  return uuidsNamedInRemoteLog(log, name).some((uuid) => placeIsAmbiguous(log, uuid));
+}
+
 /**
  * Record `listed` for `name` in this clone when origin's git-annex branch records it there and only this
  * clone's own does not. `git annex enableremote`, run in a clone that had not taken a move yet, writes the
  * old configuration again with today's date, and git-annex goes by the latest line, so a merge does not
- * help. The uuid has to be the one enabled here; the rest is git-annex's to write. True when it did.
+ * help; nor does it when both have one date, and then this writes a later line. The uuid has to be the one enabled here; the rest is git-annex's to write. True when it did.
  */
 async function takeOriginsPlace(
   path: string,
@@ -620,16 +634,14 @@ async function takeOriginsPlace(
     expectedS3Remote(listed, undefined, { marker: false }).optional,
   );
   if ("problem" in recorded || recorded.uuid === null) return false;
-  const own = remoteLogFields(
-    await remoteLogAt(path, "refs/heads/git-annex").catch(() => ""),
-    recorded.uuid,
-  );
+  const log = await remoteLogAt(path, "refs/heads/git-annex").catch(() => "");
+  const own = remoteLogFields(log, recorded.uuid);
   const from = own?.get("fileprefix")?.replace(/\/$/, "");
   const to = listed.prefix.replace(/\/$/, "");
   // Only between the dataset's own two places, in either direction: published, or moved to `prepublish/`.
-  if (own?.get("name") !== name || from === undefined || otherObjectsPrefix(to) !== from) {
-    return false;
-  }
+  if (own?.get("name") !== name || from === undefined) return false;
+  const ambiguous = from === to && placeIsAmbiguous(log, recorded.uuid);
+  if (otherObjectsPrefix(to) !== from && !ambiguous) return false;
   // A public address that spells the old prefix out moves with it, as it did at origin.
   const publicUrl = own.get("publicurl");
   const taken = await runCommand(
@@ -670,7 +682,8 @@ export async function beforeEnablingRemote(
   const prefix = recorded?.get("fileprefix")?.replace(/\/$/, "");
   if (!recorded || prefix === undefined) return { next: "enable" };
   if (listed) {
-    if (prefix === listed.prefix.replace(/\/$/, "")) return { next: "enable" };
+    const known = !placeIsAmbiguous(log, uuids[0] as string);
+    if (known && prefix === listed.prefix.replace(/\/$/, "")) return { next: "enable" };
     const problem = await placeProblemAfterFetch(path, name, listed);
     return problem === null ? { next: "enable" } : { problem };
   }
