@@ -38,13 +38,15 @@ The steps, each of which --apply goes on to by itself:
   3. two hours later: copy what arrived late, and delete the old files, each only when the new one is the same
   4. seven hours after step 2: drop the policy entry, once nothing is left at <id>/
 Downloads work all the time. A step that has to wait says until when; run the same command again then.
-It can be stopped at any point, and the same command goes on.
+It can be stopped at any point, and the same command goes on. Once it is done, --apply records the new place
+again if a push from an old clone had undone that.
 
   --apply                         do it; needs --confirm
   --confirm <id>                  the dataset's id once more
   --publication-intended <text>   how the depositor said that it will be published; needed to begin with a
                                   dataset that has no open publication request, and recorded
-  --rollback                      take the move back (with --apply; otherwise what that would do)
+  --rollback                      take the move back (with --apply; otherwise what that would do). Once more,
+                                  seven hours after it is done: whether the copy it left may be deleted
   --drop-entries                  for a dataset that is done but for its policy entry, because dropping it
                                   alone would make the policy larger: drop those of its decade in one write
   --list                          every private dataset at its public root, and why it cannot move if it cannot

@@ -167,28 +167,46 @@ It is only for a dataset that was never published and is meant to be.
 - **The entry in the bucket policy outlives the old files.**
   After the copy the row says `prepublish`, and private files are still at `<id>/`.
   So the row alone does not say who needs an entry: `dataset_migrations.entry_dropped_at` does, and every query for the private datasets of the public root is built from one SQL fragment that reads both.
-  The function that takes an entry out refuses, whoever asks, until a listing of `<id>/` was answered and named nothing.
+  For a dataset that has such a record, the function that takes an entry out refuses, whoever asks, until a listing of `<id>/` was answered and named nothing.
+  It knows nothing of the files of a dataset without one: the publication of a dataset at its public root takes the entry out while they are there, which is its purpose.
   A rewrite of the policy that finds such an entry gone puts it back.
 - **Two more locations.**
   `migrating` is the copy to `prepublish/`, read from `<id>/`; `returning` is the copy back, read from `prepublish/`.
   Nothing is written to either place, nothing of a publication begins, and a job outside the Worker that does not know the word stops.
-  The beginning of a move and the beginning of an approval each ask about the other in the statement that changes the row, so one of them is first.
+  The beginning of a move and the beginning of a publication each ask about the other in the statement that writes, so one of them is first.
+  An approval is seen in `publication_requests`.
+  An administrator's direct publish and the return of a withdrawn dataset change GitHub and the policy before any row says so, so they claim the dataset in `direct_publications` first, and their last write has the location among its conditions: when a move began all the same, they take everything back.
 - **The order**: check everything; the row to `migrating`; 130 minutes; copy and compare; the new place on the git-annex branch; the row to `prepublish`; 130 minutes; copy what arrived late, then delete each old file the new one answers for; and the entry last.
 - **Nothing is locked, so nothing is believed.**
   Each copy is compared on every pass, and a file that S3 states nothing to compare by is refused before the move begins, in every folder.
   A file that carries any lock is refused as well.
 - **What may be deleted at `<id>/`** is decided by one function, which takes a dataset and not a root, and asks everything anew for each 50 files: the row, the record, that the dataset was never published, the git-annex branch, and each file's counterpart and lock.
+  A counterpart answers when it has the same bytes, or when it was written over them: `dataset_migration_copies` names, by its ETag, each old file that was compared with its copy.
+  A date is not enough, because S3 dates a multipart object from the beginning of its upload, so a late one can look older than the copy it landed on.
+- **One call at a time, and a slow one stops.**
+  A call holds a lease of 15 minutes and renews it while it works.
+  It asks again before each write in the bucket (a proof may be a minute old, and a copy is given up after ten), and right before each group of deletes, each write of the policy that takes an entry out, and each record of a place on the git-annex branch.
+  When another call took over, it changes nothing more; when the row did not change after the branch had, the branch is put to the place the row names.
 - **What arrives late is neither lost nor shown.**
   A session from before is over after two hours.
   A job outside the Worker has credentials of its own, asks for the place when it starts, and may run for six hours, so the entry goes seven hours after the row changed at the earliest.
   The old place is listed again right before the policy is written and right after.
-  What still arrives, from a person with keys to the bucket, is not prevented: a daily look finds it, puts the entry back, opens the move again and mails the administrators, and until then, a day at most, that file can be read by a stranger who knows its name.
+  `Done` is said only when, after the write, the place was listed as empty and then the record said so.
+  What still arrives, from a person with keys to the bucket, is not prevented: a daily look finds it, puts the entry back, opens the move again and mails the administrators.
+  It lists the folders at the top of the bucket, a request for each 1,000 of them, so every moved dataset is looked at every day, however many there are; a list that is not complete fails the job, which the heartbeat ledger reports.
+  Until that look, a day when the job runs, that file can be read by a stranger who knows its name.
+- **The git-annex branch can be moved back at any time** by a clone from before the move, whose own record names the old place.
+  Such a push loses and shows nothing, and leaves new clones without files.
+  The daily look reads the branches of 25 moved datasets in turn and mails the administrators; `--apply` on a dataset that is done records the place again.
+- **A write of the policy that ends after it met another writer's** puts back the entries of other datasets it lost, or names those it could not, in its answer and in a mail.
 - **An entry inside a wildcard stays when dropping it would make the policy larger.**
   The dataset is complete without that, and its publication takes the entry out as it always did.
   `--drop-entries` drops those of a decade in one write.
 - **The way back** is the same copy in the other direction once the row has said `prepublish`, because files may have been added there since.
   The record asks for the entry, the entry is written and read back, and a stranger's read of an object at `<id>/` is refused, all before the first file is copied.
   Before that point only the branch and the row go back.
+  A file at `<id>/` that is not what `prepublish/` has, and was not compared with a copy before, arrived late: it is named and not replaced, and nothing goes on before a person has settled it.
+  The copy under `prepublish/` may be deleted by a person seven hours later at the earliest, when no job from before can still write there, and after `--rollback` was run once more and found every file of it at the public place.
 - **Old versions stay at `<id>/`.** The public statement grants `s3:GetObject` and not `s3:GetObjectVersion`, so a stranger cannot read them.
 - **The owner's exceptions** (decision 6) are rows of `storage_exceptions`, not a list in this public repository.
 

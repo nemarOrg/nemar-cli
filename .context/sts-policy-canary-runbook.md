@@ -911,17 +911,29 @@ When it says something else:
 | `run the same command again` | do that; it goes on where it stopped |
 | `this does not pass by itself`, with files | they are at the old place and the new one does not answer for them. `missing`: the new place has none; copy it there, or delete the old one if it was deleted on purpose. `differs`: compare the two as in section 10, and delete or copy. `locked`: only published data is locked, so bring it to the owner. `unaddressable` or `unexpected`: section 9. Nothing else goes on until each is settled |
 | `another call is working on it` | wait; a call that was cut off is forgotten after 15 minutes |
+| `another call took the move of ... over` | nothing was lost; run the same command again |
+| `PRIVATE DATASETS WITHOUT THEIR ENTRY`, with ids | two writes of the policy met, and those datasets can be read by anyone now. Act at once: see "A private dataset without its entry" below. When it says that the entries were put back, there is nothing to do |
+| `its row says that it is public` | nothing in NEMAR does that while a dataset moves. Find out who changed the row, and put it right by hand first |
+| after `Done`: `its git-annex branch names the old place again` | a clone from before the move had pushed. The same command with `--apply` records the new place; whoever pushed updates the CLI and runs `nemar dataset get` in that clone once |
 | `Everything is done but the policy entry` | nothing. See the next section |
 
 Deleting one old file by hand, once it is settled: `aws s3api delete-object --bucket nemar --key "<id>/<file>"`, without a version id.
 
 **The way back**: the same command with `--rollback`.
 Before the row said `prepublish` it is done at once.
-After that it closes the dataset, waits two hours, and copies the files back; the copy under `prepublish/` stays, and a person deletes it.
+After that it closes the dataset, waits two hours, and copies the files back; the copy under `prepublish/` stays.
+A file that arrived at `<id>/` after it had been copied from there, and is not what `prepublish/` has, is named as `differs` and not replaced.
+Compare the two: delete the one at `<id>/` if the other is right, or copy it over the other if it is; then run the same command again.
+**Do not delete the copy under `prepublish/` at once**: a job that began before the way back may still write there for some hours.
+Run the same command once more, seven hours after it said `Taken back`.
+It then compares every file of that copy with the public place and changes nothing.
+Delete the copy only when it says that a person may; a file it names is copied to `<id>/` first, or settled.
 It needs room in the policy for the entry, and says so if there is none.
 
 The mail "the old storage of ... was open for a time" means that something was stored at `<id>/` after the entry had gone, or that the entry was lost.
 The place is private again; find out what wrote there, and run the command above to go on.
+A daily look finds such a file, whatever the number of moved datasets.
+When the job `moved-datasets-look` is reported as failed, it may not have looked: read its log for `[storage-migration]`, and do not leave it for a second day.
 **The mail "files of the unpublished dataset ... may be readable by anyone" means that the entry could not be written**: act on it at once.
 
 **A private dataset without its entry**, which the first command finds: nothing in NEMAR writes the entry of an old dataset by itself.
