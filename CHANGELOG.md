@@ -36,6 +36,7 @@ Until the policy has the `prepublish/*` entry, each write of it needs 34 bytes m
   With no data to send it pushes git only (#3328).
 - A version DOI is no longer minted for a dataset that is not public (#3328).
 - Every bucket-policy write adds the `prepublish/*` entry, and a rewrite puts back entries of private datasets that an overlapping write removed, or tells the administrators (#3328, #3333).
+- Upload access to a private dataset stored at `<id>/` is refused (503, `dataset_storage_not_private`) while the bucket policy has no entry for it or cannot be read; a missing entry is mailed to the administrators (#3318).
 - Deleting a dataset keeps its policy entry when some of its objects could not be deleted (#3325).
 - File names given for an upload are validated more strictly (#3331).
 

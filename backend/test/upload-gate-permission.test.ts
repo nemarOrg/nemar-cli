@@ -1,15 +1,23 @@
-/** CI TIER: unit-pure. Hono dispatch, SQLite permissions, and offline URL signing. */
+/**
+ * CI TIER: unit-pure. Hono dispatch, SQLite permissions, and offline URL signing. A private dataset gets
+ * upload access only while the bucket policy has its entry, so the local S3 stand-in holds one; AWS STS,
+ * which has no endpoint override, is a canned refusal.
+ */
 import { expect, test } from "bun:test";
 import { Hono } from "hono";
 import { accountCopy } from "../../shared/contract/account-copy";
 import { datasetRoutes } from "../src/routes/datasets";
+import { buildPublicAccessPolicy } from "../src/services/bucket-policy";
 import { hashApiKey } from "../src/services/token";
 import { SERVICE_ACCESS_ERROR } from "../src/services/upload-gate";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
 import { nextTestDatasetId } from "./helpers/fixture-ids";
+import { startS3ManifestStandin } from "./helpers/s3-manifest-standin";
+import { withStsRefusal } from "./helpers/sts-refusal";
 
 const KEY = "upload-permission-fixture-0123456789abcdef";
+const BUCKET = "nemar-test-signing-fixture";
 const PATH = "dataset_description.json";
 const endpoints = [
   { route: "upload-urls", body: { files: [PATH] } },
@@ -53,35 +61,41 @@ async function requestUpload(
     "INSERT INTO user_s3_permissions (user_id, s3_prefix, permission, granted_by) VALUES (?, ?, ?, ?)",
   ).run(actor.id, dataset, permission, owner.id);
 
-  // Presigning is local. Omit the STS credentials so a permitted credentials
-  // call reaches its specific minting error without sending an AWS request.
+  using s3 = Object.assign(startS3ManifestStandin(), {
+    [Symbol.dispose]() {
+      this.stop();
+    },
+  });
+  s3.setBucketPolicy(buildPublicAccessPolicy(BUCKET, [dataset]));
+
+  // Presigning is local. STS refuses, so a permitted credentials call reaches its specific minting
+  // error without sending an AWS request.
   const env = {
     DB: realD1(db),
     ENVIRONMENT: "test",
-    S3_BUCKET: "nemar-test-signing-fixture",
+    S3_BUCKET: BUCKET,
     AWS_REGION: "us-east-1",
-    ...(endpoint.route === "upload-urls"
-      ? {
-          AWS_ACCESS_KEY_ID: "fixture-signing-key",
-          AWS_SECRET_ACCESS_KEY: "fixture-signing-value",
-        }
-      : {}),
+    S3_ENDPOINT_URL: s3.url,
+    AWS_ACCESS_KEY_ID: "fixture-signing-key",
+    AWS_SECRET_ACCESS_KEY: "fixture-signing-value",
   } as Bindings;
-  return await new Hono<{ Bindings: Bindings; Variables: Variables }>()
-    .route("/datasets", datasetRoutes)
-    .request(
-      `/datasets/${dataset}/${endpoint.route}`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${KEY}`,
-          "content-type": "application/json",
-          "X-CLI-Version": "0.10.70",
+  const send = async () =>
+    new Hono<{ Bindings: Bindings; Variables: Variables }>()
+      .route("/datasets", datasetRoutes)
+      .request(
+        `/datasets/${dataset}/${endpoint.route}`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${KEY}`,
+            "content-type": "application/json",
+            "X-CLI-Version": "0.10.70",
+          },
+          body: JSON.stringify(endpoint.body),
         },
-        body: JSON.stringify(endpoint.body),
-      },
-      env,
-    );
+        env,
+      );
+  return await withStsRefusal(send);
 }
 
 async function expectUploadAuthorized(res: Response, route: (typeof endpoints)[number]["route"]) {

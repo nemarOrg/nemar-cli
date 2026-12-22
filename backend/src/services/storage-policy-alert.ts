@@ -1,7 +1,7 @@
 /**
  * Admin alerts about the shared S3 bucket policy (#2497, ADR 0145).
  *
- * Sixteen conditions, each logged with a stable tag every time and mailed to
+ * Seventeen conditions, each logged with a stable tag every time and mailed to
  * the admins at most once a day:
  *
  *  - `near_cap`: a policy write left it above 80% of AWS's 20,480-byte cap,
@@ -39,7 +39,9 @@
  *    their entries, and which could be put back; or it could not be read back, so that nobody knows whether it
  *    did (keyed by the datasets and the outcome);
  *  - `old_place_recorded`: the git-annex branch of a dataset that moved to `prepublish/` names its old place
- *    again (keyed per dataset). Nothing repairs it but the administrator's command.
+ *    again (keyed per dataset). Nothing repairs it but the administrator's command;
+ *  - `dataset_entry_missing`: upload access to a private dataset at its public root was refused because the
+ *    policy has no entry for it (keyed per dataset). A policy that could not be read is not this.
  *
  * Each condition has its own daily key, so one never silences another.
  *
@@ -112,7 +114,8 @@ export type StoragePolicyAlert =
   | { condition: "staged_copy_failed"; datasetId: string; reason: string }
   | { condition: "old_storage_open"; datasetId: string; reason: string; restored: boolean }
   | { condition: "entries_lost"; restored: string[]; open: string[]; unverified: boolean }
-  | { condition: "old_place_recorded"; datasetId: string };
+  | { condition: "old_place_recorded"; datasetId: string }
+  | { condition: "dataset_entry_missing"; datasetId: string };
 
 /** The conditions that are about one dataset, each mailed for each. */
 const PER_DATASET: ReadonlySet<StoragePolicyAlert["condition"]> = new Set([
@@ -124,6 +127,7 @@ const PER_DATASET: ReadonlySet<StoragePolicyAlert["condition"]> = new Set([
   "staged_copy_failed",
   "old_storage_open",
   "old_place_recorded",
+  "dataset_entry_missing",
 ]);
 
 /** Why a staged file stays, as the mail says it. */
@@ -359,6 +363,17 @@ function describe(alert: StoragePolicyAlert): {
         lines: [
           "A clone from before the move, with an older CLI or with git-annex by hand, had written the old place to the dataset's git-annex branch. Nothing is stored there any more, so a new clone finds no files. Nothing is lost, and nothing was changed.",
           `Record the right place with: nemar admin storage migrate ${alert.datasetId} --apply --confirm ${alert.datasetId}. If it comes again, somebody still pushes from such a clone: they have to update the CLI and run nemar dataset get in it once.`,
+        ],
+      };
+    case "dataset_entry_missing":
+      return {
+        subject: `[NEMAR] ALERT: the private dataset ${alert.datasetId} has no bucket-policy entry`,
+        headline: `Uploads to ${alert.datasetId} are refused: its storage is not private`,
+        lines: [
+          "The dataset is private and stored at its public place, and the bucket policy has no entry for it, so whatever is stored there can be read by a stranger who knows its name.",
+          "NEMAR issues no upload credentials or upload URLs for it until the entry is written, and does not write it by itself.",
+          "If its publication is under way, the entry was taken out on purpose: finish the publication, and do not add the entry.",
+          'Otherwise add it now: section 16 of .context/sts-policy-canary-runbook.md, "A private dataset without its entry", says how.',
         ],
       };
     case "rollback_incomplete":

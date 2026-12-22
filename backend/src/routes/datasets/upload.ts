@@ -49,6 +49,7 @@ import {
   ensureAnnexMarker,
   newDepositLocation,
   prepublishNotPrivateRefusal,
+  refuseUnlessPublicRootIsPrivate,
   refuseUnlessStagedIsPrivate,
   refuseWhilePromoting,
 } from "../../services/prepublish";
@@ -1160,10 +1161,17 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
       // Verify dataset exists and user is owner or collaborator
       const dataset = await db
         .prepare(
-          "SELECT dataset_id, storage_location, owner_user_id, is_sandbox FROM datasets WHERE dataset_id = ?",
+          "SELECT dataset_id, storage_location, owner_user_id, is_sandbox, visibility, source FROM datasets WHERE dataset_id = ?",
         )
         .bind(datasetId)
-        .first<StorageLocationRow & { owner_user_id: number; is_sandbox: number }>();
+        .first<
+          StorageLocationRow & {
+            owner_user_id: number;
+            is_sandbox: number;
+            visibility: string;
+            source: string | null;
+          }
+        >();
 
       if (!dataset) {
         return c.json({ error: "Dataset not found" }, 404);
@@ -1205,6 +1213,8 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
       const root = storageRootOf(dataset);
       const notPrivate = await refuseUnlessStagedIsPrivate(c.env, root);
       if (notPrivate) return c.json(notPrivate, 503);
+      const open = await refuseUnlessPublicRootIsPrivate(c.env, dataset);
+      if (open) return c.json(open, 503);
 
       // Generate presigned URLs using backend credentials
       let uploadUrls: Record<string, string>;
@@ -1261,10 +1271,17 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
       // Verify dataset exists and user is owner or collaborator
       const dataset = await db
         .prepare(
-          "SELECT dataset_id, storage_location, owner_user_id, is_sandbox FROM datasets WHERE dataset_id = ?",
+          "SELECT dataset_id, storage_location, owner_user_id, is_sandbox, visibility, source FROM datasets WHERE dataset_id = ?",
         )
         .bind(datasetId)
-        .first<StorageLocationRow & { owner_user_id: number; is_sandbox: number }>();
+        .first<
+          StorageLocationRow & {
+            owner_user_id: number;
+            is_sandbox: number;
+            visibility: string;
+            source: string | null;
+          }
+        >();
 
       if (!dataset) {
         return c.json({ error: "Dataset not found" }, 404);
@@ -1314,6 +1331,9 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
           return c.json({ error: "Failed to generate upload credentials" }, 502);
         }
       }
+
+      const open = await refuseUnlessPublicRootIsPrivate(c.env, dataset);
+      if (open) return c.json(open, 503);
 
       // Update last_activity_at to prevent staleness cleanup
       await db

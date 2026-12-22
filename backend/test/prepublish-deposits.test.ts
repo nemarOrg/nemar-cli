@@ -16,6 +16,7 @@ import worker from "../src/index";
 import {
   type BucketPolicy,
   MAX_BUCKET_POLICY_BYTES,
+  addPrivateDataset,
   buildPublicAccessPolicy,
   isDatasetPrivate,
   policyByteSize,
@@ -242,6 +243,11 @@ function addDataset(id: string, location: string, extra: Record<string, string |
       .join(", ")})`,
   ).run(...Object.values(row));
   db.query("INSERT INTO user_s3_permissions (user_id, s3_prefix) VALUES (?, ?)").run(ownerId, id);
+}
+
+/** Give a private dataset at its public root the entry that its creation writes. */
+function addEntry(id: string): void {
+  s3.setBucketPolicy(addPrivateDataset(policy(), BUCKET, id));
 }
 
 /** Take the static entry out, as in a policy written before it existed. */
@@ -491,11 +497,153 @@ describe("the prefix is not proven private: nothing is issued", () => {
     expect(sessionPolicies).toEqual([]);
   });
 
-  test("a dataset at its public root asks none of it", async () => {
+  test("a dataset at its public root asks none of it: only whether the policy has its own entry", async () => {
     addDataset("xx090501", "public");
+    addEntry("xx090501");
     dropStaticEntry();
     expect((await post("/datasets/xx090501/upload-credentials", {})).status).toBe(200);
+    expect(s3.log.map((r) => `${r.method} ${r.path}`)).toEqual(["GET /"]);
+  });
+});
+
+describe("upload access to a private dataset at its public root", () => {
+  const ID = "nm000432";
+  const ROUTES: Array<[string, Record<string, unknown>]> = [
+    ["upload-credentials", {}],
+    ["upload-urls", { files: [FILE] }],
+  ];
+  const ask = (route: string, body: Record<string, unknown>, id = ID) =>
+    post(`/datasets/${id}/${route}`, body);
+  const activity = () =>
+    db.query("SELECT last_activity_at FROM datasets WHERE dataset_id = ?").get(ID);
+  const alerts = () =>
+    db
+      .query<{ resource_id: string }, []>(
+        "SELECT resource_id FROM audit_log WHERE action = 'storage_policy_alert'",
+      )
+      .all()
+      .map((r) => r.resource_id);
+  const OLD_ACTIVITY = { last_activity_at: "2026-01-01 00:00:00" };
+
+  function expectIssued(route: string, { status, body }: Answer): void {
+    expect(status).toBe(200);
+    if (route === "upload-credentials") expect(sessionPolicies).toHaveLength(1);
+    else expect(body.upload_urls?.[FILE]).toContain("X-Amz-Signature=");
+  }
+
+  function expectNothingIssued({ status, body }: Answer): void {
+    expect(status).toBe(503);
+    expect(body).toMatchObject({ code: "dataset_storage_not_private", dataset_id: ID });
+    expect(body.upload_urls ?? body.credentials ?? body.s3).toBeUndefined();
+    expect(sessionPolicies).toEqual([]);
+    expect(activity()).toEqual(OLD_ACTIVITY);
+    expect(policyPuts()).toBe(0);
+  }
+
+  describe.each(ROUTES)("%s", (route, body) => {
+    test("its own entry is in the policy: issued", async () => {
+      addDataset(ID, "public", OLD_ACTIVITY);
+      addEntry(ID);
+      expectIssued(route, await ask(route, body));
+      expect(alerts()).toEqual([]);
+    });
+
+    test("a wildcard entry covers it: issued", async () => {
+      addDataset(ID, "public", OLD_ACTIVITY);
+      s3.setBucketPolicy(
+        buildPublicAccessPolicy(
+          BUCKET,
+          Array.from({ length: 10 }, (_, i) => `nm00043${i}`),
+        ),
+      );
+      expect(JSON.stringify(policy())).toContain("nm00043?");
+      expect(JSON.stringify(policy())).not.toContain(ID);
+      expectIssued(route, await ask(route, body));
+    });
+
+    test.each([
+      ["the policy has no entry for it", () => {}],
+      ["there is no policy", () => s3.setBucketPolicy(null)],
+    ])("%s: 503, nothing issued, and one mail a day", async (_name, plant) => {
+      addDataset(ID, "public", OLD_ACTIVITY);
+      plant();
+      await withMailCapture(async (sent) => {
+        for (let i = 0; i < 2; i++) {
+          const answer = await ask(route, body);
+          expectNothingIssued(answer);
+          expect(answer.body.error).toContain("trying again before then will not help");
+          expect(answer.body.error).not.toContain("Try again in a few minutes");
+        }
+        const mails = sendsTo(sent, ADMIN_MAIL);
+        expect(mails.map((m) => m.subject)).toEqual([
+          `[NEMAR] ALERT: the private dataset ${ID} has no bucket-policy entry`,
+        ]);
+        expect(JSON.stringify(mails[0])).toContain("until the entry is written");
+        expect(JSON.stringify(mails[0])).toContain(
+          "section 16 of .context/sts-policy-canary-runbook.md",
+        );
+      });
+      expect(alerts()).toEqual([`dataset_entry_missing:${ID}`]);
+      expect(logged.some((l) => l.startsWith("[storage:dataset-not-private]"))).toBe(true);
+    });
+
+    test("the policy cannot be read: 503, nothing issued, and nobody is mailed", async () => {
+      addDataset(ID, "public", OLD_ACTIVITY);
+      addEntry(ID);
+      const stubbed = globalThis.fetch;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) =>
+        new URL(input instanceof Request ? input.url : String(input)).searchParams.has("policy")
+          ? new Response(null, { status: 500 })
+          : stubbed(input, init)) as typeof fetch;
+      await withMailCapture(async (sent) => {
+        const answer = await ask(route, body);
+        expectNothingIssued(answer);
+        expect(answer.body.error).toContain("Try again in a few minutes");
+        expect(sendsTo(sent, ADMIN_MAIL)).toEqual([]);
+      });
+      expect(alerts()).toEqual([]);
+      expect(logged.join("\n")).toContain("the bucket policy could not be read");
+    });
+
+    test.each([
+      ["a public dataset", ID, { visibility: "public" }],
+      ["a mirror of OpenNeuro data", "on000432", { source: "openneuro" }],
+      ["the test dataset whose reset writes no entry", "nm099999", {}],
+    ])("%s needs no entry, and the policy is not read", async (_name, id, extra) => {
+      addDataset(id, "public", extra);
+      expectIssued(route, await ask(route, body, id));
+      expect(s3.log).toEqual([]);
+    });
+
+    test("a staged dataset needs none: its prefix is proven instead", async () => {
+      addDataset(ID, "prepublish");
+      expect(isDatasetPrivate(policy(), BUCKET, ID)).toBe(false);
+      expectIssued(route, await ask(route, body));
+    });
+
+    test("a stranger is refused as before, whatever the policy says", async () => {
+      addDataset(ID, "public", OLD_ACTIVITY);
+      db.query("DELETE FROM user_s3_permissions").run();
+      expect((await ask(route, body)).status).toBe(403);
+      expect(s3.log).toEqual([]);
+    });
+  });
+
+  test("downloading from it goes on", async () => {
+    addDataset(ID, "public");
+    expect((await post(`/datasets/${ID}/download-credentials`, {})).status).toBe(200);
     expect(s3.log).toEqual([]);
+  });
+
+  test("two datasets are two mails", async () => {
+    addDataset(ID, "public");
+    addDataset("nm000433", "public");
+    await withMailCapture(async (sent) => {
+      for (const id of [ID, "nm000433"]) {
+        expect((await ask("upload-credentials", {}, id)).status).toBe(503);
+      }
+      expect(sendsTo(sent, ADMIN_MAIL)).toHaveLength(2);
+    });
   });
 });
 
@@ -634,6 +782,7 @@ describe("upload credentials for a staged dataset", () => {
 
   test("a dataset at its public root gets no marker from the server", async () => {
     addDataset("xx090501", "public");
+    addEntry("xx090501");
     expect((await post("/datasets/xx090501/upload-credentials", {})).status).toBe(200);
     expect(s3.objects.size).toBe(0);
   });

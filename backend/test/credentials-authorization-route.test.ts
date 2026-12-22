@@ -11,12 +11,12 @@
  * but its owner can read) and nothing needs the dev database seeded just so.
  *
  * Real engine: bun:sqlite behind realD1 with every migration applied, real Hono
- * dispatch through authMiddleware, real hashed tokens. No AWS credentials are in
- * the bindings, so a request that PASSES authorization fails at the next step
- * with the route's own 502; that specific outcome is what "let through" means
- * below (aws4fetch refuses to build a client without a key, so no network call
- * is made). A bare `not 403` would be satisfied by a 401 or a 400, so it is not
- * used.
+ * dispatch through authMiddleware, real hashed tokens. A canned answer refuses
+ * the one request to AWS STS, which has no endpoint override, so a request that
+ * PASSES authorization fails at that step with the route's own 502; that specific
+ * outcome is what "let through" means below. A bare `not 403` would be satisfied
+ * by a 401 or a 400, so it is not used. Upload access to a private dataset also
+ * needs its entry in the bucket policy, which the local S3 stand-in holds.
  *
  * Also pinned: the shape of the two inline STS policies (services/sts.ts), which
  * is what the credentials can actually do once issued. NOTE for #308's
@@ -38,10 +38,13 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
 import { publicStorageRoot, storageRoot } from "../../shared/storage-location";
 import { datasetRoutes } from "../src/routes/datasets";
+import { buildPublicAccessPolicy } from "../src/services/bucket-policy";
 import { generateDownloadPolicy, generateUploadPolicy } from "../src/services/sts";
 import { hashApiKey } from "../src/services/token";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { freshDb, realD1 } from "./helpers/d1";
+import { type S3ManifestStandin, startS3ManifestStandin } from "./helpers/s3-manifest-standin";
+import { withStsRefusal } from "./helpers/sts-refusal";
 
 const CLI_VERSION = "0.9.16";
 const DATASET = "nm000281";
@@ -59,10 +62,15 @@ type Who = keyof typeof KEYS;
 
 let db: Database;
 let app: Hono<{ Bindings: Bindings; Variables: Variables }>;
+let s3: S3ManifestStandin;
+let stsRequests: URL[];
 let originalError: typeof console.error;
 
 beforeEach(() => {
   db = freshDb();
+  s3 = startS3ManifestStandin();
+  s3.setBucketPolicy(buildPublicAccessPolicy("nemar", [DATASET, OTHER_DATASET]));
+  stsRequests = [];
   app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
   app.route("/datasets", datasetRoutes);
   // The "let through" outcomes log the expected STS failure; silence only that.
@@ -71,6 +79,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  s3.stop();
   console.error = originalError;
 });
 
@@ -127,11 +136,22 @@ function call(kind: "upload" | "download", datasetId: string, who: Who | null): 
     "X-CLI-Version": CLI_VERSION,
   };
   if (who) headers.Authorization = `Bearer ${KEYS[who]}`;
-  return app.request(
-    `/datasets/${datasetId}/${kind}-credentials`,
-    { method: "POST", headers, body: "{}" },
-    { DB: realD1(db), ENVIRONMENT: "test" } as Bindings,
-  );
+  return withStsRefusal(async (asked) => {
+    stsRequests = asked;
+    return app.request(
+      `/datasets/${datasetId}/${kind}-credentials`,
+      { method: "POST", headers, body: "{}" },
+      {
+        DB: realD1(db),
+        ENVIRONMENT: "test",
+        S3_BUCKET: "nemar",
+        AWS_REGION: "us-east-2",
+        AWS_ACCESS_KEY_ID: "AKIATEST",
+        AWS_SECRET_ACCESS_KEY: "secret",
+        S3_ENDPOINT_URL: s3.url,
+      } as Bindings,
+    );
+  });
 }
 
 const KINDS = ["upload", "download"] as const;
@@ -143,6 +163,7 @@ const PAST_AUTH: Record<(typeof KINDS)[number], string> = {
 async function expectLetThrough(kind: (typeof KINDS)[number], res: Response): Promise<void> {
   expect(res.status).toBe(502);
   expect((await res.json()).error).toBe(PAST_AUTH[kind]);
+  expect(stsRequests).toHaveLength(1);
 }
 
 describe.each(KINDS)("POST /:id/%s-credentials, who is refused", (kind) => {

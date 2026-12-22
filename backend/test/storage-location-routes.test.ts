@@ -162,9 +162,10 @@ function putDataset(root: string): void {
 }
 
 describe.each(LOCATIONS)("credentials for a dataset at %s", (location) => {
-  // A staged dataset's routes first prove its prefix private (prepublish-deposits.test.ts).
+  // A staged dataset's routes first prove its prefix private, and one at its public root is given upload
+  // access only while the policy has its entry (prepublish-deposits.test.ts).
   beforeEach(() => {
-    s3.setBucketPolicy(buildPublicAccessPolicy(BUCKET, []));
+    s3.setBucketPolicy(buildPublicAccessPolicy(BUCKET, location === "public" ? [ID] : []));
     s3.put("/prepublish/access-probe.txt", "probe", { private: true });
   });
   afterEach(() => s3.setBucketPolicy(null));

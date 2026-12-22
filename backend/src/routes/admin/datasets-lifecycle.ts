@@ -15,6 +15,7 @@ import { zValidator } from "../../middleware/validator";
 import { type StorageLocationRow, storageRootOf } from "../../services/storage-root.js";
 
 import { cliUpdateCommand } from "../../../../shared/cli-update.js";
+import { RESETTABLE_TEST_DATASET_ID } from "../../constants";
 import { auditLogStatement } from "../../db/audit-log";
 import { SYSTEM_USER_ID } from "../../lib/constants";
 import {
@@ -1513,7 +1514,7 @@ export function registerDatasetLifecycleRoutes(admin: AdminRouter): void {
   admin.post("/datasets/:id/reset", async (c) => {
     const datasetId = c.req.param("id");
 
-    if (datasetId !== "nm099999") {
+    if (datasetId !== RESETTABLE_TEST_DATASET_ID) {
       return c.json({ error: "Reset is only allowed for test dataset nm099999" }, 400);
     }
 
