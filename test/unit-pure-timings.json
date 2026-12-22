@@ -1388,7 +1388,10 @@
     "backend/test/s3-key-path.test.ts": 400,
     "backend/test/staged-cleanup.test.ts": 36000,
     "test/prepublish-lifecycle.unit.test.ts": 10,
-    "test/prepublish-purge.test.ts": 36000
+    "test/prepublish-purge.test.ts": 36000,
+    "backend/test/dataset-migration.test.ts": 85000,
+    "backend/test/public-root-entry.test.ts": 4300,
+    "test/annex-remote-log.unit.test.ts": 104
   },
   "version": 1
 }
