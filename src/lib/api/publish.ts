@@ -75,6 +75,14 @@ export interface PublishStatusResponse {
   steps_completed?: string[];
   current_step?: string | null;
   last_error?: string | null;
+  /** The move of a staged dataset to public storage, while it is under way (ADR 0194). `key` names the
+   *  file it stopped at, which `last_error` never does. */
+  promotion?: {
+    state: "running" | "stopped";
+    phase: string | null;
+    key: string | null;
+    reason: string | null;
+  };
   updated_at?: string;
   message?: string;
   block_reason?: string | null;
@@ -200,6 +208,12 @@ export interface PublishApproveResponse {
    *  these across pages to render a running total against `s3_lock_total`.
    */
   s3_lock_batch_count?: number;
+  /** Where the move to public storage stopped (`s3_promote`, ADR 0194); threaded back like the
+   *  lock's. Losing it costs the server a look over what is done, never a file. */
+  s3_promote_continuation_token?: string;
+  s3_promote_pass?: number;
+  s3_promote_done?: PromotionProgress["done"];
+  s3_promote_total?: PromotionProgress["total"];
   /** Legacy field — kept on the response type for back-compat but no
    *  longer populated by current servers. */
   s3_lock_offset?: number;
@@ -700,6 +714,16 @@ export interface PublishProgressInfo {
    * honest rather than misleading. (#284)
    */
   s3LockResumed?: boolean;
+  /** How far the move of a staged dataset to public storage is (`s3_promote`). */
+  promotion?: PromotionProgress;
+}
+
+/** How far a promotion is. `total` is null when the server did not count. */
+export interface PromotionProgress {
+  /** 1 while the files are copied; later passes look for files that arrived meanwhile. */
+  pass: number;
+  done: { objects: number; bytes: number };
+  total: { objects: number; bytes: number } | null;
 }
 
 /**
@@ -824,6 +848,10 @@ export async function approvePublication(
   const MAX_ATTEMPTS = 5;
   const RETRY_DELAY_MS = retryDelayMs();
 
+  let s3_promote_continuation_token: string | undefined;
+  // Once the promotion of a staged dataset has answered, its recorded reason is in the audit log, and
+  // the gate reads the record: sent again it would write one row for each of the promotion's calls.
+  let acknowledged = false;
   let s3_lock_continuation_token: string | undefined;
   // Total object count for s3_lock — computed by the server on the first
   // s3_lock call and threaded back on every subsequent call so the
@@ -853,6 +881,7 @@ export async function approvePublication(
     stepsCompleted: string[],
     s3Locked?: number,
     s3Total?: number,
+    promotion?: PromotionProgress,
   ) {
     if (!onProgress) return;
     onProgress({
@@ -862,6 +891,7 @@ export async function approvePublication(
       s3LockLocked: s3Locked,
       s3LockTotal: s3Total,
       s3LockResumed: step === "s3_lock" && s3LockIsResumed ? true : undefined,
+      ...(promotion === undefined ? {} : { promotion }),
     });
   }
 
@@ -893,6 +923,7 @@ export async function approvePublication(
             body: JSON.stringify({
               resume: isFirstCall ? useResume : true,
               sandbox,
+              s3_promote_continuation_token,
               s3_lock_continuation_token,
               s3_lock_total,
               skip_ci_check: skipCiCheck,
@@ -900,7 +931,7 @@ export async function approvePublication(
               // over a screen that needs a person to look. Sent on every call:
               // a retry that lands before the run is marked approving passes
               // the gate again, and must carry the same reason.
-              ...(acknowledgeIdentifierScreen !== undefined
+              ...(acknowledgeIdentifierScreen !== undefined && !acknowledged
                 ? { acknowledge_identifier_screen: acknowledgeIdentifierScreen }
                 : {}),
               // ADR 0102: what the administrator approves over, the review shown and the reasons
@@ -940,19 +971,37 @@ export async function approvePublication(
         // paging. `result.step` is populated on hasMore responses; on the
         // final non-paging response we fall back to the last completed
         // step in `step_results` so the caller sees the last transition.
+        const promotion =
+          result.step === "s3_promote" && result.s3_promote_done !== undefined
+            ? {
+                pass: result.s3_promote_pass ?? 1,
+                done: result.s3_promote_done,
+                total: result.s3_promote_total ?? null,
+              }
+            : undefined;
         const currentStep =
           result.step ?? result.step_results?.[result.step_results.length - 1]?.step;
-        if (currentStep && (currentStep !== lastReportedStep || currentStep === "s3_lock")) {
+        if (
+          currentStep &&
+          (currentStep !== lastReportedStep || currentStep === "s3_lock" || promotion)
+        ) {
           emitProgress(
             currentStep,
             result.steps_completed ?? [],
             currentStep === "s3_lock" ? s3LockLocked : undefined,
             currentStep === "s3_lock" ? s3_lock_total : undefined,
+            promotion,
           );
           lastReportedStep = currentStep;
         }
 
-        if (result.hasMore && result.s3_lock_continuation_token !== undefined) {
+        if (result.hasMore && result.s3_promote_continuation_token !== undefined) {
+          s3_promote_continuation_token = result.s3_promote_continuation_token;
+          acknowledged = true;
+          // A promotion may take hours of calls, and each that answers has moved it on: the attempts are
+          // for failures in a row.
+          attempt = 1;
+        } else if (result.hasMore && result.s3_lock_continuation_token !== undefined) {
           s3_lock_continuation_token = result.s3_lock_continuation_token;
         } else {
           break;
