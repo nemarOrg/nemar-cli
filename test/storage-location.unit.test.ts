@@ -12,6 +12,7 @@ import { DERIVATIVES_FOLDER } from "../backend/src/services/bucket-policy";
 import { DERIVATIVE_PUBLIC_PREFIX } from "../shared/contract/derivatives";
 import {
   DERIVATIVES_SEGMENT,
+  type OldPublicRoot,
   STORAGE_LOCATIONS,
   type StagedRoot,
   type StorageLocation,
@@ -20,15 +21,19 @@ import {
   allStorageRoots,
   archiveObjectKey,
   archivesPrefix,
+  assertUnderOldRoot,
   assertUnderStagedRoot,
   derivativesPrefix,
+  isBeingMoved,
   isPrepublishRoot,
   isStorageLocation,
   legacyArchiveObjectKey,
+  migrationRoots,
   objectKey,
   objectsPrefix,
   objectsPrefixFromServer,
   objectsWirePrefix,
+  otherObjectsPrefix,
   parseStorageLocation,
   promotionRoots,
   publicStorageRoot,
@@ -70,6 +75,9 @@ describe("the key of each family", () => {
     expect(build(publicStorageRoot(ID))).toBe(`nm000132/${tail}`);
     expect(build(storageRoot(ID, "prepublish"))).toBe(`prepublish/nm000132/${tail}`);
     expect(build(storageRoot(ID, "promoting"))).toBe(`prepublish/nm000132/${tail}`);
+    // A move away from the public root is read there until it ends, and one back to it is not.
+    expect(build(storageRoot(ID, "migrating"))).toBe(`nm000132/${tail}`);
+    expect(build(storageRoot(ID, "returning"))).toBe(`prepublish/nm000132/${tail}`);
   });
 
   test("the root without its slash", () => {
@@ -95,6 +103,36 @@ describe("a dataset being promoted", () => {
   });
 });
 
+describe("a private dataset that moves to `prepublish/`", () => {
+  test("names both ends, the other way around", () => {
+    const { source, destination } = migrationRoots(ID);
+    expect(text(source)).toBe("nm000132/");
+    expect(text(destination)).toBe("prepublish/nm000132/");
+  });
+
+  test("takes no writes, like any that is being moved", () => {
+    expect(STORAGE_LOCATIONS.filter(isBeingMoved)).toEqual(["promoting", "migrating", "returning"]);
+  });
+
+  test.each([
+    ["nm000132/objects", "prepublish/nm000132/objects"],
+    ["nm000132/objects/", "prepublish/nm000132/objects"],
+    ["prepublish/nm000132/objects", "nm000132/objects"],
+    ["prepublish/nm000132/objects/", "nm000132/objects"],
+  ])("the other place of %s is %s", (prefix, other) => {
+    expect(otherObjectsPrefix(prefix)).toBe(other);
+  });
+
+  test.each([
+    "",
+    "objects",
+    "nm000132",
+    "nm000132/objects//",
+    "staging/nm000132/objects",
+    "x/nm000132/objects",
+  ])("%p has no other place", (prefix) => expect(otherObjectsPrefix(prefix)).toBeNull());
+});
+
 describe("a value that is not a known location throws", () => {
   test.each([undefined, null, "", "PUBLIC", "private", " public", 0, {}])("%p", (value) => {
     expect(isStorageLocation(value)).toBe(false);
@@ -103,7 +141,13 @@ describe("a value that is not a known location throws", () => {
   });
 
   test("and every known one parses to itself", () => {
-    expect([...STORAGE_LOCATIONS]).toEqual(["public", "prepublish", "promoting"]);
+    expect([...STORAGE_LOCATIONS]).toEqual([
+      "public",
+      "prepublish",
+      "promoting",
+      "migrating",
+      "returning",
+    ]);
     for (const location of STORAGE_LOCATIONS) expect(parseStorageLocation(location)).toBe(location);
   });
 });
@@ -176,6 +220,43 @@ describe("the prefix a server answer names", () => {
     "/",
   ])("one that is not this dataset's (%s) throws", (prefix) => {
     expect(() => objectsPrefixFromServer(ID, prefix)).toThrow(/not this dataset's storage/);
+  });
+});
+
+describe("what may be deleted as an old file of a move", () => {
+  const { source, destination } = migrationRoots(ID);
+
+  test("a key under the dataset's own public root, and no other", () => {
+    expect(() => assertUnderOldRoot(source, objectKey(source, KEY))).not.toThrow();
+    for (const key of [
+      objectKey(destination, KEY),
+      "nm000133/objects/x",
+      "nm000132",
+      "",
+      `${source}archives/../../nm000133/x`,
+      `${source}zarr/%2E%2e/x`,
+      `${source}zarr/./x`,
+      `${source}..`,
+    ]) {
+      expect(() => assertUnderOldRoot(source, key)).toThrow(StorageLocationError);
+    }
+  });
+
+  test("a root that is not one of a move is refused, whatever the key", () => {
+    // @ts-expect-error the staged root is where the files are, and the type says so
+    const staged: OldPublicRoot = destination;
+    // @ts-expect-error a public root is the dataset itself, unless a move names it
+    const plain: OldPublicRoot = publicStorageRoot(ID);
+    expect(plain).toBe(source);
+    for (const bad of [staged, "" as OldPublicRoot, "staging/" as OldPublicRoot]) {
+      expect(() => assertUnderOldRoot(bad, `${bad}objects/x`)).toThrow(StorageLocationError);
+    }
+    // And the delete of staged copies still refuses this root, by type and when it runs.
+    // @ts-expect-error
+    const asStaged: StagedRoot = source;
+    expect(() => assertUnderStagedRoot(asStaged, objectKey(source, KEY))).toThrow(
+      StorageLocationError,
+    );
   });
 });
 

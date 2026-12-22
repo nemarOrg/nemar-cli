@@ -9,20 +9,33 @@
  *
  * Pure: no I/O and no dependency, so the Worker, the CLI and the scripts share it.
  *
- * `promoting` is the one location with two roots. A promotion copies `prepublish/<id>/` to `<id>/`,
- * and the source stays complete until it ends, while the destination may hold any part of the
- * copy. So {@link storageRoot} answers the SOURCE for it, which is right for every reader, and
- * {@link promotionRoots} names both for the code that copies.
+ * Three locations have two roots, because the files are being copied from one to the other:
+ *
+ *  - `promoting`: a publication copies `prepublish/<id>/` to `<id>/`;
+ *  - `migrating`: a private dataset from before `prepublish/` moves from `<id>/` to `prepublish/<id>/`;
+ *  - `returning`: that move is taken back, from `prepublish/<id>/` to `<id>/`.
+ *
+ * The source stays complete until the copy ends, while the destination may hold any part of it. So
+ * {@link storageRoot} answers the SOURCE, which is right for every reader, nothing writes to either
+ * ({@link isBeingMoved}), and {@link promotionRoots} and {@link migrationRoots} name both for the code
+ * that copies.
  *
  * The location says where a dataset is read from, not where everything of it is: a promoted dataset
- * is `public` and its staged copy stays for 14 days. So whoever has to reach everything stored for
- * a dataset (a deletion) takes both roots from {@link allStorageRoots}, whatever the row says.
+ * is `public` and its staged copy stays for 14 days, and a migrated one is `prepublish` while its old
+ * files are still at `<id>/`. So whoever has to reach everything stored for a dataset (a deletion)
+ * takes both roots from {@link allStorageRoots}, whatever the row says.
  *
  * Not dataset storage, and not built here: data-plane URL paths, `staging/`, and the records,
  * logs and job results of compute.
  */
 
-export const STORAGE_LOCATIONS = ["public", "prepublish", "promoting"] as const;
+export const STORAGE_LOCATIONS = [
+  "public",
+  "prepublish",
+  "promoting",
+  "migrating",
+  "returning",
+] as const;
 
 /** What `datasets.storage_location` holds. About where the bytes are, never about visibility. */
 export type StorageLocation = (typeof STORAGE_LOCATIONS)[number];
@@ -35,6 +48,11 @@ export const PREPUBLISH_SEGMENT = "prepublish";
  * missing key 403 to a stranger even in a public prefix, so the object has to exist to prove it.
  */
 export const PREPUBLISH_PROBE_KEY = `${PREPUBLISH_SEGMENT}/access-probe.txt`;
+
+/** The same for one dataset's root: there only while a move back to its public root proves that private. */
+export function accessProbeKey(root: StorageRoot): string {
+  return `${root}access-probe.txt`;
+}
 
 /** The folder of a dataset's stored derivatives, under its root. */
 export const DERIVATIVES_SEGMENT = "nemar-derivatives";
@@ -61,6 +79,19 @@ export function parseStorageLocation(value: unknown): StorageLocation {
   return value;
 }
 
+/** Whether the files are being copied between the two roots, so that nothing may be written to either. */
+export function isBeingMoved(location: StorageLocation): boolean {
+  switch (location) {
+    case "public":
+    case "prepublish":
+      return false;
+    case "promoting":
+    case "migrating":
+    case "returning":
+      return true;
+  }
+}
+
 declare const storageRootBrand: unique symbol;
 
 /**
@@ -78,6 +109,15 @@ declare const stagedRootBrand: unique symbol;
  * type error there. {@link assertUnderStagedRoot} checks the same at run time.
  */
 export type StagedRoot = StorageRoot & { readonly [stagedRootBrand]: true };
+
+declare const oldPublicRootBrand: unique symbol;
+
+/**
+ * `<id>/`, as the place a private dataset is moved away from. Only {@link migrationRoots} produces one. The
+ * one function that deletes there (`old-files.ts`) asks for this type, and {@link assertUnderOldRoot} checks
+ * the same at run time.
+ */
+export type OldPublicRoot = StorageRoot & { readonly [oldPublicRootBrand]: true };
 
 /** One path segment that cannot be read as another prefix of the bucket. */
 const DATASET_ID_SHAPE = /^[a-z]{2}[0-9]{6}$/;
@@ -105,13 +145,15 @@ function prepublishStorageRoot(datasetId: string): StorageRoot {
   return `${PREPUBLISH_SEGMENT}/${checkedId(datasetId)}/` as StorageRoot;
 }
 
-/** The root a dataset is read from. For `promoting`, the source (see the module comment). */
+/** The root a dataset is read from. For one that is being moved, the source (see the module comment). */
 export function storageRoot(datasetId: string, location: StorageLocation): StorageRoot {
   switch (parseStorageLocation(location)) {
     case "public":
+    case "migrating":
       return publicStorageRoot(datasetId);
     case "prepublish":
     case "promoting":
+    case "returning":
       return prepublishStorageRoot(datasetId);
   }
 }
@@ -124,6 +166,17 @@ export function promotionRoots(datasetId: string): {
   return {
     source: prepublishStorageRoot(datasetId) as StagedRoot,
     destination: publicStorageRoot(datasetId),
+  };
+}
+
+/** Both ends of a private dataset's move to `prepublish/`. A move back has them the other way around. */
+export function migrationRoots(datasetId: string): {
+  source: OldPublicRoot;
+  destination: StorageRoot;
+} {
+  return {
+    source: publicStorageRoot(datasetId) as OldPublicRoot,
+    destination: prepublishStorageRoot(datasetId),
   };
 }
 
@@ -186,6 +239,19 @@ export function assertUnderStagedRoot(root: StagedRoot, key: string): void {
   if (!isPrepublishRoot(root) || !key.startsWith(root) || hasDotSegment(key)) {
     throw new StorageLocationError(
       `refused to delete: not a key of the staged copy at ${JSON.stringify(root)}`,
+    );
+  }
+}
+
+/**
+ * Throw unless `root` is one dataset's public root, and `key` is under it and stays there when it is read as a
+ * path. Asked before every delete of a file a private dataset was moved away from. It says nothing of whether
+ * the file may go: that is `old-files.ts`.
+ */
+export function assertUnderOldRoot(root: OldPublicRoot, key: string): void {
+  if (isPrepublishRoot(root) || !key.startsWith(root) || hasDotSegment(key)) {
+    throw new StorageLocationError(
+      `refused to delete: not a key of the old place at ${JSON.stringify(root)}`,
     );
   }
 }
@@ -271,6 +337,19 @@ export function qaPrefix(root: StorageRoot): string {
  */
 export function isStagedObjectsPrefix(prefix: string): boolean {
   return prefix.startsWith(`${PREPUBLISH_SEGMENT}/`);
+}
+
+/**
+ * The objects prefix of the same dataset's other root, without its trailing slash; null for text that is not an
+ * objects prefix of a dataset. A dataset moves between exactly these two.
+ */
+export function otherObjectsPrefix(prefix: string): string | null {
+  const id = new RegExp(`^(?:${PREPUBLISH_SEGMENT}/)?([a-z]{2}[0-9]{6})/objects/?$`).exec(
+    prefix,
+  )?.[1];
+  if (id === undefined) return null;
+  const known = allStorageRoots(id).map(objectsWirePrefix);
+  return known.find((other) => other !== prefix.replace(/\/$/, "")) ?? null;
 }
 
 /**
