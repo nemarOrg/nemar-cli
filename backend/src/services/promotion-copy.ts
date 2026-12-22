@@ -180,6 +180,8 @@ export class PromotionStop extends Error {
     readonly reason: string,
     readonly retry: boolean,
     cause?: unknown,
+    /** Set when the staged file is as long as its key says, and S3 lacks a checksum to verify it by. */
+    readonly uncheckable = false,
   ) {
     super(reason, { cause });
     this.name = "PromotionStop";
@@ -319,6 +321,9 @@ function sameBytes(a: ObjectFacts, b: ObjectFacts): boolean | null {
 
 const UNCHECKABLE =
   "S3 holds no checksum of the staged file that its copy can be compared with, so it cannot be verified";
+
+const uncheckable = (source: ListedObject): PromotionStop =>
+  new PromotionStop("objects", source.key, UNCHECKABLE, false, undefined, true);
 
 /** What became of one object: `held` was right already, `copied` is now, `changed` has to be looked at again. */
 type Settled = "held" | "copied" | "changed";
@@ -536,7 +541,7 @@ async function settleAnnexed(
     const original = await headObject(run.io, source.key);
     if (original === null || original.etag !== source.etag) return "changed";
     if (original.crc64nvme === null) {
-      throw new PromotionStop("objects", source.key, UNCHECKABLE, false);
+      throw uncheckable(source);
     }
   }
   const algorithm = digestOfKey(annexKey)?.algorithm === "SHA256" ? "SHA256" : "CRC64NVME";
@@ -703,7 +708,7 @@ export async function checkAnnexedFiles(
         // One that is gone or another by now is the copying's to look at.
         const source = ask[i] as ListedObject;
         if (found?.etag === source.etag && found.crc64nvme === null) {
-          throw new PromotionStop("objects", source.key, UNCHECKABLE, false);
+          throw uncheckable(source);
         }
       });
     }

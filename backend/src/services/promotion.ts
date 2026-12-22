@@ -537,7 +537,12 @@ export async function promoteForApproval(args: PromotionArgs): Promise<Promotion
       }
     } catch (err) {
       if (err instanceof PromotionStop) {
-        const why = `${err.reason}. It has to be sent again (nemar dataset push, from a clone that has the file) or repaired by an administrator first.`;
+        // A push goes by sizes: it sends a file again that has the wrong one, and finds nothing to do for
+        // one that has the right one.
+        const first = err.uncheckable
+          ? "Sending it again with nemar dataset push does not help, because it is there in full: a NEMAR administrator has to store it again with a CRC64NVME checksum (section 9 of .context/sts-policy-canary-runbook.md)."
+          : "It has to be sent again first: nemar dataset push, from a clone that has the file.";
+        const why = `${err.reason}. ${first}`;
         return refusal(datasetId, 409, "promotion_file_not_right", why, err.key);
       }
       const why = err instanceof Error ? err.message : String(err);
