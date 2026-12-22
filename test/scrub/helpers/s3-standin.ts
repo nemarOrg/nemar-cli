@@ -316,6 +316,9 @@ const nextVersionId = () => `standin-v${++counter}`;
 const md5 = (data: Uint8Array) => createHash("md5").update(data).digest();
 const md5hex = (data: Uint8Array) => md5(data).toString("hex");
 
+/** The order S3 lists keys in: by the bytes of their UTF-8, which is not JavaScript's order of strings. */
+const byBytes = (a: string, b: string): number => Buffer.compare(Buffer.from(a), Buffer.from(b));
+
 function xmlEscape(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
@@ -859,7 +862,7 @@ export function startS3Standin(
             .filter((s) => s.startsWith(`${bucket}/${prefix}`))
             .map((s) => s.slice(bucket.length + 1))
             .filter((k) => current(bucket, k) !== undefined)
-            .sort();
+            .sort(byBytes);
           const delimiter = q.get("delimiter");
           if (delimiter) {
             // One page of everything: a test's bucket is small, and no caller pages a folded listing.
@@ -885,7 +888,7 @@ export function startS3Standin(
             );
           }
           const token = q.get("continuation-token") ?? q.get("start-after");
-          const startAt = token ? all.findIndex((k) => k > token) : 0;
+          const startAt = token ? all.findIndex((k) => byBytes(k, token) > 0) : 0;
           const page = startAt < 0 ? [] : all.slice(startAt, startAt + limit);
           const truncated = startAt >= 0 && startAt + limit < all.length;
           const contents = page
@@ -905,7 +908,7 @@ export function startS3Standin(
           const flat: Array<{ key: string; v: StoredVersion; latest: boolean }> = [];
           for (const s of [...store.keys()]
             .filter((s) => s.startsWith(`${bucket}/${prefix}`))
-            .sort()) {
+            .sort(byBytes)) {
             const k = s.slice(bucket.length + 1);
             [...versionsOf(bucket, k)].reverse().forEach((v, i) => {
               flat.push({ key: k, v, latest: i === 0 });
@@ -923,7 +926,7 @@ export function startS3Standin(
                 ? idx + 1
                 : Math.max(
                     0,
-                    flat.findIndex((e) => e.key > keyMarker),
+                    flat.findIndex((e) => byBytes(e.key, keyMarker) > 0),
                   );
           }
           const page = flat.slice(startAt, startAt + limit);

@@ -28,6 +28,8 @@ import {
   startPromotedWorld,
   text,
 } from "../backend/test/helpers/promoted-dataset";
+import { assertPurgeable, groupsOf } from "../scripts/prepublish-purge";
+import { type StagedRoot, StorageLocationError, promotionRoots } from "../shared/storage-location";
 import { type RefusingProxy, startRefusingProxy } from "./helpers/refusing-proxy";
 import { toolOrFail } from "./scrub/helpers/require-tools";
 
@@ -96,25 +98,27 @@ afterEach(() => {
 const saveDb = (nth?: number) =>
   writeFileSync(join(home, nth === undefined ? "db.sqlite" : `db-${nth}.sqlite`), w.db.serialize());
 
+/** The whole environment of a child: dummy keys, the stand-ins, and a proxy that refuses the rest. */
+const childEnv = (): Record<string, string> => ({
+  PATH: `${join(home, "bin")}:${dirname(AWS ?? "/usr/bin/aws")}:/usr/bin:/bin`,
+  HOME: home,
+  TMPDIR: home,
+  NO_COLOR: "1",
+  AWS_ACCESS_KEY_ID: "ASIATESTDUMMY000001",
+  AWS_SECRET_ACCESS_KEY: SECRET,
+  AWS_SESSION_TOKEN: "dummy-session-token",
+  AWS_EC2_METADATA_DISABLED: "true",
+  AWS_MAX_ATTEMPTS: "1",
+  NEMAR_TEST_S3_ENDPOINT: w.s3.url,
+  NEMAR_TEST_GITHUB_API: w.githubUrl,
+  ...proxy.env,
+});
+
 async function purge(args: string[], extra: Record<string, string> = {}) {
   if (!existsSync(join(home, "db.sqlite"))) saveDb();
   const proc = Bun.spawn({
     cmd: [process.execPath, "run", SCRIPT, ...args],
-    env: {
-      PATH: `${join(home, "bin")}:${dirname(AWS ?? "/usr/bin/aws")}:/usr/bin:/bin`,
-      HOME: home,
-      TMPDIR: home,
-      NO_COLOR: "1",
-      AWS_ACCESS_KEY_ID: "ASIATESTDUMMY000001",
-      AWS_SECRET_ACCESS_KEY: SECRET,
-      AWS_SESSION_TOKEN: "dummy-session-token",
-      AWS_EC2_METADATA_DISABLED: "true",
-      AWS_MAX_ATTEMPTS: "1",
-      NEMAR_TEST_S3_ENDPOINT: w.s3.url,
-      NEMAR_TEST_GITHUB_API: w.githubUrl,
-      ...proxy.env,
-      ...extra,
-    },
+    env: { ...childEnv(), ...extra },
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
@@ -173,6 +177,55 @@ test("a test's seam that is not on loopback, or only one of the two, is refused"
     expect((await purge([ID, "--execute"], extra as Record<string, string>)).exitCode).toBe(2);
   }
   expect(w.s3.log).toEqual([]);
+});
+
+describe("what the script may delete, and in which groups", () => {
+  const { source, destination } = promotionRoots(ID);
+  const odd = `${source}archives/../../../nm098700/x`;
+
+  test("a name with a dot segment only when it begins with this root as written, and is hidden", () => {
+    expect(() => assertPurgeable(source, `${source}zarr/x`, new Set())).not.toThrow();
+    expect(() => assertPurgeable(source, odd, new Set([odd]))).not.toThrow();
+    expect(() => assertPurgeable(source, odd, new Set())).toThrow(StorageLocationError);
+    expect(() => assertPurgeable(source, odd, new Set([`${source}zarr/x`]))).toThrow();
+    for (const other of [
+      `prepublish/nm098766/../${ID}/x`,
+      `${destination}zarr/../x`,
+      `x/../${source}y`,
+      `prepublish/${ID}`,
+      `${destination}zarr/x`,
+    ]) {
+      expect(() => assertPurgeable(source, other, new Set([other])), other).toThrow();
+    }
+    const cast = destination as unknown as StagedRoot;
+    const theirs = `${destination}zarr/../x`;
+    expect(() => assertPurgeable(cast, theirs, new Set([theirs]))).toThrow();
+  });
+
+  test("a group is one stretch of names in S3's order, whatever order the listing came in", () => {
+    // Two pages of a listing, each with its versions first and its markers after them.
+    const name = (i: number) => `${source}zarr/${String(i).padStart(3, "0")}`;
+    const page = (first: number) => [
+      ...Array.from({ length: 60 }, (_, i) => ({ key: name(first + i * 2), versionId: "v" })),
+      ...Array.from({ length: 60 }, (_, i) => ({ key: name(first + i * 2 + 1), versionId: "m" })),
+    ];
+    const listed = [
+      ...page(0),
+      ...page(120),
+      { key: `${source}zarr/\u{1f600}`, versionId: "v" },
+      { key: `${source}zarr/\uff5e`, versionId: "m" },
+    ];
+    const current = listed
+      .filter((v) => v.versionId === "v")
+      .map(({ key }) => ({ key, size: 1, etag: '"x"', lastModified: 0 }));
+    const groups = groupsOf(listed, current);
+    const inOrder = groups.flatMap((group) => group.refs.map((ref) => ref.key));
+    const bytes = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
+    expect(inOrder).toEqual(listed.map((v) => v.key).sort(bytes));
+    expect(inOrder.at(-1)).toBe(`${source}zarr/\u{1f600}`);
+    expect(groups.map((group) => group.files.length)).toEqual([50, 50, 21]);
+    expect(groups.map((group) => group.after)).toEqual([null, name(98), name(198)]);
+  });
 });
 
 describe.skipIf(!awsInstalled)("with the aws command", () => {
@@ -326,27 +379,91 @@ describe.skipIf(!awsInstalled)("with the aws command", () => {
     expect(stored()).toEqual([]);
   });
 
+  /** Another dataset's file, and a name under this one's root that a URL parser takes for it. */
+  const THEIRS = `nm098700/${DATA}`;
+  const ODD = () => `${from}archives/../../../${THEIRS}`;
+  const expectTheirsUntouched = () => {
+    expect(w.s3.versions(BUCKET, THEIRS)).toHaveLength(1);
+    expect(w.read(THEIRS)).toBe("a recording");
+    expect(w.s3.log.filter((e) => e.key.startsWith("nm098700"))).toEqual([]);
+  };
+
   test.each([
-    ["now", (key: string) => w.s3.putObject(BUCKET, key, text("a recording"))],
+    ["a name NEMAR stores nothing under", "unexpected", ODD],
     [
-      "in an old version",
-      (key: string) => {
-        w.s3.putObject(BUCKET, key, text("a recording"));
-        w.s3.putDeleteMarker(BUCKET, key);
-      },
+      "a data file's name that no request can carry",
+      "unaddressable",
+      () => `${from}objects/VURL--http://example.org/x/../y/b.edf`,
     ],
-  ])(
-    "a name NEMAR stores nothing under, %s: refused, and nothing else is touched",
-    async (_n, put) => {
-      const other = `nm098700/${DATA}`;
-      w.s3.putObject(BUCKET, other, text("a recording"));
-      const key = `${from}archives/../../../${other}`;
-      put(key);
-      await expectRefused([ID, "--execute"], `unexpected: ${key}`);
-      expect(w.s3.log.filter((e) => e.key.startsWith("nm098700"))).toEqual([]);
-      expect(w.s3.versions(BUCKET, other)).toHaveLength(1);
-    },
-  );
+  ])("%s, not hidden: refused, and nothing is touched", async (_n, because, key) => {
+    w.s3.putObject(BUCKET, THEIRS, text("a recording"));
+    w.s3.putObject(BUCKET, key(), text("a recording"));
+    await expectRefused([ID, "--execute"], `${because}: ${key()}`);
+    expectTheirsUntouched();
+  });
+
+  test("the way out: hidden by section 9 of the runbook, its versions go with the rest", async () => {
+    w.s3.putObject(BUCKET, THEIRS, text("a recording"));
+    // Two versions of it, and a name like it under another staged root.
+    w.s3.putObject(BUCKET, ODD(), text("older"));
+    w.s3.putObject(BUCKET, ODD(), text("a recording"));
+    const neighbor = `prepublish/nm098766/archives/../../../${THEIRS}`;
+    w.s3.putObject(BUCKET, neighbor, text("a recording"));
+    await expectRefused([ID, "--execute"], `unexpected: ${ODD()}`);
+
+    // Section 9's own command, with the real aws: the name goes in the body.
+    const names = join(home, "one-name.json");
+    writeFileSync(names, JSON.stringify({ Objects: [{ Key: ODD() }] }));
+    // Not spawnSync: the stand-in answers from this process.
+    const hide = Bun.spawn(
+      ["aws", "s3api", "delete-objects", "--bucket", BUCKET, "--delete", `file://${names}`],
+      {
+        env: { ...childEnv(), AWS_ENDPOINT_URL_S3: w.s3.url, AWS_DEFAULT_REGION: "us-east-2" },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    const [said, problem] = await Promise.all([
+      new Response(hide.stdout).text(),
+      new Response(hide.stderr).text(),
+    ]);
+    expect(await hide.exited, problem).toBe(0);
+    expect(JSON.parse(said).Deleted).toMatchObject([{ Key: ODD() }]);
+    expect(w.s3.current(BUCKET, ODD())).toBeUndefined();
+    expect(w.s3.versions(BUCKET, ODD())).toHaveLength(3);
+    w.s3.log.length = 0;
+
+    const dry = await purge([ID]);
+    expect(dry.exitCode, dry.all).toBe(0);
+    expect(deletes()).toEqual([]);
+    const done = await purge([ID, "--execute"]);
+    expect(done.exitCode, done.all).toBe(0);
+    expect(done.all).toContain(`Done: nothing is left under ${from}`);
+    expect(stored()).toEqual([]);
+    expect(w.s3.versions(BUCKET, ODD())).toEqual([]);
+    // By version id, each under this root as it is written.
+    const items = deletes().flatMap((e) => e.items ?? []);
+    expect(items.filter((i) => !i.versionId || !i.key.startsWith(from))).toEqual([]);
+    expect(items.filter((i) => i.key === ODD())).toHaveLength(3);
+    expect(w.read(neighbor)).toBe("a recording");
+    expectTheirsUntouched();
+  });
+
+  test("names S3 sorts by their bytes: each group is checked against its own stretch of the public side", async () => {
+    // JavaScript puts the second before the first; S3, by UTF-8, the other way round.
+    const names = ["\uff5e", "\u{1f600}"].flatMap((first) =>
+      Array.from({ length: 40 }, (_, i) => `zarr/${first}-${String(i).padStart(2, "0")}`),
+    );
+    for (const [i, name] of names.entries()) {
+      for (const root of [from, to]) w.s3.putObject(BUCKET, `${root}${name}`, text(`${i}`));
+      w.date(`${from}${name}`, Date.now() - 20 * DAY);
+      w.date(`${to}${name}`, Date.now() - 16 * DAY);
+    }
+    const run = await purge([ID, "--execute"]);
+    expect(run.exitCode, run.all).toBe(0);
+    expect(stored()).toEqual([]);
+    expect(deletes()).toHaveLength(2);
+  });
 
   test("a version S3 refuses to delete: it is said, and it is not called done", async () => {
     const key = `${from}${DATA}`;

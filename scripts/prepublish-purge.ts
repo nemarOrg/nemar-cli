@@ -14,7 +14,7 @@
  * it. ONE THAT HAS NONE REFUSES THE WHOLE RUN; nothing is deleted then.
  *
  * What is deleted is the list of versions made BEFORE the files were checked, by version id. So a file that
- * arrives meanwhile is not in it, and stays. Every file is checked before the first delete, and again in
+ * arrives meanwhile is not in it, and stays. A name that only a delete marker is left of needs no public file. Every file is checked before the first delete, and again in
  * groups, each right before its own versions go: when a public file has gone or changed since, it stops there. Nothing here is ever locked, and no lock is bypassed. It is done
  * only when a listing of versions shows none.
  *
@@ -46,6 +46,7 @@ import {
   type StagedRoot,
   assertUnderStagedRoot,
   hasDotSegment,
+  isPrepublishRoot,
   promotionRoots,
 } from "../shared/storage-location.js";
 import { parseWranglerJson } from "./lib/wrangler-json.js";
@@ -142,7 +143,7 @@ interface Problem {
  * Some of the staged files, in key order, with every version and marker of theirs and of the names between
  * them. `after` is the last staged file before them. A group is checked and then deleted before the next one.
  */
-interface Group {
+export interface Group {
   files: ListedObject[];
   after: string | null;
   refs: VersionRef[];
@@ -159,8 +160,15 @@ async function listStaged(io: S3Io, root: StagedRoot): Promise<ListedObject[]> {
   }
 }
 
-/** The versions in groups of at most {@link FILES_AT_ONCE} current files, and of one request's worth. */
-function groupsOf(versions: readonly PrefixEntry[], staged: readonly ListedObject[]): Group[] {
+/**
+ * The versions in groups of at most {@link FILES_AT_ONCE} current files, and of one request's worth. Sorted as
+ * S3 sorts names, by their bytes, because a listing of versions has each page's markers after its versions: so
+ * a group is one stretch of names, and what is listed of the public side for it is that stretch.
+ */
+export function groupsOf(
+  versions: ReadonlyArray<Pick<PrefixEntry, "key" | "versionId">>,
+  staged: readonly ListedObject[],
+): Group[] {
   const files = new Map(staged.map((file) => [file.key, file]));
   const refsOf = new Map<string, VersionRef[]>();
   for (const { key, versionId } of versions) {
@@ -170,33 +178,42 @@ function groupsOf(versions: readonly PrefixEntry[], staged: readonly ListedObjec
   }
   const groups: Group[] = [];
   let group: Group = { files: [], after: null, refs: [] };
-  // S3 lists versions in key order, so a group is one stretch of it.
-  for (const [key, refs] of refsOf) {
+  for (const key of [...refsOf.keys()].sort((a, b) =>
+    Buffer.compare(Buffer.from(a), Buffer.from(b)),
+  )) {
     if (group.files.length === FILES_AT_ONCE || group.refs.length >= DELETE_BATCH_MAX) {
       groups.push(group);
       group = { files: [], after: group.files.at(-1)?.key ?? group.after, refs: [] };
     }
     const file = files.get(key);
     if (file) group.files.push(file);
-    for (const ref of refs) group.refs.push(ref);
+    for (const ref of refsOf.get(key) ?? []) group.refs.push(ref);
   }
   groups.push(group);
   return groups;
 }
 
 /**
- * What the groups do not judge: a file that was current when the versions were listed and is not now, and an
- * old version under a name nobody stores a file under.
+ * A file that was current when the versions were listed and is not now, which the groups do not judge. One
+ * that is hidden, its latest version a delete marker, needs nobody's answer, whatever its name.
  */
-function unlisted(versions: readonly PrefixEntry[], groups: readonly Group[]): Problem[] {
+function vanished(versions: readonly PrefixEntry[], groups: readonly Group[]): Problem[] {
   const judged = new Set(groups.flatMap((group) => group.files.map((file) => file.key)));
-  const found = new Map<string, Problem>();
-  for (const { key, kind, isLatest } of versions) {
-    if (judged.has(key)) continue;
-    if (hasDotSegment(key)) found.set(key, { key, because: "unexpected" });
-    else if (kind === "version" && isLatest) found.set(key, { key, because: "not checked" });
-  }
-  return [...found.values()];
+  return versions
+    .filter(({ key, kind, isLatest }) => kind === "version" && isLatest && !judged.has(key))
+    .map(({ key }) => ({ key, because: "not checked" }));
+}
+
+/**
+ * Throw unless the versions of `key` may be deleted here: it is a key of the staged copy as
+ * `assertUnderStagedRoot` has it, or its name is one no path can carry, and then it has to begin with this very
+ * root as it is written, and to be hidden. That is enough for a delete by version id, which names its keys in
+ * the request's body, where nothing resolves them; it would not be for one that names a key in its path.
+ */
+export function assertPurgeable(root: StagedRoot, key: string, hidden: ReadonlySet<string>): void {
+  if (hasDotSegment(key) && isPrepublishRoot(root) && key.startsWith(root) && hidden.has(key))
+    return;
+  assertUnderStagedRoot(root, key);
 }
 
 function sayProblems(problems: readonly Problem[]): void {
@@ -272,7 +289,7 @@ async function purge(options: Options, ctx: S3Ctx, credentials: CredentialSource
     });
   };
 
-  const problems: Problem[] = unlisted(versions, groups);
+  const problems: Problem[] = vanished(versions, groups);
   for (const group of groups) problems.push(...(await problemsOf(group)));
   if (problems.length > 0) {
     sayProblems(problems);
@@ -294,6 +311,9 @@ async function purge(options: Options, ctx: S3Ctx, credentials: CredentialSource
 
   // Once more: checking many files takes a while.
   await assertDeletable();
+  const hidden = new Set(
+    versions.filter((v) => v.kind === "marker" && v.isLatest).map((v) => v.key),
+  );
   let deleted = 0;
   const failed: string[] = [];
   for (const group of groups) {
@@ -306,7 +326,7 @@ async function purge(options: Options, ctx: S3Ctx, credentials: CredentialSource
       );
       return EXIT.remainder;
     }
-    for (const { key } of group.refs) assertUnderStagedRoot(roots.source, key);
+    for (const { key } of group.refs) assertPurgeable(roots.source, key, hidden);
     const words = await deleteVersions(ctx, group.refs, false, 1);
     failed.push(...words);
     deleted += group.refs.length - words.length;
