@@ -8,24 +8,36 @@
  * finished 14 days ago, the look for late files is done and kept nothing, and origin's git-annex branch
  * sends its clones to the public root.
  *
- * OF EACH FILE ({@link whyKept}): its public counterpart is there and answers for it. An `archives/` zip needs
- * none, because a promotion never copies one. A file that nothing answers for stays.
+ * OF EACH FILE ({@link judgeStaged}): its public counterpart is there and answers for it. An `archives/` zip
+ * needs none, because a promotion never copies one. A file that nothing answers for stays, and so does one
+ * whose name NEMAR stores nothing under. The public files are listed anew for each group of files, just
+ * before the group is judged, so that one that has gone since is missed for no longer than a group takes.
  *
  * Every question is asked anew when it is needed, and an answer that is missing or cannot be read is an error
  * or a "no", never a "yes". Messages carry no key.
  */
 
+import { isVersionTag } from "../../../shared/contract/version.js";
 import {
   type StagedRoot,
   type StorageRoot,
   annexMarkerKey,
+  archiveObjectKey,
   archivesPrefix,
   assertUnderStagedRoot,
+  legacyArchiveObjectKey,
   objectsPrefix,
   parseStorageLocation,
 } from "../../../shared/storage-location.js";
 import { type AnnexedDataset, checkPublicPlace } from "./annex-repoint.js";
-import { hasDataFiles, listRange, matchesKey, sameBytes, sameMd5 } from "./promotion-copy.js";
+import {
+  hasDataFiles,
+  isExpectedName,
+  listRange,
+  matchesKey,
+  sameBytes,
+  sameMd5,
+} from "./promotion-copy.js";
 import {
   type ListedObject,
   type S3Io,
@@ -120,7 +132,7 @@ export async function recordedPlace(
 
 // --- Of each file -----------------------------------------------------------------------------------
 
-/** What is wrong with the public counterpart of a staged file that stays. */
+/** Why a staged file stays: what is wrong with its public counterpart, or with its own name. */
 export type KeptBecause =
   /** There is none. */
   | "missing"
@@ -129,47 +141,60 @@ export type KeptBecause =
   /** It is a data file without the archival lock. */
   | "unlocked"
   /** It is a data file, and S3 states no checksum that shows it is the right one. */
-  | "unverified";
+  | "unverified"
+  /** Its name is not one NEMAR stores a file under, so nothing is asked about it. */
+  | "unexpected";
 
-/** A page of the staged copy with the public files of the same names. */
-export interface StagedPage {
-  objects: ListedObject[];
-  /** The public files, by the staged ones' keys. */
-  counterparts: Map<string, ListedObject>;
-  more: boolean;
-}
+/**
+ * What is to become of a staged file: null when it may be deleted, a reason when it stays, and `gone` when
+ * it is not the one that was listed any more, which says nothing of its public one: neither kept nor deleted.
+ */
+export type Verdict = KeptBecause | "gone" | null;
 
-/** The staged files after `after`, in key order. A listing that fails throws: it is never an empty one. */
-export async function stagedPage(
+/** Files judged against one listing of the public side, and deleted before the next. */
+export const FILES_AT_ONCE = 50;
+
+/** The public files of the same names as some staged ones, by the staged ones' keys, as they are now. */
+async function counterpartsOf(
   io: S3Io,
   { source, destination }: PromotedRoots,
+  group: readonly ListedObject[],
   after: string | null,
-): Promise<StagedPage> {
-  const page = await listObjectsAfter(io, source, after);
-  const last = page.objects.at(-1);
+): Promise<Map<string, ListedObject>> {
   const name = (key: string) => key.slice(source.length);
-  const there =
-    last === undefined
-      ? new Map<string, ListedObject>()
-      : await listRange(io, destination, after === null ? null : name(after), name(last.key), "");
-  const counterparts = new Map<string, ListedObject>();
-  for (const { key } of page.objects) {
-    const found = there.get(name(key));
-    if (found) counterparts.set(key, found);
-  }
-  return { objects: page.objects, counterparts, more: page.more };
+  const last = group.at(-1);
+  if (last === undefined) return new Map();
+  const there = await listRange(
+    io,
+    destination,
+    after === null ? null : name(after),
+    name(last.key),
+    "",
+  );
+  const found = group.flatMap((staged): Array<[string, ListedObject]> => {
+    const counterpart = there.get(name(staged.key));
+    return counterpart === undefined ? [] : [[staged.key, counterpart]];
+  });
+  return new Map(found);
+}
+
+/** Whether a key under `archives/` is one of the two names an archive has. */
+function isArchiveName(source: StagedRoot, key: string): boolean {
+  const tag = /(v[^/_]*)\.zip$/.exec(key.slice(archivesPrefix(source).length))?.[1];
+  if (tag === undefined || !isVersionTag(tag)) return false;
+  return key === archiveObjectKey(source, tag) || key === legacyArchiveObjectKey(source, tag);
 }
 
 /**
- * Why a staged data file has to stay. Its public one has to carry the archival lock, and S3 has to state a
- * checksum that shows its bytes: the digest in its key, or the same checksum as the staged file's. A
- * promotion copies nothing it cannot compare, so a pair that cannot be compared is not one it left.
+ * A staged data file. Its public one has to carry the archival lock, and S3 has to state a checksum that
+ * shows its bytes: the digest in its key, or the same checksum as the staged file's. A promotion copies
+ * nothing it cannot compare, so a pair that cannot be compared is not one it left.
  */
-async function whyDataFileKept(
+async function judgeDataFile(
   io: S3Io,
   { source, destination }: PromotedRoots,
   staged: ListedObject,
-): Promise<KeptBecause | null> {
+): Promise<Verdict> {
   const copy = await headObject(io, `${destination}${staged.key.slice(source.length)}`);
   if (copy === null) return "missing";
   if (copy.size !== staged.size) return "differs";
@@ -177,31 +202,26 @@ async function whyDataFileKept(
   let same = matchesKey(staged.key.slice(objectsPrefix(source).length), copy);
   if (same === null) {
     const original = await headObject(io, staged.key);
-    same = original === null ? null : sameBytes(copy, original);
+    if (original?.etag !== staged.etag) return "gone";
+    same = sameBytes(copy, original);
   }
   return same === null ? "unverified" : same ? null : "differs";
 }
 
 /**
- * Why a staged file has to stay, or null when it may be deleted. `counterpart` is its public file as just
- * listed; a deleted one is not listed, so it is no counterpart.
+ * A staged file of any other folder but `archives/`.
  *
- * Outside `objects/` the publication writes files anew, so a public one written after the promotion ended,
- * and after the staged one, counts whatever it holds. Any other has to have the same size and the same
- * bytes; when S3 states nothing to compare, it has to be newer than the staged one, as a copy of it is.
+ * The publication writes such files anew, so a public one written after the promotion ended, and after the
+ * staged one, counts whatever it holds. Any other has to have the same size and the same bytes; when S3
+ * states nothing to compare, it has to be newer than the staged one, as a copy of it is.
  */
-export async function whyKept(
+async function judgeOther(
   io: S3Io,
-  roots: PromotedRoots,
+  { source, destination }: PromotedRoots,
   finishedAt: number,
   staged: ListedObject,
-  counterpart: ListedObject | undefined,
-): Promise<KeptBecause | null> {
-  const { source, destination } = roots;
-  if (staged.key.startsWith(archivesPrefix(source))) return null;
-  if (counterpart === undefined) return "missing";
-  if (staged.key.startsWith(objectsPrefix(source))) return whyDataFileKept(io, roots, staged);
-
+  counterpart: ListedObject,
+): Promise<Verdict> {
   const newer = counterpart.lastModified > staged.lastModified;
   // The whole second the row names may still have been before the end.
   if (newer && counterpart.lastModified >= finishedAt + 1000) return null;
@@ -210,9 +230,44 @@ export async function whyKept(
   const copy = await headObject(io, `${destination}${staged.key.slice(source.length)}`);
   if (copy === null) return "missing";
   const original = await headObject(io, staged.key);
-  if (original === null || copy.size !== original.size) return "differs";
+  if (original?.etag !== staged.etag) return "gone";
+  if (copy.size !== original.size) return "differs";
   const same = sameBytes(copy, original);
   return same === true || (same === null && newer) ? null : "differs";
+}
+
+/** Runs `work` for each of some files, and answers in their order. */
+export type ForEachFile = <T>(
+  files: readonly ListedObject[],
+  work: (file: ListedObject) => Promise<T>,
+) => Promise<T[]>;
+
+/**
+ * What is to become of each of a group of staged files, in key order, `after` being the staged key before the
+ * first. It lists their public ones first. A deleted public file is not listed, so it is no counterpart; a
+ * listing that fails throws.
+ */
+export async function judgeStaged(
+  io: S3Io,
+  roots: PromotedRoots,
+  finishedAt: number,
+  group: readonly ListedObject[],
+  after: string | null,
+  forEachFile: ForEachFile,
+): Promise<Verdict[]> {
+  const { source } = roots;
+  const counterparts = await counterpartsOf(io, roots, group, after);
+  return forEachFile(group, async (staged): Promise<Verdict> => {
+    if (!isExpectedName(source, staged.key)) return "unexpected";
+    if (staged.key.startsWith(archivesPrefix(source))) {
+      return isArchiveName(source, staged.key) ? null : "unexpected";
+    }
+    const counterpart = counterparts.get(staged.key);
+    if (counterpart === undefined) return "missing";
+    return staged.key.startsWith(objectsPrefix(source))
+      ? judgeDataFile(io, roots, staged)
+      : judgeOther(io, roots, finishedAt, staged, counterpart);
+  });
 }
 
 // --- The delete ---------------------------------------------------------------------------------------
@@ -220,7 +275,7 @@ export async function whyKept(
 /**
  * Take one staged file out of sight, if it is still the one that was listed; false when it is not. A plain
  * delete: the version stays until the lifecycle rule on `prepublish/` expires it. A key that is not under
- * the staged root throws before any request.
+ * the staged root, or would not stay there as a path, throws before any request.
  */
 export async function deleteStagedFile(
   io: S3Io,

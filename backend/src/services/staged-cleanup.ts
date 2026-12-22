@@ -28,17 +28,18 @@ import { isExactProduction } from "./repull-switches.js";
 import { type ListedObject, listObjectsAfter } from "./s3-object-copy.js";
 import { s3OptionsFromEnv } from "./s3.js";
 import {
+  FILES_AT_ONCE,
   GRACE_PERIOD,
   type KeptBecause,
   type PromotedRoots,
   type Standing,
+  type Verdict,
   deleteStagedFile,
   finishedAtMs,
+  judgeStaged,
   promotedDataset,
   recordedPlace,
-  stagedPage,
   standingSql,
-  whyKept,
   whyNotDeletable,
 } from "./staged-copy.js";
 import { notifyStoragePolicyAlert } from "./storage-policy-alert.js";
@@ -55,9 +56,6 @@ export const CLEANUP_LIMITS: Pick<CopyLimits, "callMs" | "requests" | "inFlight"
   requests: 1000,
   inFlight: 6,
 };
-
-/** Files checked, and then deleted, between two looks at the dataset's own conditions. */
-const FILES_AT_ONCE = 50;
 
 /** Whether the job deletes. Only for exactly "1". */
 export function stagedCleanupEnabled(env: Pick<Bindings, "PREPUBLISH_CLEANUP_ENABLED">): boolean {
@@ -262,19 +260,24 @@ async function goThrough(
 
   let done = false;
   while (!done && !run.spent) {
-    const page = await stagedPage(run.io, roots, at.after);
+    const page = await listObjectsAfter(run.io, roots.source, at.after);
     let next = 0;
     while (next < page.objects.length && !run.spent) {
       run.moved = true;
       const group = page.objects.slice(next, next + FILES_AT_ONCE);
-      const verdicts = await eachOf(turn, group, (file) =>
-        whyKept(run.io, roots, finishedAt, file, page.counterparts.get(file.key)),
+      const verdicts = await judgeStaged(
+        run.io,
+        roots,
+        finishedAt,
+        group,
+        at.after,
+        (files, work) => eachOf(turn, files, work),
       );
       const answered: ListedObject[] = [];
       group.forEach((file, i) => {
-        const because = verdicts[i] as KeptBecause | null;
-        if (because === null) answered.push(file);
-        else keep(at.kept, file, because);
+        const verdict = verdicts[i] as Verdict;
+        if (verdict === null) answered.push(file);
+        else if (verdict !== "gone") keep(at.kept, file, verdict);
       });
       const gone = deleting ? await deleteAnswered(turn, answered) : answered;
       const bytes = gone.reduce((sum, file) => sum + file.size, 0);
@@ -317,7 +320,7 @@ async function goThrough(
     return;
   }
   if (at.kept.count === 0) {
-    // Written, or written again, since it was listed: the next run begins at the start.
+    // Written, or written again, since it was listed, or gone: the next run begins at the start.
     result.unfinished += 1;
     await saveTurn(env.DB, datasetId, { progress: null, kept: null });
     return;

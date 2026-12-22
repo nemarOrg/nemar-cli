@@ -286,16 +286,67 @@ describe.skipIf(!awsInstalled)("with the aws command", () => {
   test("a file that arrives after the versions were listed stays, and it is not called done", async () => {
     w.s3.beforeOp(
       "HeadObject",
-      () => w.s3.putObject(BUCKET, `${from}archives/late.zip`, text("late")),
+      () => w.s3.putObject(BUCKET, `${from}archives/v9.9.9.zip`, text("late")),
       w.s3.opCount("HeadObject") + 1,
     );
     const run = await purge([ID, "--execute"]);
     expect(run.exitCode, run.all).toBe(5);
     expect(run.all).toContain("NOT DONE");
     expect(run.all).not.toContain("Done:");
-    expect(w.read(`${from}archives/late.zip`)).toBe("late");
+    expect(w.read(`${from}archives/v9.9.9.zip`)).toBe("late");
     expect(stored()).toHaveLength(1);
   });
+
+  test("a public file that goes after the first deletes: it stops there, and says so", async () => {
+    // Ordinary uploads: one ETag at both places, so that nothing but the listing says it is there.
+    const names = Array.from({ length: 80 }, (_, i) => `zarr/chunk-${String(i).padStart(2, "0")}`);
+    for (const [i, name] of names.entries()) {
+      for (const root of [from, to]) w.s3.putObject(BUCKET, `${root}${name}`, text(`${i}`));
+      w.date(`${from}${name}`, Date.now() - 20 * DAY);
+      w.date(`${to}${name}`, Date.now() - 16 * DAY);
+    }
+    const last = names.at(-1) as string;
+    w.s3.beforeOp(
+      "DeleteObjects",
+      () => w.s3.putDeleteMarker(BUCKET, `${to}${last}`),
+      w.s3.opCount("DeleteObjects") + 1,
+    );
+    const run = await purge([ID, "--execute"]);
+    expect(run.exitCode, run.all).toBe(5);
+    expect(run.all).toContain(`missing: ${from}${last}`);
+    expect(run.all).toContain("STOPPED PARTWAY");
+    expect(run.all).toContain("50 version(s) and marker(s) were deleted");
+    expect(run.all).not.toContain("nothing was deleted");
+    expect(run.all).not.toContain("Done:");
+    expect(deletes()).toHaveLength(1);
+    expect(w.read(`${from}${last}`)).toBe("79");
+    // Back again, and the next run goes through.
+    w.s3.putObject(BUCKET, `${to}${last}`, text("79"));
+    expect((await purge([ID, "--execute"])).exitCode).toBe(0);
+    expect(stored()).toEqual([]);
+  });
+
+  test.each([
+    ["now", (key: string) => w.s3.putObject(BUCKET, key, text("a recording"))],
+    [
+      "in an old version",
+      (key: string) => {
+        w.s3.putObject(BUCKET, key, text("a recording"));
+        w.s3.putDeleteMarker(BUCKET, key);
+      },
+    ],
+  ])(
+    "a name NEMAR stores nothing under, %s: refused, and nothing else is touched",
+    async (_n, put) => {
+      const other = `nm098700/${DATA}`;
+      w.s3.putObject(BUCKET, other, text("a recording"));
+      const key = `${from}archives/../../../${other}`;
+      put(key);
+      await expectRefused([ID, "--execute"], `unexpected: ${key}`);
+      expect(w.s3.log.filter((e) => e.key.startsWith("nm098700"))).toEqual([]);
+      expect(w.s3.versions(BUCKET, other)).toHaveLength(1);
+    },
+  );
 
   test("a version S3 refuses to delete: it is said, and it is not called done", async () => {
     const key = `${from}${DATA}`;

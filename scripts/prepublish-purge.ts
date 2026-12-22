@@ -14,7 +14,8 @@
  * it. ONE THAT HAS NONE REFUSES THE WHOLE RUN; nothing is deleted then.
  *
  * What is deleted is the list of versions made BEFORE the files were checked, by version id. So a file that
- * arrives meanwhile is not in it, and stays. Nothing here is ever locked, and no lock is bypassed. It is done
+ * arrives meanwhile is not in it, and stays. Every file is checked before the first delete, and again in
+ * groups, each right before its own versions go: when a public file has gone or changed since, it stops there. Nothing here is ever locked, and no lock is bypassed. It is done
  * only when a listing of versions shows none.
  *
  * Without --execute it reads and deletes nothing.
@@ -23,27 +24,41 @@
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { recordPublicPlace } from "../backend/src/services/annex-repoint.js";
-import type { S3Io } from "../backend/src/services/s3-object-copy.js";
 import {
+  type ListedObject,
+  type S3Io,
+  listObjectsAfter,
+} from "../backend/src/services/s3-object-copy.js";
+import {
+  FILES_AT_ONCE,
+  type ForEachFile,
   type PromotedRoots,
   type Standing,
+  type Verdict,
   finishedAtMs,
+  judgeStaged,
   promotedDataset,
   recordedPlace,
-  stagedPage,
   standingSql,
-  whyKept,
   whyNotDeletable,
 } from "../backend/src/services/staged-copy.js";
-import { assertUnderStagedRoot, promotionRoots } from "../shared/storage-location.js";
+import {
+  type StagedRoot,
+  assertUnderStagedRoot,
+  hasDotSegment,
+  promotionRoots,
+} from "../shared/storage-location.js";
 import { parseWranglerJson } from "./lib/wrangler-json.js";
 import {
   type CredentialSource,
   DATASET_ID,
   DEFAULT_TIMEOUT_MS,
+  DELETE_BATCH_MAX,
   EXIT,
+  type PrefixEntry,
   type S3Ctx,
   TempArea,
+  type VersionRef,
   cliCredentialSource,
   countWords,
   createAwsRunner,
@@ -117,10 +132,82 @@ async function readStanding({ id, place }: Options): Promise<Standing | null> {
 
 const describeError = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
+/** A staged file that may not go, and why. */
+interface Problem {
+  key: string;
+  because: string;
+}
+
+/**
+ * Some of the staged files, in key order, with every version and marker of theirs and of the names between
+ * them. `after` is the last staged file before them. A group is checked and then deleted before the next one.
+ */
+interface Group {
+  files: ListedObject[];
+  after: string | null;
+  refs: VersionRef[];
+}
+
+/** Every file that is current under the staged root, in key order. */
+async function listStaged(io: S3Io, root: StagedRoot): Promise<ListedObject[]> {
+  const files: ListedObject[] = [];
+  for (let after: string | null = null; ; ) {
+    const page = await listObjectsAfter(io, root, after);
+    for (const file of page.objects) files.push(file);
+    after = page.objects.at(-1)?.key ?? null;
+    if (!page.more) return files;
+  }
+}
+
+/** The versions in groups of at most {@link FILES_AT_ONCE} current files, and of one request's worth. */
+function groupsOf(versions: readonly PrefixEntry[], staged: readonly ListedObject[]): Group[] {
+  const files = new Map(staged.map((file) => [file.key, file]));
+  const refsOf = new Map<string, VersionRef[]>();
+  for (const { key, versionId } of versions) {
+    const refs = refsOf.get(key) ?? [];
+    refs.push({ key, versionId });
+    refsOf.set(key, refs);
+  }
+  const groups: Group[] = [];
+  let group: Group = { files: [], after: null, refs: [] };
+  // S3 lists versions in key order, so a group is one stretch of it.
+  for (const [key, refs] of refsOf) {
+    if (group.files.length === FILES_AT_ONCE || group.refs.length >= DELETE_BATCH_MAX) {
+      groups.push(group);
+      group = { files: [], after: group.files.at(-1)?.key ?? group.after, refs: [] };
+    }
+    const file = files.get(key);
+    if (file) group.files.push(file);
+    for (const ref of refs) group.refs.push(ref);
+  }
+  groups.push(group);
+  return groups;
+}
+
+/**
+ * What the groups do not judge: a file that was current when the versions were listed and is not now, and an
+ * old version under a name nobody stores a file under.
+ */
+function unlisted(versions: readonly PrefixEntry[], groups: readonly Group[]): Problem[] {
+  const judged = new Set(groups.flatMap((group) => group.files.map((file) => file.key)));
+  const found = new Map<string, Problem>();
+  for (const { key, kind, isLatest } of versions) {
+    if (judged.has(key)) continue;
+    if (hasDotSegment(key)) found.set(key, { key, because: "unexpected" });
+    else if (kind === "version" && isLatest) found.set(key, { key, because: "not checked" });
+  }
+  return [...found.values()];
+}
+
+function sayProblems(problems: readonly Problem[]): void {
+  for (const { key, because } of problems.slice(0, NAMED)) console.log(`  ${because}: ${key}`);
+  if (problems.length > NAMED) console.log(`  and ${problems.length - NAMED} more`);
+}
+
 async function purge(options: Options, ctx: S3Ctx, credentials: CredentialSource): Promise<number> {
   const { id, place, execute, testEndpoint } = options;
   const roots: PromotedRoots = promotionRoots(id);
-  /** Made anew for each page: the credentials of a role end after an hour or so. */
+  /** Made anew for each group: the credentials of a role end after an hour or so. */
   const s3 = async (): Promise<S3Io> => {
     const env = await credentials.env();
     return {
@@ -171,39 +258,34 @@ async function purge(options: Options, ctx: S3Ctx, credentials: CredentialSource
     return 0;
   }
 
-  const seen = new Set<string>();
-  const kept: Array<{ key: string; because: string }> = [];
-  for (let after: string | null = null; ; ) {
-    const io = await s3();
-    const page = await stagedPage(io, roots, after);
-    const verdicts = await runPool(page.objects, IN_FLIGHT, (file) =>
-      whyKept(io, roots, finishedAt, file, page.counterparts.get(file.key)),
-    );
-    page.objects.forEach((file, i) => {
-      seen.add(file.key);
-      const because = verdicts[i];
-      if (because !== null) kept.push({ key: file.key, because: because ?? "not checked" });
+  const groups = groupsOf(versions, await listStaged(await s3(), roots.source));
+  const inPool: ForEachFile = async <T>(
+    files: readonly ListedObject[],
+    work: (file: ListedObject) => Promise<T>,
+  ) => (await runPool([...files], IN_FLIGHT, work)) as T[];
+  /** The files of a group that may not go, by the public files as they are now. */
+  const problemsOf = async ({ files, after }: Group): Promise<Problem[]> => {
+    const verdicts = await judgeStaged(await s3(), roots, finishedAt, files, after, inPool);
+    return files.flatMap((file, i) => {
+      const verdict = verdicts[i] as Verdict;
+      return verdict === null ? [] : [{ key: file.key, because: verdict }];
     });
-    after = page.objects.at(-1)?.key ?? null;
-    if (!page.more) break;
-  }
-  // A version that was current in the first listing and not in the second was deleted or hidden between.
-  for (const { key, kind, isLatest } of versions) {
-    if (kind === "version" && isLatest && !seen.has(key))
-      kept.push({ key, because: "not checked" });
-  }
-  if (kept.length > 0) {
-    for (const { key, because } of kept.slice(0, NAMED)) console.log(`  ${because}: ${key}`);
-    if (kept.length > NAMED) console.log(`  and ${kept.length - NAMED} more`);
+  };
+
+  const problems: Problem[] = unlisted(versions, groups);
+  for (const group of groups) problems.push(...(await problemsOf(group)));
+  if (problems.length > 0) {
+    sayProblems(problems);
     throw new Refused(
-      `${kept.length} staged file(s) have no public one that answers for them (section 13 of the runbook says how each is settled)`,
+      `${problems.length} staged file(s) have no public one that answers for them (section 13 of the runbook says how each is settled)`,
     );
   }
 
   const markers = versions.filter((v) => v.kind === "marker").length;
   const bytes = versions.reduce((sum, v) => sum + (v.size ?? 0), 0);
+  const count = groups.reduce((sum, group) => sum + group.files.length, 0);
   console.log(
-    `${seen.size} staged file(s), each with a public one that answers for it. Under ${roots.source}: ${versions.length - markers} version(s), ${bytes} bytes, and ${markers} delete marker(s).`,
+    `${count} staged file(s), each with a public one that answers for it. Under ${roots.source}: ${versions.length - markers} version(s), ${bytes} bytes, and ${markers} delete marker(s).`,
   );
   if (!execute) {
     console.log("Dry run: nothing was deleted. With --execute all of these are removed for good.");
@@ -212,13 +294,24 @@ async function purge(options: Options, ctx: S3Ctx, credentials: CredentialSource
 
   // Once more: checking many files takes a while.
   await assertDeletable();
-  const refs = versions.map(({ key, versionId }) => {
-    assertUnderStagedRoot(roots.source, key);
-    return { key, versionId };
-  });
-  const failed = await deleteVersions(ctx, refs, false, 4, ({ done, total }) =>
-    console.log(`  ${done} of ${total}`),
-  );
+  let deleted = 0;
+  const failed: string[] = [];
+  for (const group of groups) {
+    // And each file once more, right before its versions go: what is deleted here does not come back.
+    const changed = await problemsOf(group);
+    if (changed.length > 0) {
+      sayProblems(changed);
+      console.error(
+        `STOPPED PARTWAY: the public files changed while this ran. ${deleted} version(s) and marker(s) were deleted, each file's while its public one answered for it, and nothing after them. Settle these (section 13 of the runbook), and start this again.`,
+      );
+      return EXIT.remainder;
+    }
+    for (const { key } of group.refs) assertUnderStagedRoot(roots.source, key);
+    const words = await deleteVersions(ctx, group.refs, false, 1);
+    failed.push(...words);
+    deleted += group.refs.length - words.length;
+    console.log(`  ${deleted} of ${versions.length}`);
+  }
   if (failed.length > 0) {
     console.error(`Not deleted: ${formatWordCounts(countWords(failed))}`);
   }

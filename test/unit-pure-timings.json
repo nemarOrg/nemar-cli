@@ -1382,10 +1382,11 @@
     "backend/test/notice-minute-expiry.test.ts": 300,
     "backend/test/prepublish-deposits.test.ts": 1400,
     "backend/test/prepublish-switch-flag.test.ts": 10,
-    "backend/test/promotion.test.ts": 31000,
+    "backend/test/promotion.test.ts": 40000,
     "backend/test/publication-promote-boundaries.test.ts": 700,
     "test/migration-pattern-length.unit.test.ts": 80,
-    "backend/test/staged-cleanup.test.ts": 33000,
+    "backend/test/s3-key-path.test.ts": 400,
+    "backend/test/staged-cleanup.test.ts": 36000,
     "test/prepublish-lifecycle.unit.test.ts": 10,
     "test/prepublish-purge.test.ts": 36000
   },

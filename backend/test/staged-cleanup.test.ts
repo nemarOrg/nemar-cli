@@ -70,7 +70,9 @@ afterEach(() => {
   w.stop();
   expect(strangers).toEqual([]);
   // Whatever a test did, a key is never said where a log keeps it.
-  expect(logged.filter((line) => /SHA256E|WORM-|v1\.0\.0|report\.html/.test(line))).toEqual([]);
+  expect(logged.filter((line) => /SHA256E|WORM-|v1\.0\.0|report\.html|\.\.\//.test(line))).toEqual(
+    [],
+  );
 });
 
 const on = (extra: Partial<Bindings> = {}) => w.env({ PREPUBLISH_CLEANUP_ENABLED: "1", ...extra });
@@ -487,7 +489,111 @@ describe("a staged file its public one does not answer for", () => {
   });
 });
 
+describe("a staged file with a name NEMAR stores nothing under", () => {
+  const VICTIM = `nm098700/${DATA}`;
+  /** Everything the bucket was asked about a key outside the two roots, the listings apart. */
+  const elsewhere = () =>
+    w.s3.log.filter(
+      (e) => e.op !== "ListObjectsV2" && !e.key.startsWith(from) && !e.key.startsWith(to),
+    );
+
+  test.each([
+    `archives/../../../${VICTIM}`,
+    `archives/${ID}_v1.0.0.zip/../../../../${VICTIM}`,
+    `zarr/../../../${VICTIM}`,
+    `${DATA}/../../../../${VICTIM}`,
+    "zarr/./x",
+    "zarr/%2e%2e/x",
+    "objects/notes.txt",
+    `${DATA}/x`,
+    "archives/notes.txt",
+    "archives/v1.0.zip",
+    "archives/nm098766_v1.0.0.zip",
+    "archives/old/v1.0.0.zip",
+  ])("%s: it stays and is told, the others go, and nothing else is touched", async (name) => {
+    // The same bytes, so that a condition on the ETag would not save it.
+    w.s3.putObject(BUCKET, VICTIM, ONE);
+    w.s3.putObject(BUCKET, `${from}${name}`, ONE);
+    w.date(`${from}${name}`, Date.now() - 20 * DAY);
+    await withMailCapture(async (calls) => {
+      expect(await run()).toMatchObject({
+        files: everything.length,
+        kept: 1,
+        ended: 0,
+        failed: 0,
+      });
+      expect(mails(calls)[0]).toContain("NEMAR stores no file under such a name");
+    });
+    expect(elsewhere()).toEqual([]);
+    expect(w.s3.versions(BUCKET, VICTIM)).toHaveLength(1);
+    expect(staged()).toEqual([name]);
+    expect(JSON.parse(record().cleanup_kept as string).files).toMatchObject([
+      { key: `${from}${name}`, public: "unexpected" },
+    ]);
+  });
+
+  test("both names an archive has are deleted, and a WORM key with its file's folders is a data file", async () => {
+    w.s3.putObject(BUCKET, `${from}archives/v1.0.0.zip`, text("zip"));
+    w.s3.putObject(BUCKET, `${from}archives/${ID}_v2.0.0-rc1.zip`, text("zip"));
+    const worm = "objects/WORM-s3-m17--sub/deep,32dir/a%b.edf";
+    w.s3.putObject(BUCKET, `${from}${worm}`, text("abc"));
+    const until = new Date();
+    until.setFullYear(until.getFullYear() + 100);
+    w.s3.putObject(BUCKET, `${to}${worm}`, text("abc"), {
+      lockMode: "GOVERNANCE",
+      lockUntil: until,
+    });
+    expect(await run()).toMatchObject({ files: everything.length + 3, kept: 0, ended: 1 });
+  });
+});
+
 describe("a file that changes while it is looked at", () => {
+  test("a public file that goes while another group is deleted: its staged one stays", async () => {
+    // Ordinary uploads: one ETag at both places, so that nothing but the listing says it is there.
+    const names = Array.from({ length: 80 }, (_, i) => `zarr/chunk-${String(i).padStart(2, "0")}`);
+    for (const [i, name] of names.entries()) {
+      for (const root of [from, to]) w.s3.putObject(BUCKET, `${root}${name}`, text(`${i}`));
+      w.date(`${from}${name}`, Date.now() - 20 * DAY);
+      w.date(`${to}${name}`, Date.now() - 16 * DAY);
+    }
+    const last = names.at(-1) as string;
+    beforeNext("DeleteObject", () => w.s3.putDeleteMarker(BUCKET, `${to}${last}`));
+    expect(await run()).toMatchObject({ files: everything.length + 79, kept: 1, ended: 0 });
+    expect(staged()).toEqual([last]);
+    expect(record().source_deleted_at).toBeNull();
+  });
+
+  test.each([
+    ["a data file", WORM, "deleted"],
+    ["a data file", WORM, "written again"],
+    ["another file", "version/v1.0.0.json", "deleted"],
+    ["another file", "version/v1.0.0.json", "written again"],
+  ])(
+    "%s, %s, that is %s before it is judged: nothing is said of its public one",
+    async (_n, name, how) => {
+      // Without ETags that are MD5s, so that the staged one has to be asked for.
+      for (const root of [from, to]) {
+        const object = w.s3.current(BUCKET, `${root}${name}`) as { etag: string };
+        object.etag = `"${"ab".repeat(16)}-2"`;
+      }
+      for (const other of everything) {
+        if (other !== name) w.s3.putDeleteMarker(BUCKET, `${from}${other}`);
+      }
+      // The public one is asked for first.
+      beforeNext("HeadObject", () => {
+        if (how === "deleted") w.s3.putDeleteMarker(BUCKET, `${from}${name}`);
+        else w.s3.putObject(BUCKET, `${from}${name}`, text("something else"));
+      });
+      await withMailCapture(async (calls) => {
+        const ended = how === "deleted" ? 1 : 0;
+        expect(await run()).toMatchObject({ files: 0, kept: 0, failed: 0, ended });
+        expect(mails(calls)).toEqual([]);
+      });
+      expect(record().cleanup_kept).toBeNull();
+      expect(deletes()).toEqual([]);
+    },
+  );
+
   test("written again before its delete: it stays, and the next run looks at what it is now", async () => {
     beforeNext("DeleteObject", () =>
       w.s3.putObject(BUCKET, `${from}version/v1.0.0.json`, text("a later one")),
@@ -524,7 +630,7 @@ describe("a file that changes while it is looked at", () => {
   test("one that arrives behind the pass keeps the end from being recorded", async () => {
     beforeNext(
       "DeleteObject",
-      () => w.s3.putObject(BUCKET, `${from}archives/late.txt`, text("?")),
+      () => w.s3.putObject(BUCKET, `${from}archives/v9.9.9.zip`, text("?")),
       5,
     );
     expect(await run({ inFlight: 1 })).toMatchObject({ ended: 0, unfinished: 1 });
@@ -631,7 +737,7 @@ describe("the owner's switch", () => {
 
   test("turned on after a count that was cut off, it begins at the start", async () => {
     for (let i = 0; i < 60; i++) {
-      const name = `archives/${String(i).padStart(2, "0")}.zip`;
+      const name = `archives/${ID}_v0.0.${i}.zip`;
       w.s3.putObject(BUCKET, `${from}${name}`, text("zip"));
     }
     expect(await run({ requests: 1 }, w.env())).toMatchObject({ unfinished: 1, files: 50 });
@@ -668,6 +774,14 @@ describe("the fences", () => {
       [source, `${to}${DATA}`],
       [source, `prepublish/nm098766/${DATA}`],
       [source, "prepublish/access-probe.txt"],
+      // Under the root as text, and another dataset's as a path.
+      [source, `${from}archives/../../../nm098700/${DATA}`],
+      [source, `${from}${DATA}/../../../nm098700/${DATA}`],
+      [source, `${from}zarr/../../nm098700/x`],
+      [source, `${from}zarr/%2e%2E/x`],
+      [source, `${from}zarr/.%2e/x`],
+      [source, `${from}zarr/./x`],
+      [source, `${from}..`],
       ["prepublish/" as StagedRoot, `${from}${DATA}`],
       ["" as StagedRoot, `${from}${DATA}`],
     ] as const) {
