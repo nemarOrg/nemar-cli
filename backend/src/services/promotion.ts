@@ -23,8 +23,8 @@
  *
  * A failure after that leaves the row `promoting` and the source complete, and the same approval run again
  * goes on; when what stopped it does not pass by itself (a staged file whose bytes are not its key's, which
- * only the copy shows), a person repairs it first, by the runbook. NOTHING HERE DELETES ANYTHING UNDER `prepublish/`; the staged copy is deleted 14 days later, by
- * something else.
+ * only the copy shows), a person repairs it first, by the runbook. NOTHING HERE DELETES ANYTHING UNDER
+ * `prepublish/`; `staged-cleanup.ts` deletes the staged copy, 14 days later.
  *
  * WHERE A KEY MAY BE SAID. A web approval runs in a public repository's workflow, which prints the answer's
  * words and the request's `last_error`. So those never name a key; it is in the promotion's own row, and
@@ -34,9 +34,7 @@
 import { z } from "zod";
 import {
   type StorageRoot,
-  annexMarkerKey,
   archivesPrefix,
-  objectsPrefix,
   parseStorageLocation,
   promotionRoots,
 } from "../../../shared/storage-location.js";
@@ -62,6 +60,8 @@ import {
   type CopyLimits,
   CopyRun,
   FIRST_CURSOR,
+  type KeptBecause,
+  type KeptFiles,
   type KeptPublic,
   type MultipartCopy,
   type MultipartLedger,
@@ -70,6 +70,7 @@ import {
   checkAnnexedFiles,
   copyStagedFiles,
   countStagedFiles,
+  hasDataFiles,
   listRange,
   promoteMarker,
   readMarkers,
@@ -82,6 +83,7 @@ import {
   s3OptionsFromEnv,
 } from "./s3.js";
 import {
+  type StoragePolicyAlert,
   alertIfPolicyFull,
   notifyStoragePolicyAlert,
   policyWriteContext,
@@ -291,9 +293,7 @@ async function annexedDataset(
   datasetId: string,
   uuid: string | null,
 ): Promise<AnnexedDataset> {
-  const listed = await listObjectsAfter(run.io, objectsPrefix(run.source), null, 2);
-  const marker = annexMarkerKey(run.source);
-  return { datasetId, uuid, hasObjects: listed.objects.some((o) => o.key !== marker) };
+  return { datasetId, uuid, hasObjects: await hasDataFiles(run.io, run.source) };
 }
 
 /** Why the promotion may not begin, or null; the files themselves are looked at after this. Reads only. */
@@ -677,8 +677,8 @@ interface LateProgress {
   kept: KeptPublic;
 }
 
-/** What `late_kept` holds. */
-interface KeptRecord extends KeptPublic {
+/** What the record of kept files holds (`late_kept`, `cleanup_kept`). */
+export interface KeptRecord<Because extends string> extends KeptFiles<Because> {
   /** Whether a mail about exactly these files was delivered. */
   told: boolean;
 }
@@ -709,23 +709,20 @@ export async function runPromotionLateCheck(env: Bindings): Promise<LateCheckRes
   return result;
 }
 
-/** Tell the administrators of files a look kept, unless they were told of these already. What to record. */
-async function reportKept(
+/**
+ * Tell the administrators, by the mail `alert` makes, of staged files that need a person, unless they were
+ * told of these already (`recorded`). What to record.
+ */
+export async function reportKept<Because extends string>(
   env: Bindings,
-  datasetId: string,
-  { count, files }: KeptPublic,
+  { count, files }: KeptFiles<Because>,
   recorded: string | null,
-): Promise<KeptRecord> {
-  console.warn(`${TAG} late check of ${datasetId}: ${count} staged file(s) not settled yet`);
-  const before = recorded === null ? null : (JSON.parse(recorded) as KeptRecord);
+  alert: StoragePolicyAlert,
+): Promise<KeptRecord<Because>> {
+  const before = recorded === null ? null : (JSON.parse(recorded) as KeptRecord<Because>);
   const same = before?.count === count && JSON.stringify(before.files) === JSON.stringify(files);
   if (same && before.told) return before;
-  const delivered = await notifyStoragePolicyAlert(env, {
-    condition: "promotion_late_kept",
-    datasetId,
-    count,
-    files,
-  });
+  const delivered = await notifyStoragePolicyAlert(env, alert);
   return { count, files, told: delivered > 0 };
 }
 
@@ -767,10 +764,19 @@ export async function checkLatePromotions(
       // A minute of margin: the row's clock is D1's and an object's date is S3's.
       const since = Date.parse(`${row.started_at.replace(" ", "T")}Z`) - 60_000;
       const { done, cursor } = await copyStagedFiles(run, from.cursor, { since, kept: from.kept });
-      const kept =
-        done && from.kept.count > 0
-          ? await reportKept(env, row.dataset_id, from.kept, row.late_kept)
-          : null;
+      let kept: KeptRecord<KeptBecause> | null = null;
+      if (done && from.kept.count > 0) {
+        const { count, files } = from.kept;
+        console.warn(
+          `${TAG} late check of ${row.dataset_id}: ${count} staged file(s) not settled yet`,
+        );
+        kept = await reportKept(env, from.kept, row.late_kept, {
+          condition: "promotion_late_kept",
+          datasetId: row.dataset_id,
+          count,
+          files,
+        });
+      }
       const checked = done && kept === null;
       await env.DB.prepare(
         `UPDATE dataset_promotions

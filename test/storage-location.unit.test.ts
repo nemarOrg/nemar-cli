@@ -13,12 +13,14 @@ import { DERIVATIVE_PUBLIC_PREFIX } from "../shared/contract/derivatives";
 import {
   DERIVATIVES_SEGMENT,
   STORAGE_LOCATIONS,
+  type StagedRoot,
   type StorageLocation,
   StorageLocationError,
   type StorageRoot,
   allStorageRoots,
   archiveObjectKey,
   archivesPrefix,
+  assertUnderStagedRoot,
   derivativesPrefix,
   isPrepublishRoot,
   isStorageLocation,
@@ -174,5 +176,30 @@ describe("the prefix a server answer names", () => {
     "/",
   ])("one that is not this dataset's (%s) throws", (prefix) => {
     expect(() => objectsPrefixFromServer(ID, prefix)).toThrow(/not this dataset's storage/);
+  });
+});
+
+describe("what may be deleted as a staged copy", () => {
+  const { source, destination } = promotionRoots(ID);
+
+  test("a key under the dataset's own staged root, and no other", () => {
+    expect(() => assertUnderStagedRoot(source, objectKey(source, KEY))).not.toThrow();
+    for (const key of [
+      objectKey(destination, KEY),
+      "prepublish/nm000133/objects/x",
+      "prepublish/access-probe.txt",
+      "prepublish/nm000132",
+      "",
+    ]) {
+      expect(() => assertUnderStagedRoot(source, key)).toThrow(StorageLocationError);
+    }
+  });
+
+  test("a root that is not a staged one is refused, whatever the key", () => {
+    // @ts-expect-error the public root is not a staged one, and the type says so
+    const root: StagedRoot = destination;
+    for (const bad of [root, "prepublish/" as StagedRoot, "" as StagedRoot]) {
+      expect(() => assertUnderStagedRoot(bad, `${bad}objects/x`)).toThrow(StorageLocationError);
+    }
   });
 });

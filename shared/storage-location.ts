@@ -70,6 +70,15 @@ declare const storageRootBrand: unique symbol;
  */
 export type StorageRoot = string & { readonly [storageRootBrand]: true };
 
+declare const stagedRootBrand: unique symbol;
+
+/**
+ * `prepublish/<id>/`, the root of a staged copy. Code that deletes a staged copy asks for this type, which
+ * only {@link promotionRoots} produces, so the public root, or a root whose location was not looked at, is a
+ * type error there. {@link assertUnderStagedRoot} checks the same at run time.
+ */
+export type StagedRoot = StorageRoot & { readonly [stagedRootBrand]: true };
+
 /** One path segment that cannot be read as another prefix of the bucket. */
 const DATASET_ID_SHAPE = /^[a-z]{2}[0-9]{6}$/;
 
@@ -109,11 +118,11 @@ export function storageRoot(datasetId: string, location: StorageLocation): Stora
 
 /** Both ends of a promotion, named, so the code that copies never has to guess which is which. */
 export function promotionRoots(datasetId: string): {
-  source: StorageRoot;
+  source: StagedRoot;
   destination: StorageRoot;
 } {
   return {
-    source: prepublishStorageRoot(datasetId),
+    source: prepublishStorageRoot(datasetId) as StagedRoot,
     destination: publicStorageRoot(datasetId),
   };
 }
@@ -154,6 +163,18 @@ export function storageRootDatasetId(root: StorageRoot): string {
 export function isPrepublishRoot(root: StorageRoot): boolean {
   storageRootDatasetId(root);
   return root.startsWith(`${PREPUBLISH_SEGMENT}/`);
+}
+
+/**
+ * Throw unless `root` is one dataset's staged root and `key` is under it. Asked before every delete of a
+ * staged file, whatever the types say: a key anywhere else in the bucket may be the only copy.
+ */
+export function assertUnderStagedRoot(root: StagedRoot, key: string): void {
+  if (!isPrepublishRoot(root) || !key.startsWith(root)) {
+    throw new StorageLocationError(
+      `refused to delete: not a key of the staged copy at ${JSON.stringify(root)}`,
+    );
+  }
 }
 
 /** The root without its trailing slash: the wire form of `dataset.s3_prefix`. */

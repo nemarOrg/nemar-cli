@@ -409,10 +409,11 @@ export async function completeMultipartCopy(
 }
 
 /**
- * Take the copy with this ETag out of sight, and leave alone what somebody else has put in its place. On
- * this versioned bucket that adds a delete marker and removes no version.
+ * Take the object with this ETag out of sight, and leave alone what somebody else has put in its place. On
+ * this versioned bucket that adds a delete marker and removes no version. False when no object with this
+ * ETag was there.
  */
-export async function hideObject(io: S3Io, key: string, etag: string): Promise<void> {
+export async function hideObject(io: S3Io, key: string, etag: string): Promise<boolean> {
   const { response, text } = await send(io, "deleting a copy", {
     method: "DELETE",
     key,
@@ -421,4 +422,5 @@ export async function hideObject(io: S3Io, key: string, etag: string): Promise<v
   if (!response.ok && response.status !== 404 && response.status !== 412) {
     throw new S3CopyError("failed", `deleting a copy: HTTP ${response.status}${codeOf(text)}`);
   }
+  return response.ok;
 }

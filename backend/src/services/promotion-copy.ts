@@ -137,20 +137,21 @@ export const FIRST_CURSOR: CopyCursor = {
   bytes: 0,
 };
 
-/**
- * Staged files that only a person can settle, and what they were left with at the public root: `differs`
- * for a public file with other bytes, `missing` for none, when the staged one is dated before the promotion
- * and is not copied.
- */
-export interface KeptPublic {
+/** Staged files that only a person can settle, each with what is wrong with its public one. */
+export interface KeptFiles<Because extends string> {
   count: number;
   /** The first of the staged files in key order, at most {@link KEPT_NAMED}, each as it is now. */
-  files: Array<{ key: string; etag: string; public: KeptBecause }>;
+  files: Array<{ key: string; etag: string; public: Because }>;
 }
 
+/**
+ * What the look afterwards keeps: `differs` for a public file with other bytes, `missing` for none, when the
+ * staged one is dated before the promotion and is not copied.
+ */
 export type KeptBecause = "differs" | "missing";
+export type KeptPublic = KeptFiles<KeptBecause>;
 
-/** How many files a {@link KeptPublic} names. */
+/** How many files a {@link KeptFiles} names. */
 export const KEPT_NAMED = 20;
 
 /**
@@ -164,7 +165,12 @@ export interface LateLook {
   kept: KeptPublic;
 }
 
-function keep(kept: KeptPublic, source: ListedObject, because: KeptBecause): void {
+/** Count a staged file among the kept ones, and name it if it is one of the first. */
+export function keep<Because extends string>(
+  kept: KeptFiles<Because>,
+  source: ListedObject,
+  because: Because,
+): void {
   kept.count += 1;
   kept.files.push({ key: source.key, etag: source.etag, public: because });
   // The same ones whatever order they were settled in, so two looks at one state say the same.
@@ -201,8 +207,8 @@ const asStop = (phase: PromotionStop["phase"], key: string | null, err: unknown)
   );
 };
 
-/** What the copying needs. One per call: it counts the call's requests and time. */
-export class CopyRun {
+/** One call's worth of work between a staged root and its public one: it counts the requests and the time. */
+export class BoundedRun {
   readonly io: S3Io;
   /** Set once this call has done something, so that however short a call is, a run of them ends. */
   moved = false;
@@ -212,12 +218,7 @@ export class CopyRun {
 
   constructor(
     readonly options: PresignedUrlOptions,
-    readonly source: StorageRoot,
-    readonly destination: StorageRoot,
-    readonly ledger: MultipartLedger,
-    readonly limits: CopyLimits,
-    /** Whether the promotion is under way at this moment, so that a public file may be replaced. */
-    readonly promoting: () => Promise<boolean>,
+    readonly bounds: Pick<CopyLimits, "callMs" | "requests">,
   ) {
     this.io = {
       options,
@@ -231,8 +232,23 @@ export class CopyRun {
   get spent(): boolean {
     return (
       this.moved &&
-      (this.requests >= this.limits.requests || Date.now() - this.startedAt >= this.limits.callMs)
+      (this.requests >= this.bounds.requests || Date.now() - this.startedAt >= this.bounds.callMs)
     );
+  }
+}
+
+/** What the copying needs. One per call. */
+export class CopyRun extends BoundedRun {
+  constructor(
+    options: PresignedUrlOptions,
+    readonly source: StorageRoot,
+    readonly destination: StorageRoot,
+    readonly ledger: MultipartLedger,
+    readonly limits: CopyLimits,
+    /** Whether the promotion is under way at this moment, so that a public file may be replaced. */
+    readonly promoting: () => Promise<boolean>,
+  ) {
+    super(options, limits);
   }
 
   /** The destination of a key of the source. */
@@ -272,10 +288,22 @@ export async function listRange(
   }
 }
 
+/** Whether anything but the git-annex marker is stored in the root's `objects/`. */
+export async function hasDataFiles(io: S3Io, root: StorageRoot): Promise<boolean> {
+  const listed = await listObjectsAfter(io, objectsPrefix(root), null, 2);
+  return listed.objects.some((object) => object.key !== annexMarkerKey(root));
+}
+
 // --- What a copy has to show ---------------------------------------------------------------------
 
 const bare = (etag: string) => etag.replace(/^"|"$/g, "");
 const MD5 = /^[0-9a-f]{32}$/;
+
+/** Whether two listed objects have one ETag that is the MD5 of their bytes, which needs no other request. */
+export const sameMd5 = (
+  a: Pick<ListedObject, "etag" | "size">,
+  b: Pick<ListedObject, "etag" | "size">,
+): boolean => a.size === b.size && MD5.test(bare(a.etag)) && bare(a.etag) === bare(b.etag);
 
 const hexOfBase64 = (value: string): string => {
   let hex = "";
@@ -301,7 +329,7 @@ function digestOfKey(annexKey: string): { algorithm: "SHA256" | "MD5"; hex: stri
 }
 
 /** Whether the copy's own bytes match the digest in its key; null when S3 states nothing comparable. */
-function matchesKey(annexKey: string, copy: ObjectFacts): boolean | null {
+export function matchesKey(annexKey: string, copy: ObjectFacts): boolean | null {
   const digest = digestOfKey(annexKey);
   if (digest === null) return null;
   if (digest.algorithm === "SHA256") {
@@ -312,7 +340,7 @@ function matchesKey(annexKey: string, copy: ObjectFacts): boolean | null {
 }
 
 /** Whether two objects have the same bytes; null when S3 states nothing about both that says so. */
-function sameBytes(a: ObjectFacts, b: ObjectFacts): boolean | null {
+export function sameBytes(a: ObjectFacts, b: ObjectFacts): boolean | null {
   if (a.crc64nvme !== null && b.crc64nvme !== null) return a.crc64nvme === b.crc64nvme;
   if (a.sha256 !== null && b.sha256 !== null) return a.sha256 === b.sha256;
   const [x, y] = [bare(a.etag), bare(b.etag)];
@@ -579,7 +607,7 @@ async function settleOther(
   }
   const destination = run.to(source.key);
   if (present?.size === source.size) {
-    if (MD5.test(bare(source.etag)) && source.etag === present.etag) return "held";
+    if (sameMd5(source, present)) return "held";
     const copy = await headObject(run.io, destination);
     const original = await headObject(run.io, source.key);
     if (copy !== null && original !== null && copy.size === original.size) {

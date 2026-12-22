@@ -56,14 +56,22 @@ async function moveAt(
   return move;
 }
 
-/** Throw the {@link AnnexRepointRefused} that {@link recordPublicPlace} would, and write nothing. */
+/**
+ * Where the branch says the data files are, writing nothing: `current` at the public root, `staged` where
+ * {@link recordPublicPlace} would move them from, `nothing` for a dataset without data files whose branch, if
+ * it has one, names no such remote. Throws the {@link AnnexRepointRefused} that function would.
+ */
 export async function checkPublicPlace(
   repo: string,
   pat: string,
   dataset: AnnexedDataset,
-): Promise<void> {
-  if (await branchExists(repo, BRANCH, pat)) await moveAt(repo, pat, dataset, BRANCH);
-  else if (dataset.hasObjects) throw new AnnexRepointRefused(NO_BRANCH);
+): Promise<"current" | "staged" | "nothing"> {
+  if (!(await branchExists(repo, BRANCH, pat))) {
+    if (dataset.hasObjects) throw new AnnexRepointRefused(NO_BRANCH);
+    return "nothing";
+  }
+  const { kind } = await moveAt(repo, pat, dataset, BRANCH);
+  return kind === "moved" ? "staged" : kind === "current" ? "current" : "nothing";
 }
 
 /**
