@@ -30,6 +30,12 @@ export type StorageLocation = (typeof STORAGE_LOCATIONS)[number];
 /** The bucket's one private segment for datasets that have not been published. */
 export const PREPUBLISH_SEGMENT = "prepublish";
 
+/**
+ * One object of no dataset, whose anonymous read shows whether `prepublish/` is private. S3 answers a
+ * missing key 403 to a stranger even in a public prefix, so the object has to exist to prove it.
+ */
+export const PREPUBLISH_PROBE_KEY = `${PREPUBLISH_SEGMENT}/access-probe.txt`;
+
 /** The folder of a dataset's stored derivatives, under its root. */
 export const DERIVATIVES_SEGMENT = "nemar-derivatives";
 
@@ -162,6 +168,14 @@ export function objectsPrefix(root: StorageRoot): string {
   return `${root}objects/`;
 }
 
+/**
+ * `<root>objects/annex-uuid`: the uuid of the git-annex remote this root belongs to. git-annex takes a
+ * remote only where the marker holds its uuid.
+ */
+export function annexMarkerKey(root: StorageRoot): string {
+  return `${objectsPrefix(root)}annex-uuid`;
+}
+
 export function objectKey(root: StorageRoot, annexKey: string): string {
   return `${objectsPrefix(root)}${annexKey}`;
 }
@@ -216,6 +230,14 @@ export function qaPrefix(root: StorageRoot): string {
 }
 
 // --- What a server answer says ------------------------------------------------------------------
+
+/**
+ * Whether an objects prefix, with or without its trailing slash, is one under `prepublish/`. For a
+ * client that holds the prefix as text: a server's answer, or what a clone records.
+ */
+export function isStagedObjectsPrefix(prefix: string): boolean {
+  return prefix.startsWith(`${PREPUBLISH_SEGMENT}/`);
+}
 
 /**
  * The objects prefix a server answer named for `datasetId`, once it is known to be one of that

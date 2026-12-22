@@ -13,7 +13,12 @@
  *   { "Sid": "PublicReadExceptPrivate", "Effect": "Allow", "Principal": "*",
  *     "Action": "s3:GetObject",
  *     "NotResource": ["arn:aws:s3:::<bucket>/staging/*",
+ *                     "arn:aws:s3:::<bucket>/prepublish/*",
  *                     "arn:aws:s3:::<bucket>/<privateId>/*", ...] }
+ *
+ * `staging/*` and `prepublish/*` are static: every write puts them in, neither is a dataset
+ * id, and no transition removes them. A dataset stored under `prepublish/<id>/` is private by that
+ * one entry and has none of its own (ADR 0194); the per-dataset entries are about `<id>/`.
  *
  * Why NotResource and not an explicit per-private `Deny`: an explicit `Deny`
  * with `Principal:*` overrides IAM identity-based Allows, which would break
@@ -67,6 +72,7 @@
  * so they are unit-testable. The S3 get/put wrappers live in s3.ts.
  */
 
+import { PREPUBLISH_SEGMENT } from "../../../shared/storage-location.js";
 import type { Bindings } from "../types/bindings.js";
 
 type PolicyPrincipal = "*" | { [key: string]: string | string[] };
@@ -99,6 +105,12 @@ export const PUBLIC_ACCESS_SID = "PublicReadExceptPrivate";
 
 /** Top-level prefix used for in-flight PR upload staging (never public). */
 export const STAGING_PREFIX = "staging";
+
+/**
+ * The top-level prefixes that are private in every policy this module writes, whatever is stored
+ * there: pull request staging, and every dataset that has not been published (ADR 0194).
+ */
+export const STATIC_PRIVATE_PREFIXES: readonly string[] = [STAGING_PREFIX, PREPUBLISH_SEGMENT];
 
 /** The folder under a dataset's prefix that holds NEMAR's derivatives. */
 export const DERIVATIVES_FOLDER = "nemar-derivatives";
@@ -203,7 +215,7 @@ interface CarveOut {
   /** Whether the closed derivative entry is present (every derivative folder private). */
   derivativesClosed: boolean;
   /**
-   * Entries kept verbatim because they are neither `staging` nor a dataset
+   * Entries kept verbatim because they are neither static nor a dataset
    * id nor a wildcard this module writes (a hand-added ARN, another bucket's
    * ARN, a `*` pattern). Kept so a rewrite never widens public access.
    */
@@ -233,11 +245,11 @@ function readCarveOut(
       continue;
     }
     const id = prefixIdFromArn(bucket, arn);
-    if (id === STAGING_PREFIX) continue; // always re-added by the builder
     if (id === null) {
       opaque.push(arn);
       continue;
     }
+    if (STATIC_PRIVATE_PREFIXES.includes(id)) continue; // always re-added by the builder
     const wildcardPrefix = (DECADE_WILDCARD.exec(id) ??
       HUNDRED_WILDCARD.exec(id) ??
       TEN_THOUSAND_WILDCARD.exec(id))?.[1];
@@ -363,8 +375,8 @@ export type DerivativeEntries = Iterable<string> | "closed";
 
 /**
  * Build the single public-read statement for a given set of private dataset
- * ids, in the canonical compacted form (see the file header). The `staging/`
- * prefix is always excluded first; the derivative entries (see
+ * ids, in the canonical compacted form (see the file header). The static
+ * prefixes are always excluded first; the derivative entries (see
  * `derivativeCarveOutIds`, or the closed entry) follow the private ones,
  * never compacted; `opaque` entries (unrecognized ARNs read from a live
  * policy) are appended verbatim.
@@ -381,7 +393,7 @@ export function buildPublicAccessStatement(
       ? [closedDerivativesArn(bucket)]
       : derivativeCarveOutIds(priv, derivatives).map((id) => derivativesArn(bucket, id));
   const notResource = [
-    prefixArn(bucket, STAGING_PREFIX),
+    ...STATIC_PRIVATE_PREFIXES.map((prefix) => prefixArn(bucket, prefix)),
     ...compactPrivateIds(priv).map((id) => prefixArn(bucket, id)),
     ...derivativeArns,
     ...[...new Set(opaque)].sort(),
@@ -447,7 +459,7 @@ export function derivePublicPrefixes(
       // Already migrated: public = everything not carved out as private.
       const priv = new Set(listPrivateDatasets(policy, bucket));
       for (const p of allPrefixes) {
-        if (p !== STAGING_PREFIX && !priv.has(p)) pub.add(p);
+        if (!STATIC_PRIVATE_PREFIXES.includes(p) && !priv.has(p)) pub.add(p);
       }
       continue;
     }
@@ -461,14 +473,27 @@ export function derivePublicPrefixes(
     if (s.Effect === "Allow" && principalIsPublic && actions.includes("s3:GetObject")) {
       for (const r of toArray(s.Resource)) {
         const id = prefixIdFromArn(bucket, r);
-        if (id !== null && id !== STAGING_PREFIX) pub.add(id);
+        if (id !== null && !STATIC_PRIVATE_PREFIXES.includes(id)) pub.add(id);
       }
     }
   }
   return pub;
 }
 
-/** True if the dataset's prefix is carved out (private) in the policy. */
+/**
+ * True when the live policy's public-read statement leaves out all of `prepublish/`. Read before
+ * anything is written there, and by the administrator's rewrite, which adds the entry to a policy
+ * written before it existed.
+ */
+export function excludesPrepublish(policy: BucketPolicy | null, bucket: string): boolean {
+  const stmt = policy?.Statement.find((s) => s.Sid === PUBLIC_ACCESS_SID);
+  return toArray(stmt?.NotResource).includes(prefixArn(bucket, PREPUBLISH_SEGMENT));
+}
+
+/**
+ * True if the dataset's public root `<id>/` is carved out (private) in the policy. It says nothing
+ * about a dataset stored under `prepublish/`, which the static entry keeps private.
+ */
 export function isDatasetPrivate(
   policy: BucketPolicy | null,
   bucket: string,
@@ -521,7 +546,7 @@ export function derivativeStateKey(policy: BucketPolicy | null, bucket: string):
  * Return a policy whose public-read statement reflects the given private set,
  * compacted. Preserves every other statement (operates only on
  * PUBLIC_ACCESS_SID), the statement's opaque entries, and always keeps
- * `staging/` excluded. The derivative entries are rebuilt from
+ * the static prefixes excluded. The derivative entries are rebuilt from
  * `derivativeIds` (the ids of every dataset whose tier keeps its derivatives
  * private, read from D1 by the caller). When it is omitted, the policy keeps
  * its existing derivative entries (less those of ids now private) and a closed
@@ -558,8 +583,8 @@ function withPrivateSet(
 }
 
 /**
- * Ensure the public-read statement exists (creating it with `staging/`
- * excluded if missing), without changing the private set otherwise.
+ * Ensure the public-read statement exists (creating it with the static
+ * prefixes excluded if missing), without changing the private set otherwise.
  */
 export function ensurePublicAccessStatement(
   policy: BucketPolicy | null,

@@ -27,7 +27,8 @@ Rebuilds the bucket policy's derivative carve-outs from the database: one entry
 <id>/nemar-derivatives/* for every public dataset whose license tier is noderiv or unknown, none
 for a private dataset (its whole prefix is already private). The private datasets are kept as they
 are. Every visibility change and every license-tier change already does this; the command is for
-the first write after a deploy, and for a check.
+the first write after a deploy, and for a check. It also adds the entry that keeps prepublish/
+private (where data that is not published yet is stored) when the live policy lacks it.
 
   --dry-run  read the policy and the database, print what would change and the policy's size,
              and write nothing
@@ -54,6 +55,11 @@ function printRewrite(res: StoragePolicyRewriteResponse): void {
   if (res.closed) {
     console.log(
       "the exact entries do not fit beside the dataset carve-outs: one closed entry keeps every derivative folder private",
+    );
+  }
+  if (res.adds_prepublish) {
+    console.log(
+      `${lead} the entry that keeps prepublish/ private, where unpublished datasets are stored`,
     );
   }
   for (const id of res.added) console.log(`  + ${plain(id)}`);

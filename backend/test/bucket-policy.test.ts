@@ -8,10 +8,12 @@ import {
   PUBLIC_ACCESS_SID,
   STAGING_PREFIX,
   addPrivateDataset,
+  buildMigratedPolicy,
   buildPublicAccessPolicy,
   compactPrivateIds,
   derivePublicPrefixes,
   ensurePublicAccessStatement,
+  excludesPrepublish,
   hasHeadroomForNewDataset,
   isDatasetPrivate,
   isPolicyNearCap,
@@ -30,6 +32,9 @@ function stagingArn(): string {
   return prefixArn(BUCKET, STAGING_PREFIX);
 }
 
+/** What every written policy leaves out of public read, spelled out here (ADR 0194). */
+const STATIC_ARNS = ["arn:aws:s3:::nemar/staging/*", "arn:aws:s3:::nemar/prepublish/*"];
+
 function publicStatement(policy: BucketPolicy) {
   const stmt = policy.Statement.find((s) => s.Sid === PUBLIC_ACCESS_SID);
   if (!stmt) throw new Error("public-access statement missing");
@@ -46,15 +51,15 @@ describe("buildPublicAccessPolicy", () => {
     expect(stmt.Action).toBe("s3:GetObject");
     expect(stmt.Resource).toBeUndefined();
     expect(stmt.NotResource).toEqual([
-      stagingArn(),
+      ...STATIC_ARNS,
       prefixArn(BUCKET, "nm000111"),
       prefixArn(BUCKET, "nm000116"),
     ]);
   });
 
-  test("staging is always excluded, even with no private datasets", () => {
+  test("the static prefixes are always excluded, even with no private datasets", () => {
     const policy = buildPublicAccessPolicy(BUCKET, []);
-    expect(publicStatement(policy).NotResource).toEqual([stagingArn()]);
+    expect(publicStatement(policy).NotResource).toEqual(STATIC_ARNS);
     expect(listPrivateDatasets(policy, BUCKET)).toEqual([]);
   });
 
@@ -123,15 +128,15 @@ describe("removePrivateDataset", () => {
     expect(isDatasetPrivate(policy, BUCKET, "nm000111")).toBe(false);
   });
 
-  test("never removes the staging carve-out", () => {
+  test("never removes a static entry", () => {
     let policy = buildPublicAccessPolicy(BUCKET, ["nm000111"]);
     policy = removePrivateDataset(policy, BUCKET, "nm000111");
-    expect(publicStatement(policy).NotResource).toEqual([stagingArn()]);
+    expect(publicStatement(policy).NotResource).toEqual(STATIC_ARNS);
   });
 
-  test("from a null policy yields a staging-only public statement", () => {
+  test("from a null policy yields a public statement with the static entries only", () => {
     const policy = removePrivateDataset(null, BUCKET, "nm000111");
-    expect(publicStatement(policy).NotResource).toEqual([stagingArn()]);
+    expect(publicStatement(policy).NotResource).toEqual(STATIC_ARNS);
     expect(isDatasetPrivate(policy, BUCKET, "nm000111")).toBe(false);
   });
 });
@@ -168,9 +173,9 @@ describe("statement preservation", () => {
 });
 
 describe("ensurePublicAccessStatement", () => {
-  test("creates a staging-only statement from null", () => {
+  test("creates a statement with the static entries only from null", () => {
     const policy = ensurePublicAccessStatement(null, BUCKET);
-    expect(publicStatement(policy).NotResource).toEqual([stagingArn()]);
+    expect(publicStatement(policy).NotResource).toEqual(STATIC_ARNS);
   });
 
   test("preserves the private set when already present", () => {
@@ -179,12 +184,12 @@ describe("ensurePublicAccessStatement", () => {
     expect(new Set(listPrivateDatasets(after, BUCKET))).toEqual(new Set(["nm000111", "nm000116"]));
   });
 
-  test("on a legacy allow-list policy carves out only staging and keeps legacy statements", () => {
+  test("on a legacy allow-list policy carves out only the static prefixes and keeps legacy statements", () => {
     // Bucket state just before migration: two datasets already published
     // (legacy per-dataset Allow), no PUBLIC_ACCESS_SID statement yet.
     const legacy = legacyAllowPolicy(["nm000103", "nm000104"]);
     const result = ensurePublicAccessStatement(legacy, BUCKET);
-    expect(publicStatement(result).NotResource).toEqual([stagingArn()]);
+    expect(publicStatement(result).NotResource).toEqual(STATIC_ARNS);
     // Legacy statements are preserved (withPrivateSet keeps non-PUBLIC_ACCESS_SID entries).
     expect(result.Statement.some((s) => s.Sid === "PublicReadDataset_nm000103")).toBe(true);
   });
@@ -327,7 +332,7 @@ describe("compaction: the canonical form", () => {
   test("a full decade compacts to one ? entry", () => {
     const policy = buildPublicAccessPolicy(BUCKET, [...decade("nm00054"), "nm000551"]);
     expect(notResource(policy)).toEqual([
-      stagingArn(),
+      ...STATIC_ARNS,
       prefixArn(BUCKET, "nm00054?"),
       prefixArn(BUCKET, "nm000551"),
     ]);
@@ -365,7 +370,7 @@ describe("compaction: the canonical form", () => {
     const ids = [...tenThousandBlock("nm00"), "nm010000"];
     const policy = buildPublicAccessPolicy(BUCKET, ids);
     expect(notResource(policy)).toEqual([
-      stagingArn(),
+      ...STATIC_ARNS,
       prefixArn(BUCKET, "nm00????"),
       prefixArn(BUCKET, "nm010000"),
     ]);
@@ -488,7 +493,7 @@ describe("compaction: transitions", () => {
   test("adding the tenth id of a decade compacts it", () => {
     const nine = rawPolicy(["staging", ...decade("nm00054").slice(0, 9)]);
     const next = addPrivateDataset(nine, BUCKET, "nm000549");
-    expect(notResource(next)).toEqual([stagingArn(), prefixArn(BUCKET, "nm00054?")]);
+    expect(notResource(next)).toEqual([...STATIC_ARNS, prefixArn(BUCKET, "nm00054?")]);
   });
 
   test("removing one id of a covered decade expands it; the other nine stay private", () => {
@@ -498,7 +503,7 @@ describe("compaction: transitions", () => {
     for (const id of decade("nm00054").filter((i) => i !== "nm000543")) {
       expect(isDatasetPrivate(next, BUCKET, id)).toBe(true);
     }
-    expect(notResource(next)).toHaveLength(10); // staging + nine explicit
+    expect(notResource(next)).toHaveLength(2 + 9); // the static two and nine explicit
     expect(notResource(next).some((a) => a.includes("?"))).toBe(false);
   });
 
@@ -507,7 +512,7 @@ describe("compaction: transitions", () => {
     expect(listPrivateDatasets(next, BUCKET)).toHaveLength(99);
     expect(isDatasetPrivate(next, BUCKET, "nm000543")).toBe(false);
     // Nine decades stay wildcards, the broken one is nine explicit ids.
-    expect(notResource(next)).toHaveLength(1 + 9 + 9);
+    expect(notResource(next)).toHaveLength(2 + 9 + 9);
   });
 
   test("removing one id of a covered block keeps exactly the other 9,999 private", () => {
@@ -516,7 +521,7 @@ describe("compaction: transitions", () => {
       tenThousandBlock("nm00").filter((id) => id !== "nm001543"),
     );
     // staging + 99 hundred wildcards + 9 decade wildcards + 9 explicit ids.
-    expect(notResource(next)).toHaveLength(1 + 99 + 9 + 9);
+    expect(notResource(next)).toHaveLength(2 + 99 + 9 + 9);
   });
 
   test("a non-private id is never covered, whatever the set", () => {
@@ -654,5 +659,76 @@ describe("headroom and the near-cap guard", () => {
     );
     expect(withDerivs.bytes).toBeGreaterThan(0);
     expect(withDerivs.expandedWildcard).toBe(false);
+  });
+});
+
+describe("the static prepublish entry (ADR 0194)", () => {
+  /** A policy as it was written before the entry existed. */
+  const olderPolicy = (ids: string[]): BucketPolicy => {
+    const policy = buildPublicAccessPolicy(BUCKET, ids);
+    const stmt = publicStatement(policy) as { NotResource: string[] };
+    stmt.NotResource = stmt.NotResource.filter((a) => a !== STATIC_ARNS[1]);
+    return policy;
+  };
+  const withoutIt = olderPolicy(["nm000111"]);
+  const decade = Array.from({ length: 10 }, (_, d) => `nm00054${d}`);
+
+  test.each<[string, BucketPolicy]>([
+    ["adding a dataset", addPrivateDataset(withoutIt, BUCKET, "nm000112")],
+    ["removing a dataset", removePrivateDataset(withoutIt, BUCKET, "nm000111")],
+    [
+      "removing the last dataset",
+      removePrivateDataset(olderPolicy(["nm000111"]), BUCKET, "nm000111"),
+    ],
+    ["ensuring the statement", ensurePublicAccessStatement(withoutIt, BUCKET)],
+    ["creating a policy", addPrivateDataset(null, BUCKET, "nm000111")],
+    ["compacting a decade", addPrivateDataset(olderPolicy(decade.slice(1)), BUCKET, decade[0])],
+    ["the migration", buildMigratedPolicy(withoutIt, BUCKET, ["nm000111"], [])],
+    ["a second write", addPrivateDataset(ensurePublicAccessStatement(null, BUCKET), BUCKET, "x")],
+  ])("%s writes it, once", (_name, policy) => {
+    const arns = publicStatement(policy).NotResource as string[];
+    expect(arns.slice(0, 2)).toEqual(STATIC_ARNS);
+    expect(arns.filter((a) => a === STATIC_ARNS[1])).toHaveLength(1);
+    expect(excludesPrepublish(policy, BUCKET)).toBe(true);
+  });
+
+  test("it is no dataset: not listed, not private by id, and no transition drops it", () => {
+    const policy = addPrivateDataset(null, BUCKET, "nm000111");
+    expect(listPrivateDatasets(policy, BUCKET)).toEqual(["nm000111"]);
+    expect(isDatasetPrivate(policy, BUCKET, "prepublish")).toBe(false);
+    expect(excludesPrepublish(removePrivateDataset(policy, BUCKET, "prepublish"), BUCKET)).toBe(
+      true,
+    );
+    expect(derivePublicPrefixes(policy, BUCKET, ["prepublish", "staging", "nm000112"])).toEqual(
+      new Set(["nm000112"]),
+    );
+  });
+
+  test("a policy that lacks it is told apart, whatever else it holds", () => {
+    expect(excludesPrepublish(null, BUCKET)).toBe(false);
+    expect(excludesPrepublish(withoutIt, BUCKET)).toBe(false);
+    // One staged dataset, another bucket, or another statement is not the entry.
+    const other = olderPolicy([]);
+    (publicStatement(other) as { NotResource: string[] }).NotResource.push(
+      "arn:aws:s3:::nemar/prepublish/nm000111/*",
+      "arn:aws:s3:::nemar-dev/prepublish/*",
+    );
+    other.Statement.push({
+      Sid: "Other",
+      Effect: "Allow",
+      Principal: "*",
+      Action: "s3:GetObject",
+      NotResource: [STATIC_ARNS[1] as string],
+    });
+    expect(excludesPrepublish(other, BUCKET)).toBe(false);
+  });
+
+  test("the size a create is refused on counts it when the live policy lacks it", () => {
+    const priced = hasHeadroomForNewDataset(withoutIt, BUCKET).bytes;
+    expect(priced).toBe(
+      policyByteSize(withoutIt) +
+        JSON.stringify(`,${STATIC_ARNS[1]}`).length +
+        JSON.stringify(`,${prefixArn(BUCKET, "~".repeat(8))}`).length,
+    );
   });
 });

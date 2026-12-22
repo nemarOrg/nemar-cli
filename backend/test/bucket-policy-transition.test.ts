@@ -127,7 +127,11 @@ describe("transitions over a wildcard policy, through the S3 stand-in", () => {
     s3.setBucketPolicy(rawPolicy([STAGING_PREFIX, ...decade("nm00054").slice(0, 9)]));
     const bytes = await markDatasetPrivate(opts(), "nm000549", policyWriteContext(env()));
     const arns = stored().Statement.find((s) => s.Sid === PUBLIC_ACCESS_SID)?.NotResource;
-    expect(arns).toEqual([prefixArn(BUCKET, STAGING_PREFIX), prefixArn(BUCKET, "nm00054?")]);
+    expect(arns).toEqual([
+      prefixArn(BUCKET, STAGING_PREFIX),
+      "arn:aws:s3:::nemar/prepublish/*",
+      prefixArn(BUCKET, "nm00054?"),
+    ]);
     expect(bytes).toBe(policyByteSize(stored()));
     // Idempotent: nothing to write, so no size.
     expect(await markDatasetPrivate(opts(), "nm000545", policyWriteContext(env()))).toBeNull();

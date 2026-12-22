@@ -108,6 +108,16 @@ This does not replace the lasting design owed above: a later lasting policy desi
    - Free policy capacity through a verified capacity fix (e.g., deleting abandoned private drafts via the deletion path, compacting/rewriting stale entries, or landing an O(1) policy architecture under #3209) and verify headroom with a dry run so the projected candidate policy fits within 20,480 bytes.
    - Only after capacity is verified, resume the approval explicitly (`nemar admin dataset publish approve <id> --resume`). The preflight re-checks projected size before re-entering the step loop and proceeds only when the write fits.
 
+## Amendment of 2026-12-21: a second static entry, `prepublish/*` (ADR 0194)
+
+[Unpublished data lives under one `prepublish/` prefix](0194-unpublished-data-lives-under-one-prepublish-prefix.md) needs one entry of this policy, and it is written here.
+
+1. Every policy write puts `arn:aws:s3:::<bucket>/prepublish/*` beside `staging/*`, whether or not new deposits go there.
+   It is never read as a dataset id, never compacted, and no transition removes it.
+2. A live policy written before the entry existed gets it at the next write, or on demand: `nemar admin storage policy rewrite` writes when it is the only thing missing, and its dry run says so (`adds_prepublish`).
+3. A dataset whose `storage_location` is `prepublish` gets no entry of any kind.
+   That includes the derivative entries of the 2026-12-10 amendment: a new deposit's license tier is `unknown`, so without the exclusion each one would add an entry at the next write of any other dataset.
+
 ## Alternatives considered
 
 - **Compact to thousands (`???`) or with `*`:** a `*` inside the id would match ids of other lengths and is never safe. The owner chose the ten-thousand level in the 2026-12-16 amendment above.

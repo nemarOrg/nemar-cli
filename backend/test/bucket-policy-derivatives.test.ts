@@ -201,6 +201,7 @@ describe("the policy algebra", () => {
     const next = withDerivativeCarveOuts(base, BUCKET, ["nm000202", "nm000201", "nm000203"]);
     expect(notResource(next)).toEqual([
       prefixArn(BUCKET, STAGING_PREFIX),
+      "arn:aws:s3:::nemar/prepublish/*",
       prefixArn(BUCKET, "nm000201"),
       derivativesArn(BUCKET, "nm000202"),
       derivativesArn(BUCKET, "nm000203"),
@@ -584,6 +585,29 @@ describe("a license-tier change rewrites the policy", () => {
 });
 
 describe("the administrator's rewrite", () => {
+  test("a policy that lacks only the static prepublish entry gets it, once", async () => {
+    const live = buildPublicAccessPolicy(BUCKET, ["nm000204"]);
+    const entry = "arn:aws:s3:::nemar/prepublish/*";
+    const stmt = live.Statement[0] as { NotResource: string[] };
+    stmt.NotResource = stmt.NotResource.filter((arn) => arn !== entry);
+    s3.setBucketPolicy(live);
+
+    const plan = await rewriteDerivativeCarveOuts(opts(), policyWriteContext(env()), {
+      dryRun: true,
+    });
+    expect(plan).toMatchObject({ added: [], removed: [], addsPrepublish: true, written: false });
+    expect(puts()).toBe(0);
+
+    const done = await rewriteDerivativeCarveOuts(opts(), policyWriteContext(env()));
+    expect(done).toMatchObject({ addsPrepublish: true, written: true });
+    expect(notResource(s3.getBucketPolicy() as BucketPolicy)).toContain(entry);
+    expect(listPrivateDatasets(s3.getBucketPolicy() as BucketPolicy, BUCKET)).toEqual(["nm000204"]);
+
+    const again = await rewriteDerivativeCarveOuts(opts(), policyWriteContext(env()));
+    expect(again).toMatchObject({ addsPrepublish: false, written: false });
+    expect(puts()).toBe(1);
+  });
+
   test("a dry run answers what it would add and remove and the size, and writes nothing", async () => {
     seedDataset("nm000201", "unknown", "public");
     seedDataset("nm000202", "noderiv", "public");
@@ -600,6 +624,7 @@ describe("the administrator's rewrite", () => {
       removed: ["nm000209"],
       entries: 2,
       closed: false,
+      addsPrepublish: false,
       bytesBefore: policyByteSize(live),
       bytesAfter: policyByteSize(withDerivativeCarveOuts(live, BUCKET, ["nm000201", "nm000202"])),
       fits: true,

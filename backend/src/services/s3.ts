@@ -43,6 +43,7 @@ import {
   type PublicPolicyPreflight,
   areDerivativesClosed,
   derivativeStateKey,
+  excludesPrepublish,
   isDatasetPrivate,
   isDerivativesPrivate,
   isPolicyNearCap,
@@ -724,7 +725,7 @@ export async function fetchSignedNoStore(signed: Request, signal?: AbortSignal):
 export async function fetchS3Object(
   options: PresignedUrlOptions,
   key: string,
-  request: { method: "GET" | "HEAD"; range?: string },
+  request: { method: "GET" | "HEAD"; range?: string; signal?: AbortSignal },
 ): Promise<Response> {
   assertValidS3Key(key);
   const { bucket, region, endpointUrl } = options;
@@ -738,7 +739,7 @@ export async function fetchS3Object(
     method: request.method,
     headers,
   });
-  return fetchSignedNoStore(signed);
+  return fetchSignedNoStore(signed, request.signal);
 }
 
 // ---------------------------------------------------------------------------
@@ -1987,7 +1988,10 @@ export async function lockObjectKeys(
  * Get the current S3 bucket policy
  * Returns null if no policy is set
  */
-export async function getBucketPolicy(options: PresignedUrlOptions): Promise<BucketPolicy | null> {
+export async function getBucketPolicy(
+  options: PresignedUrlOptions,
+  signal?: AbortSignal,
+): Promise<BucketPolicy | null> {
   const { bucket, region, endpointUrl } = options;
   const aws = createS3Client(options);
   // Honors the test-only endpoint override (#1522), the same idiom
@@ -2000,7 +2004,7 @@ export async function getBucketPolicy(options: PresignedUrlOptions): Promise<Buc
   const url = `${origin}/?policy`;
 
   const signed = await aws.sign(url, { method: "GET" });
-  const response = await fetch(signed);
+  const response = await fetch(signed, signal === undefined ? undefined : { signal });
 
   if (response.status === 404) {
     return null; // No policy set
@@ -2087,11 +2091,18 @@ async function putBucketPolicy(
  * (their whole prefix is carved out), so this is not filtered by visibility:
  * the policy, not D1, is what says a dataset is public at the moment of the
  * write, and a publication writes the policy before it flips the D1 row.
+ *
+ * A dataset at `prepublish` is left out: it has nothing under `<id>/`, and an entry for it would
+ * bring back the growth per private dataset that prefix ends (ADR 0194). A new deposit's tier is
+ * `unknown`, so without this every one of them would add an entry at the next write.
  */
 export async function listDerivativeCarveOutCandidates(db: D1Database): Promise<string[]> {
   const placeholders = DERIVATIVE_CARVE_OUT_TIERS.map(() => "?").join(", ");
   const { results } = await db
-    .prepare(`SELECT dataset_id FROM datasets WHERE license_tier IN (${placeholders})`)
+    .prepare(
+      `SELECT dataset_id FROM datasets
+        WHERE license_tier IN (${placeholders}) AND storage_location <> 'prepublish'`,
+    )
     .bind(...DERIVATIVE_CARVE_OUT_TIERS)
     .all<{ dataset_id: string }>();
   return results.map((r) => r.dataset_id).filter(isValidDatasetId);
@@ -2324,6 +2335,8 @@ export interface DerivativeCarveOutRewrite {
   bytesAfter: number;
   /** Whether the rewritten policy is within `MAX_BUCKET_POLICY_BYTES`. */
   fits: boolean;
+  /** Whether the rewrite adds the static `prepublish/*` entry the live policy lacks (ADR 0194). */
+  addsPrepublish: boolean;
   /** Whether a policy was written (never on a dry run or when nothing changes). */
   written: boolean;
 }
@@ -2340,6 +2353,8 @@ export interface DerivativeCarveOutRewrite {
  * and `NoBucketPolicyError` (nothing written, dry run or not) when the bucket
  * has no policy.
  * Writes nothing when the entries are already current, or on a dry run. A
+ * policy without the static `prepublish/*` entry is not current: this is how the
+ * entry gets into the live policy before the first deposit is stored there (ADR 0194). A
  * write is read back and retried on a lost update, like the transitions.
  */
 export async function rewriteDerivativeCarveOuts(
@@ -2369,9 +2384,13 @@ export async function rewriteDerivativeCarveOuts(
       bytesBefore: policyByteSize(current),
       bytesAfter,
       fits: bytesAfter <= MAX_BUCKET_POLICY_BYTES,
+      addsPrepublish: !excludesPrepublish(current, bucket),
       written: false,
     };
-    if (opts.dryRun || derivativeStateKey(current, bucket) === derivativeStateKey(next, bucket)) {
+    const isCurrent =
+      !plan.addsPrepublish &&
+      derivativeStateKey(current, bucket) === derivativeStateKey(next, bucket);
+    if (opts.dryRun || isCurrent) {
       return plan;
     }
     if (!plan.fits) {
@@ -2399,7 +2418,7 @@ export async function rewriteDerivativeCarveOuts(
       withDerivativeCarveOuts(verify, bucket, derivativeIds),
       bucket,
     );
-    if (derivativeStateKey(verify, bucket) === wanted) {
+    if (derivativeStateKey(verify, bucket) === wanted && excludesPrepublish(verify, bucket)) {
       return { ...plan, bytesAfter: written, written: true };
     }
     console.warn(
@@ -2412,8 +2431,9 @@ export async function rewriteDerivativeCarveOuts(
 }
 
 /**
- * Check whether a dataset currently has public read access (no private
- * carve-out in the bucket policy).
+ * Check whether a dataset's public root `<id>/` currently has public read access (no private
+ * carve-out in the bucket policy). Not a question to ask of a dataset at `prepublish`, which has
+ * no carve-out of its own and is private.
  *
  * Note the public-by-default semantics: a dataset is "public" whenever it is
  * not carved out, so a missing/empty policy reports `true` (the inverse of the
