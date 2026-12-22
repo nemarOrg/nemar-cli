@@ -21,7 +21,7 @@ It names no dataset, because this repository is public: `nemar admin storage mig
 | Step | What | Who | Done when |
 | --- | --- | --- | --- |
 | 0 | Make room: drop the fourteen entries of deleted datasets, and publish the ready datasets that have an entry of their own | owner | at least 66 bytes of room, which 0.10.80 needs to accept a deposit or a withdrawal |
-| 1 | One whole move of a sandbox dataset on staging, then get its file from an old clone and from a new one | agent | `Done`, both clones get the file, an old version answers 403 |
+| 1 | On staging, the `prepublish/*` entry (section 7, step 1), then one whole move of a sandbox dataset, then get its file from an old clone and from a new one | agent | `Done`, both clones get the file, an old version answers 403 |
 | 2 | Release 0.10.80 | owner approves | the Worker and `nemar-cli` on npm say 0.10.80, and the policy's first write is the `prepublish/*` entry |
 | 3 | Merge the readers of the dataset workflows, and dispatch the records runs from in between again | owner approves | the runs are green |
 | 4 | Sections 7, 8 and 11 of the runbook | owner, with AWS credentials | every check passed |

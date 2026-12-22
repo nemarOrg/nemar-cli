@@ -244,7 +244,7 @@ Probes 23 to 25 measure the same copy and download directly wherever the remote 
    Publishing a dataset that has an entry of its own frees 32.
 2. The release with ADR 0194 is live in production: the Worker, and `nemar-cli` on npm.
 3. At once, before anything is created or published: step 5 of section 7, which writes the entry.
-   Until it is there, the first write of anybody takes its 34 bytes, and a direct publication that fails halfway could find no room to be undone.
+   Until it is there, the first write of anybody takes its 34 bytes, and with less than that free a direct publication or a restore is refused.
 4. In [nemarDatasets/.github#194](https://github.com/nemarDatasets/.github/pull/194), move `NEMAR_CLI_REF` to the release's commit, and merge it at once.
    The workflows before it read and write `<id>/` whatever the location is: an identifier screen of a staged dataset would find nothing to read, and a manifest of a moved one would be written where anybody can read it.
    Missing recording durations also stay empty for every version that is published before the merge.
@@ -370,6 +370,7 @@ It needs the owner's explicit approval for this run, and a moment when no datase
 `nemar admin dataset publish list` shows a publication under way.
 
 ```bash
+printf 'An anonymous read of this object must be refused.\n' > /path/to/scratch/probe.txt
 nemar admin storage policy rewrite
 nemar admin storage policy rewrite --dry-run
 aws s3api get-bucket-policy --bucket nemar --query Policy --output text \
@@ -380,6 +381,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://nemar.s3.us-east-2.amazonaws.c
 ```
 
 Expected: the dry run after the rewrite has nothing left to change, then `arn:aws:s3:::nemar/prepublish/*`, a length, and `403`.
+The `403` counts only after a length: a private place answers the same for an object that is not there.
 If the first command says that the policy would be over the cap, nothing was written: make room as in step 1 of [the order](#the-order-of-everything-from-section-7-on), and start again.
 If the dry run still reports a change, another write overlapped: wait for it, and start this step again.
 
@@ -875,6 +877,7 @@ No command of sections 11 to 14 was run against Amazon when this was written.
 
 ## 15. Before the first private dataset is moved (ADR 0194, #3323)
 
+This section is about production; a sandbox dataset on staging needs only step 1 of section 7 there.
 Steps 1 to 8 of [the order](#the-order-of-everything-from-section-7-on) are done: the dataset workflows ask for the location, the static entry is in production's policy, the promotion was seen on Amazon with the dev bucket, and the lifecycle rule is in production.
 A dataset that is moved can be published only through a promotion, so do not begin before promotion is released.
 
