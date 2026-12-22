@@ -332,19 +332,22 @@ describe("a staged prefix (ADR 0194)", () => {
             generateUploadPolicy(BUCKET, storageRoot("nm099999", "prepublish")),
           ),
         };
+        const probe = "prepublish/access-probe.txt";
+        s3.putObject(BUCKET, probe, new TextEncoder().encode("probe\n"));
         const r = await canary(argv({ prefix: STAGED }, "--execute"), session, front.url);
         expect(r.exitCode).toBe(0);
         const lines = probeLines(r.stdout);
         const expectEnd = (probes: number[], end: string) => {
           for (const n of probes) expect(lines[n - 1]).toEndWith(end);
         };
-        expectEnd([2, 6, 7, 8, 11, 12, 14], ": 403 AccessDenied");
+        expectEnd([2, 6, 7, 8, 11, 12, 14, 26], ": 403 AccessDenied");
         expectEnd([3, 13], ": 403"); // A HEAD's answer has no body to name the code in.
         expectEnd([1, 4, 5, 9, 10, 15, 16, 21], ": 200");
         expectEnd([18], ": exit 1 (S3 answered 403 AccessDenied)");
         expectEnd([22], ": 412 PreconditionFailed");
         expectEnd([23, 24, 25], ": exit 0");
-        expect(s3.keys(BUCKET, "").every((key) => key.startsWith(`${STAGED}/canary/`))).toBe(true);
+        const written = s3.keys(BUCKET, "").filter((key) => key !== probe);
+        expect(written.every((key) => key.startsWith(`${STAGED}/canary/`))).toBe(true);
       } finally {
         front.stop();
       }
@@ -385,6 +388,7 @@ describe.skipIf(!annexInstalled)("a run against the stand-in", () => {
       `git annex initremote uuid=<the marker's>, fileprefix=${PRESET}: exit 0`,
       "git annex copy --fast --to through that remote (one small file): exit 0",
       "git annex get through that remote (the same file): exit 0",
+      "GET prepublish/access-probe.txt (an object that exists, outside every dataset): 404 NoSuchKey",
     ]);
 
     // The preset remote adopted the marker the canary wrote: one version, never rewritten, and
@@ -441,6 +445,7 @@ describe.skipIf(!annexInstalled)("a run against the stand-in", () => {
       `git annex initremote uuid=<the marker's>, fileprefix=${PRESET}: exit 0`,
       "git annex copy --fast --to through that remote (one small file): exit 0",
       "git annex get through that remote (the same file): exit 0",
+      "GET prepublish/access-probe.txt (an object that exists, outside every dataset): 404 NoSuchKey",
     ]);
     expect(s3.keys(BUCKET, FOLDER)).toEqual([`${FOLDER}present`, `${FOLDER}with space`]);
     expect(s3.keys(BUCKET, PRESET)).toHaveLength(2);
@@ -464,6 +469,7 @@ describe.skipIf(!annexInstalled)("a run against the stand-in", () => {
       `git annex initremote uuid=<the marker's>, fileprefix=${PRESET}: not sent: the marker was not written`,
       "git annex copy --fast --to through that remote (one small file): not sent: the marker was not written",
       "git annex get through that remote (the same file): not sent: the marker was not written",
+      "GET prepublish/access-probe.txt (an object that exists, outside every dataset): 403 AccessDenied",
     ]);
     expect(s3.calls("CreateBucket")).toEqual([]);
     expect(s3.keys(BUCKET, "")).toEqual([]);
@@ -477,7 +483,7 @@ describe.skipIf(!annexInstalled)("a run against the stand-in", () => {
     expect(lines[13]).toContain("not sent: CreateBucket on an existing bucket resets");
     expect(lines[17]).toContain("not sent: CreateBucket on an existing bucket resets");
     expect(lines[22]).toContain("not sent: CreateBucket on an existing bucket resets");
-    expect(lines).toHaveLength(25);
+    expect(lines).toHaveLength(26);
     expect(s3.calls("CreateBucket")).toEqual([]);
   });
 
@@ -523,7 +529,7 @@ describe.skipIf(!annexInstalled)("a run against the stand-in", () => {
       expect(r.exitCode).toBe(0);
       const lines = probeLines(r.stdout);
       expect(lines[0]).toEndWith(": 307 a redirect, not followed");
-      expect(lines.filter((l) => l.includes("307 a redirect, not followed"))).toHaveLength(17);
+      expect(lines.filter((l) => l.includes("307 a redirect, not followed"))).toHaveLength(18);
       // Nothing showed the bucket, so nothing that follows redirects by itself was started.
       expect(lines.filter((l) => l.includes("not sent: "))).toHaveLength(8);
       expect(hits).toBe(0);

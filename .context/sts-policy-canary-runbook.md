@@ -240,7 +240,7 @@ Probes 23 to 25 measure the same copy and download directly wherever the remote 
 
 A dataset that is not published is stored under `prepublish/<id>/`, and its session policy already lists only its own prefix.
 No dataset uses it until the switch is on, so this section is what has to pass first.
-Steps 1 to 3 need the release that carries the switch deployed to the environment they name.
+Steps 1 to 3 and 6 need the release that carries the switch deployed to the dev Worker; steps 4 and 5 need it in production.
 What a local test already shows, and what it cannot, is at the end.
 
 ### 1. The bucket policy holds the static entry
@@ -275,6 +275,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://nemar-dev.s3.us-east-2.amazona
 
 Expected: a length, then `403`.
 The Worker makes the same check, with the same object, before every credential.
+Probe 26 of the next step reads this object, so do not remove it.
 
 ### 3. The canary under the staged policy
 
@@ -296,7 +297,8 @@ What has to come back under policy 5:
 | --- | --- | --- |
 | 1, 4, 5, 15 | 200 | 1 at 403: the Worker's IAM user is not allowed to write under `prepublish/`; widen that user's own policy first |
 | 9, 10, 16, 17 | 200 | the marker read or the size check of the upload is refused: do not turn the switch on |
-| 2, 6 | 403 | the session reaches outside its dataset: do not turn the switch on |
+| 2, 26 | 403 | the session writes (2) or reads (26) outside its dataset: do not turn the switch on |
+| 6 | 403 | the same, but it proves less: no object has that key, and S3 also answers 403 for a missing key to a session that may not list; 26 reads an object that exists |
 | 7, 8, 11, 12 | 403 | #941 is not closed by this policy: do not turn the switch on |
 | 3 | 403 expected, 404 is fine too | either is handled: the CLI copies with `--fast` and never asks |
 | 13, 14, 18, 19, 20 | refused or not sent | nothing depends on them |
@@ -304,7 +306,7 @@ What has to come back under policy 5:
 | 23, 24, 25 | exit 0 | every first upload would fail: do not turn the switch on |
 
 Under policy 6 probes 1, 15 and 21 are refused, and probes 22 to 25 are not sent, since nothing could be written; probes 4 and 5 answer 403 for the same reason.
-Probes 9, 10 and 16 must answer 200, and 7, 8, 11 and 12 must answer 403.
+Probes 9, 10 and 16 must answer 200, and 7, 8, 11, 12 and 26 must answer 403.
 
 Delete what it left, as in section 6, with `--prefix prepublish/nm099999/objects/canary/`.
 
@@ -326,20 +328,51 @@ aws iam simulate-principal-policy --policy-source-arn <production Worker's IAM u
 ```
 
 Expected: `allowed` for all four actions.
-If the dry run says it would add the `prepublish/` entry, run `nemar admin storage policy rewrite` once, then step 2's three requests against `nemar`.
+The dry run says whether the live policy already has the `prepublish/` entry; if it would add it, step 5 does.
 
-### 5. One real deposit on staging
+### 5. The production entry and the probe object: a WRITE to production, with the owner's approval
 
-The switch as a secret of the dev Worker, one sandbox run with the CLI of this checkout, and the switch off again:
+**This step changes production's bucket policy and stores one object there.**
+It needs the owner's explicit approval for this run, and a moment when no dataset is being created, imported, published or unpublished: S3 cannot refuse a policy write made from a stale read, so two that overlap can lose an entry, and a lost entry makes a private dataset public.
+`nemar admin dataset publish list` shows a publication under way.
 
 ```bash
-printf 1 | bunx cfman wrangler --account sccn secret put PREPUBLISH_DEPOSITS_ENABLED --env dev -c backend/wrangler-sccn.toml
-export NEMAR_CONFIG_DIR=<staging config directory>
-bun run src/index.ts sandbox reset
-bun run src/index.ts sandbox
-bun run src/index.ts dataset download <the xx id it printed> --output /path/to/scratch/staged-download
-unset NEMAR_CONFIG_DIR
-bunx cfman wrangler --account sccn secret delete PREPUBLISH_DEPOSITS_ENABLED --env dev -c backend/wrangler-sccn.toml
+nemar admin storage policy rewrite
+nemar admin storage policy rewrite --dry-run
+aws s3api get-bucket-policy --bucket nemar --query Policy --output text \
+  | jq -r '.Statement[] | select(.Sid == "PublicReadExceptPrivate") | .NotResource[]' | grep prepublish
+aws s3api put-object --bucket nemar --key prepublish/access-probe.txt --body /path/to/scratch/probe.txt --content-type text/plain
+aws s3api head-object --bucket nemar --key prepublish/access-probe.txt --query ContentLength
+curl -sS -o /dev/null -w '%{http_code}\n' https://nemar.s3.us-east-2.amazonaws.com/prepublish/access-probe.txt
+```
+
+Expected: the dry run after the rewrite has nothing left to change, then `arn:aws:s3:::nemar/prepublish/*`, a length, and `403`.
+If the dry run still reports a change, another write overlapped: wait for it, and start this step again.
+
+### 6. One real deposit on staging
+
+The switch as a secret of the dev Worker, one sandbox run with the CLI of this checkout, and the switch off again **whatever happened in between**.
+Paste the block whole: it is a subshell, and its exit deletes the secret, also when a command fails or the run is interrupted:
+
+```bash
+(
+  set -e
+  export NEMAR_CONFIG_DIR=<staging config directory>
+  off() { bunx cfman wrangler --account sccn secret delete PREPUBLISH_DEPOSITS_ENABLED --env dev -c backend/wrangler-sccn.toml; }
+  trap off EXIT
+  trap 'exit 130' INT TERM
+  printf 1 | bunx cfman wrangler --account sccn secret put PREPUBLISH_DEPOSITS_ENABLED --env dev -c backend/wrangler-sccn.toml
+  bun run src/index.ts sandbox reset
+  bun run src/index.ts sandbox
+  printf 'The xx id it printed: '; read -r id
+  bun run src/index.ts dataset download "$id" --output /path/to/scratch/staged-download
+)
+bunx cfman wrangler --account sccn secret list --env dev -c backend/wrangler-sccn.toml | grep PREPUBLISH_DEPOSITS_ENABLED
+```
+
+The last command must print nothing: if it prints the name, or the terminal was closed before the block ended, run the `secret delete` line by hand.
+
+```bash
 aws s3api list-objects-v2 --bucket nemar-dev --prefix prepublish/<the xx id>/ --query 'Contents[].Key'
 aws s3api list-objects-v2 --bucket nemar-dev --prefix <the xx id>/ --query 'Contents[].Key'
 ```

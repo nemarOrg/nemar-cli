@@ -39,6 +39,7 @@ import { parseArgs } from "node:util";
 import { AwsClient } from "aws4fetch";
 import { generateDownloadPolicy, generateUploadPolicy } from "../backend/src/services/sts.js";
 import {
+  PREPUBLISH_PROBE_KEY,
   type StorageRoot,
   allStorageRoots,
   isPrepublishRoot,
@@ -193,6 +194,9 @@ export function canaryProbes(args: CanaryArgs): string[] {
     `git annex initremote uuid=<the marker's>, fileprefix=${k.presetFolder}`,
     "git annex copy --fast --to through that remote (one small file)",
     "git annex get through that remote (the same file)",
+    // Last, so the numbers above stay what the runbook calls them. Unlike the key of probe 6 this object
+    // exists, once the runbook's step has stored it, so a refusal is about the policy.
+    `GET ${PREPUBLISH_PROBE_KEY} (an object that exists, outside every dataset)`,
   ];
 }
 
@@ -603,6 +607,7 @@ export async function runCanary(
       ok(first) ? null : "the marker was not written",
       false,
     );
+    report(await signed(client, objectUrl(PREPUBLISH_PROBE_KEY), { method: "GET" }));
   } finally {
     process.off("SIGINT", interrupted);
     process.off("SIGTERM", interrupted);
