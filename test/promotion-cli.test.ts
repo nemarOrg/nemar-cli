@@ -40,6 +40,12 @@ async function recorded(repo: string, ref = "git-annex"): Promise<string | undef
   expect(uuids).toHaveLength(1);
   return remoteLogFields(log, uuids[0] as string)?.get("fileprefix");
 }
+/** The date of the line a git-annex branch goes by for the remote, in seconds. */
+async function dated(repo: string, ref: string): Promise<number> {
+  const log = await git(repo, "show", `${ref}:remote.log`);
+  const uuid = uuidsNamedInRemoteLog(log, "nemar-s3")[0] as string;
+  return Number.parseFloat(remoteLogFields(log, uuid)?.get("timestamp") ?? "");
+}
 const bare = () => join(local.origins, `${ID}.git`);
 const place = (name: string) => join(local.scratch.root, name);
 
@@ -254,18 +260,33 @@ describe.skipIf(!HAVE_GIT_ANNEX)("a staged dataset is published", () => {
       },
     );
 
-    test("a clone from before that git-annex enabled again since, by hand or by an older CLI", async () => {
-      const repo = await cloneFromBefore("used", name("enabled-again"));
-      // It writes the old configuration with today's date, which a merge alone does not outdate.
-      await Bun.sleep(1100);
-      await git(repo, "annex", "enableremote", "nemar-s3");
-      await git(repo, "fetch", "-q", "origin", "git-annex");
-      await git(repo, "annex", "merge");
-      expect(await recorded(repo)).toBe(OLD);
-      local.front.log.length = 0;
-      await ok(nemar(repo, ["dataset", "get"], env()));
-      await expectPublicData(repo);
-    });
+    // `git annex enableremote` writes the old configuration again under a new date, and git-annex goes by
+    // the latest: the time in whole seconds, or one second after the line before it when that is not later.
+    // So a line can be dated ahead of the clock, and the dates are given here and not left to the clock. An
+    // earlier one than the move's is outdated by the merge alone, which every clone above has shown.
+    test.each([
+      ["later than the move", 3600],
+      ["with the very date of the move", 0],
+    ])(
+      "a clone from before that was enabled again, by hand or by an older CLI: dated %s",
+      async (_when, seconds) => {
+        const repo = await cloneFromBefore("used", name(`enabled-again-${seconds}`));
+        const moved = await dated(bare(), "git-annex");
+        const again = await local.spawned(["git", "annex", "enableremote", "nemar-s3"], repo, {
+          GIT_ANNEX_VECTOR_CLOCK: String(moved + seconds),
+        });
+        expect(again.exitCode, again.output).toBe(0);
+        expect(await dated(repo, "git-annex")).toBe(moved + seconds);
+        expect(await recorded(repo)).toBe(OLD);
+        await git(repo, "fetch", "-q", "origin", "git-annex");
+        await git(repo, "annex", "merge");
+        // The merge does not outdate a later line. Of two with one date either may win.
+        if (seconds > 0) expect(await recorded(repo)).toBe(OLD);
+        local.front.log.length = 0;
+        await ok(nemar(repo, ["dataset", "get"], env()));
+        await expectPublicData(repo);
+      },
+    );
   });
 
   test.each([

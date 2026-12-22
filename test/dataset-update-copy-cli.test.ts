@@ -750,36 +750,62 @@ describe(`a dataset the backend stores under prepublish/, on git-annex ${VERSION
     240_000,
   );
 
-  test("a clone from before the dataset moved takes the new place from origin, once it is there", async () => {
-    const id = "nm099939";
-    const { bare, out } = await publishedClone(id, "issue", "nemar-s3", {
-      recordedPrefix: own(id),
-    });
-    // The dataset is now at `<id>/objects`, with its objects, and origin does not say so yet.
-    for (const key of standin.keys(BUCKET, own(id))) {
-      const data = standin.current(BUCKET, key)?.data as Uint8Array;
-      standin.putObject(BUCKET, key.replace("prepublish/", ""), data);
-    }
-    const files = addRecordings(out, 1);
-    const head = await sh(out, ["git", "rev-parse", "HEAD"]);
-    const early = await update(out);
-    expect(early.code, early.log).toBe(1);
-    expect(early.log).toContain("No commit was made");
-    expect(early.log).toContain("The git-annex branch at origin was fetched");
-    expect(await sh(out, ["git", "rev-parse", "HEAD"])).toBe(head);
+  // git-annex goes by the line with the latest date, and dates a new one a second after the line before it
+  // when the clock is not later. `dataset clone` enables the remote and so writes such a line, which can be
+  // ahead of the clock, and of the move's. The dates are therefore given here, relative to the clone's own.
+  // MUTATION: `takeOriginsPlace` answering false fails the first two.
+  test.each([
+    ["before", "nm099939", -600],
+    ["at the same second as", "nm099938", 0],
+    ["after", "nm099937", 600],
+  ])(
+    "a clone from before the dataset moved takes the new place from origin, once it is there: moved %s the clone's own record",
+    async (_when, id, seconds) => {
+      const { bare, out } = await publishedClone(id, "issue", "nemar-s3", {
+        recordedPrefix: own(id),
+      });
+      // The dataset is now at `<id>/objects`, with its objects, and origin does not say so yet.
+      for (const key of standin.keys(BUCKET, own(id))) {
+        const data = standin.current(BUCKET, key)?.data as Uint8Array;
+        standin.putObject(BUCKET, key.replace("prepublish/", ""), data);
+      }
+      const credentials = { AWS_ACCESS_KEY_ID: KEY_FIRST, AWS_SECRET_ACCESS_KEY: SECRET };
+      const date = async (repo: string) => {
+        const log = await sh(repo, ["git", "show", "git-annex:remote.log"]);
+        const dates = [...log.matchAll(/ timestamp=([\d.]+)s/g)].map((m) => Number(m[1]));
+        return Math.max(...dates);
+      };
+      // Far enough ahead that either order of the two is possible.
+      const clonesDate = (await date(out)) + 3600;
+      await sh(out, ["git", "annex", "enableremote", "nemar-s3"], {
+        ...credentials,
+        GIT_ANNEX_VECTOR_CLOCK: String(clonesDate),
+      });
+      expect(await date(out)).toBe(clonesDate);
 
-    const mover = join(scratch.root, `mover-${id}`);
-    await sh(scratch.root, ["git", "clone", "-q", bare, mover]);
-    await sh(mover, ["git", "annex", "init", "-q", "mover"]);
-    await sh(mover, ["git", "annex", "enableremote", "nemar-s3", `fileprefix=${id}/objects/`], {
-      AWS_ACCESS_KEY_ID: KEY_FIRST,
-      AWS_SECRET_ACCESS_KEY: SECRET,
-    });
-    await sh(mover, ["git", "push", "-q", "--no-verify", "origin", "git-annex"]);
-    const r = await update(out);
-    expect(r.code, r.log).toBe(0);
-    await expectAtStandinWithSize(id, out, files);
-  }, 240_000);
+      const files = addRecordings(out, 1);
+      const head = await sh(out, ["git", "rev-parse", "HEAD"]);
+      const early = await update(out);
+      expect(early.code, early.log).toBe(1);
+      expect(early.log).toContain("No commit was made");
+      expect(early.log).toContain("The git-annex branch at origin was fetched");
+      expect(await sh(out, ["git", "rev-parse", "HEAD"])).toBe(head);
+
+      const mover = join(scratch.root, `mover-${id}`);
+      await sh(scratch.root, ["git", "clone", "-q", bare, mover]);
+      await sh(mover, ["git", "annex", "init", "-q", "mover"]);
+      await sh(mover, ["git", "annex", "enableremote", "nemar-s3", `fileprefix=${id}/objects/`], {
+        ...credentials,
+        GIT_ANNEX_VECTOR_CLOCK: String(clonesDate + seconds),
+      });
+      expect(await date(mover)).toBe(clonesDate + seconds);
+      await sh(mover, ["git", "push", "-q", "--no-verify", "origin", "git-annex"]);
+      const r = await update(out);
+      expect(r.code, r.log).toBe(0);
+      await expectAtStandinWithSize(id, out, files);
+    },
+    240_000,
+  );
 
   // Only a git-annex with the gate asks NEMAR to accept the remote before a get.
   // MUTATION: `${id}/objects` instead of the answer's prefix, for `objectsPrefix`.
