@@ -104,6 +104,7 @@ import {
 import { addCi } from "../lib/api/admin.js";
 import { getCurrentUser } from "../lib/api/auth.js";
 import {
+  type ObjectsPlace,
   askObjectsPlace,
   requestDownloadCredentials,
   requestUploadCredentials,
@@ -142,6 +143,7 @@ import {
 } from "../lib/api/publish.js";
 import { type DepositAttestation, resolveAttestation } from "../lib/attestation.js";
 import { isAwsCliAvailable } from "../lib/aws-cli.js";
+import { isCiEnvironment } from "../lib/aws-credential-source.js";
 import { type BidsFilterResult, buildBidsFilterArgs, chooseGetFilter } from "../lib/bids-filter.js";
 import {
   type BidsValidationResult,
@@ -1143,13 +1145,13 @@ function formatProgressBar(
 async function fetchPrivateDatasetCreds(
   datasetId: string,
   visibility: string,
-): Promise<{ credentials: S3Credentials; objectsPrefix: string } | undefined> {
+): Promise<{ credentials: S3Credentials; place: ObjectsPlace["place"] } | undefined> {
   if (visibility === "public") return undefined;
   const spinner = ora("Requesting download credentials...").start();
   try {
     const creds = await requestDownloadCredentials(datasetId);
     spinner.succeed(credentialsReceivedLine("Download", creds.credentials.expiration));
-    return { credentials: toS3Credentials(creds.credentials), objectsPrefix: creds.s3.prefix };
+    return { credentials: toS3Credentials(creds.credentials), place: creds.s3 };
   } catch (error) {
     spinner.fail("Failed to get download credentials");
     console.error(chalk.red(`  ${(error as Error).message}`));
@@ -2023,7 +2025,12 @@ Examples:
       const s3Creds = privateAccess?.credentials;
 
       // Enable S3 remote if available (new datasets have it; old ones use web URLs)
-      const s3Enable = await enableS3Remote(absoluteOutput, "nemar-s3", s3Creds);
+      const s3Enable = await enableS3Remote(
+        absoluteOutput,
+        "nemar-s3",
+        s3Creds,
+        privateAccess?.place,
+      );
       if (s3Enable.enabled) {
         console.log(chalk.dim("  S3 remote enabled for data downloads"));
       } else if (!s3Enable.success) {
@@ -2055,7 +2062,7 @@ Examples:
         const getResult = await getDatasetData(absoluteOutput, {
           jobs: Number.parseInt(options.jobs, 10),
           credentials: s3Creds,
-          objectsPrefix: privateAccess?.objectsPrefix,
+          objectsPrefix: privateAccess?.place.prefix,
           paths: updatePaths,
           extraArgs: matchArgs,
           requireComplete: Boolean(options.requireComplete),
@@ -5356,6 +5363,12 @@ Description:
   - Have tag protection enabled (prevents version manipulation)
   - Have S3 Object Lock enabled (prevents data deletion)
 
+  While it is being published, its files may move to public storage. That can take
+  hours for a large dataset: downloads work meanwhile, and uploads are refused
+  until it is done. 'nemar dataset publish status <dataset-id>' says where it is.
+  A clone you made before needs nothing: 'nemar dataset get', 'push' and 'update'
+  take the new place by themselves.
+
   You can only have one active publication request per dataset.
 
   After a denial, add a note for the reviewer (--note <text>, or --note-file
@@ -5761,7 +5774,11 @@ Examples:
         const total = steps.length;
         console.log("\n  Steps:");
         steps.forEach((step, idx) => {
-          const done = completed.includes(step);
+          // A run that a server without this step began, or a dataset that had nothing to move, records
+          // it late or never; what comes after it cannot run before it is settled.
+          const done =
+            completed.includes(step) ||
+            (step === "s3_promote" && completed.includes("s3_public_read"));
           const isCurrent = result.current_step === step;
           const icon = done
             ? chalk.green("[x]")
@@ -5774,6 +5791,24 @@ Examples:
             `    ${icon} ${chalk.dim(stepNum)} ${label}${isCurrent && result.last_error ? chalk.red(` (error: ${result.last_error})`) : ""}`,
           );
         });
+      }
+
+      if (result.promotion) {
+        console.log(
+          `\n  ${chalk.cyan("Moving to public storage:")} ${plain(result.promotion.state)}`,
+        );
+        if (result.promotion.reason) {
+          console.log(
+            `    Stopped at ${plain(result.promotion.phase ?? "an unknown step")}: ${plain(result.promotion.reason)}`,
+          );
+        }
+        // Not in a workflow's log: the dataset is not published yet.
+        if (result.promotion.key && !isCiEnvironment(process.env)) {
+          console.log(`    File: ${plain(result.promotion.key)}`);
+        }
+        console.log(
+          chalk.dim("    Downloads work meanwhile; uploads are refused until it is published."),
+        );
       }
 
       if (result.status === "published" && result.approved_at) {
@@ -6181,8 +6216,8 @@ Examples:
     }
 
     // For private datasets, fetch temporary S3 download credentials.
-    const cloneS3Creds = (await fetchPrivateDatasetCreds(datasetId, datasetVisibility))
-      ?.credentials;
+    const cloneAccess = await fetchPrivateDatasetCreds(datasetId, datasetVisibility);
+    const cloneS3Creds = cloneAccess?.credentials;
 
     spinner = ora("Cloning dataset...").start();
     const result = await cloneDataset(repoUrl, outputPath);
@@ -6195,7 +6230,7 @@ Examples:
     spinner.succeed("Dataset cloned");
 
     // Enable S3 remote if available (new datasets have it; old ones use web URLs)
-    const s3Enable = await enableS3Remote(outputPath, "nemar-s3", cloneS3Creds);
+    const s3Enable = await enableS3Remote(outputPath, "nemar-s3", cloneS3Creds, cloneAccess?.place);
     if (s3Enable.enabled) {
       console.log(chalk.dim("  S3 remote enabled for data downloads"));
     } else if (!s3Enable.success) {
@@ -6428,7 +6463,7 @@ Examples:
 
     // Enable the main service's remote if available (idempotent); a data host clone has none.
     if (!dataHostClone) {
-      const s3Enable = await enableS3Remote(cwd, "nemar-s3", getS3Creds);
+      const s3Enable = await enableS3Remote(cwd, "nemar-s3", getS3Creds, getCreds?.s3);
       if (!s3Enable.success && !s3Enable.enabled) {
         console.log(chalk.yellow(`  Warning: Could not enable S3 remote: ${s3Enable.error}`));
       }

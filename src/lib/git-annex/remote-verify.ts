@@ -21,6 +21,7 @@
  * remote and the mismatch, and nothing is verified.
  */
 
+import { remoteLogFields, uuidsNamedInRemoteLog } from "../../../shared/annex-remote-log.js";
 import {
   isStagedObjectsPrefix,
   objectsWirePrefix,
@@ -34,29 +35,9 @@ import {
   fetchOriginAnnexBranch,
   loopbackTestEndpoint,
   readBucketAnnexUuid,
-  uuidsNamedInRemoteLog,
 } from "./s3-remote.js";
 
-/**
- * The configuration fields the git-annex branch's `remote.log` currently records for `uuid` (its
- * line with the latest timestamp), or null when it records none. Pure, for the test.
- */
-export function remoteLogFields(remoteLog: string, uuid: string): Map<string, string> | null {
-  let latest: { at: number; fields: Map<string, string> } | null = null;
-  for (const line of remoteLog.split("\n")) {
-    const tokens = line.trim().split(/\s+/).filter(Boolean);
-    if (tokens[0] !== uuid || tokens.length < 2) continue;
-    const fields = new Map<string, string>();
-    for (const token of tokens.slice(1)) {
-      const eq = token.indexOf("=");
-      if (eq > 0) fields.set(token.slice(0, eq), token.slice(eq + 1));
-    }
-    const at = Number.parseFloat((fields.get("timestamp") ?? "").replace(/s$/, ""));
-    const stamp = Number.isFinite(at) ? at : Number.NEGATIVE_INFINITY;
-    if (!latest || stamp >= latest.at) latest = { at: stamp, fields };
-  }
-  return latest?.fields ?? null;
-}
+export { remoteLogFields };
 
 /**
  * The configuration fields `configureS3Remote` passes for `config`, as `remote.log` records them:
@@ -609,12 +590,101 @@ export async function placeProblemAfterFetch(
       const why = origin.error ? `could not be fetched: ${origin.error}` : "is not there yet";
       return `${before}. If the dataset was moved, its git-annex branch at origin says where to, and that branch ${why}`;
     }
-    const after = await listedPlaceProblem(path, name, listed);
+    let after = await listedPlaceProblem(path, name, listed);
+    if (after !== null && (await takeOriginsPlace(path, name, listed))) {
+      after = await listedPlaceProblem(path, name, listed);
+    }
     if (after !== null) {
       return `${after}. The git-annex branch at origin was fetched and does not change this, so running the command again will not either; write to support@nemar.org`;
     }
   }
   return useRecordedConfiguration(path, name);
+}
+
+/**
+ * Record `listed` for `name` in this clone when origin's git-annex branch records it there and only this
+ * clone's own does not. `git annex enableremote`, run in a clone that had not taken a move yet, writes the
+ * old configuration again with today's date, and git-annex goes by the latest line, so a merge does not
+ * help. The uuid has to be the one enabled here; the rest is git-annex's to write. True when it did.
+ */
+async function takeOriginsPlace(
+  path: string,
+  name: string,
+  listed: { bucket: string; prefix: string; region: string },
+): Promise<boolean> {
+  const recorded = checkRecordedRemote(
+    await remoteLogAt(path, "refs/remotes/origin/git-annex").catch(() => ""),
+    name,
+    expectedS3Remote(listed, undefined, { marker: false }).fields,
+    expectedS3Remote(listed, undefined, { marker: false }).optional,
+  );
+  if ("problem" in recorded || recorded.uuid === null) return false;
+  const own = remoteLogFields(
+    await remoteLogAt(path, "refs/heads/git-annex").catch(() => ""),
+    recorded.uuid,
+  );
+  if (own?.get("name") !== name || !isStagedObjectsPrefix(own.get("fileprefix") ?? ""))
+    return false;
+  const from = (own.get("fileprefix") as string).replace(/\/$/, "");
+  const to = listed.prefix.replace(/\/$/, "");
+  // A public address that spells the old prefix out moves with it, as it did at origin.
+  const publicUrl = own.get("publicurl");
+  const taken = await runCommand(
+    [
+      "git",
+      "annex",
+      "enableremote",
+      name,
+      `fileprefix=${to}/`,
+      ...(publicUrl?.includes(from) ? [`publicurl=${publicUrl.replaceAll(from, to)}`] : []),
+    ],
+    { cwd: path },
+  );
+  return taken.exitCode === 0;
+}
+
+/**
+ * What has to happen before `git annex enableremote` may run in this clone, which writes the
+ * configuration the clone records back with today's date: run over a record from before the dataset was
+ * published (ADR 0194), it would undo the move for this clone, and for everybody once it is pushed.
+ *
+ * `listed` is where the server says the objects are, when it was asked. Without it, a clone that records
+ * the staged place takes origin's git-annex branch, which is all a person who is not signed in has. A clone
+ * that records the public place asks nobody and answers `enable`, as does one with no such remote.
+ *
+ * `enabled`: leave it as it is, git-annex knows the remote. `problem`: neither; the sentence says why.
+ */
+export async function beforeEnablingRemote(
+  path: string,
+  name: string,
+  listed?: { bucket: string; prefix: string; region: string },
+): Promise<{ next: "enable" } | { next: "enabled" } | { problem: string }> {
+  const log = await remoteLogAt(path, "refs/heads/git-annex").catch(() => "");
+  const uuids = uuidsNamedInRemoteLog(log, name);
+  const recorded = uuids.length === 1 ? remoteLogFields(log, uuids[0] as string) : null;
+  const prefix = recorded?.get("fileprefix")?.replace(/\/$/, "");
+  if (!recorded || prefix === undefined) return { next: "enable" };
+  if (listed) {
+    if (prefix === listed.prefix.replace(/\/$/, "")) return { next: "enable" };
+    const problem = await placeProblemAfterFetch(path, name, listed);
+    return problem === null ? { next: "enable" } : { problem };
+  }
+  if (!isStagedObjectsPrefix(prefix)) return { next: "enable" };
+  const id = await getDatasetIdFromRemote(path);
+  const bucket = recorded.get("bucket");
+  if (id && bucket) {
+    const problem = await placeProblemAfterFetch(path, name, {
+      bucket,
+      prefix: objectsWirePrefix(publicStorageRoot(id)),
+      region: recorded.get("datacenter") ?? NEMAR_REGION,
+    });
+    if (problem === null) return { next: "enable" };
+  }
+  // Not published as far as anybody here can say.
+  const enabled = await runCommand(["git", "config", "--get", `remote.${name}.annex-uuid`], {
+    cwd: path,
+  });
+  return { next: enabled.stdout.trim() === uuids[0] ? "enabled" : "enable" };
 }
 
 /**

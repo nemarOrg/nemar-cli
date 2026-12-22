@@ -7,6 +7,7 @@
 
 import { basename, join } from "node:path";
 import { AwsClient } from "aws4fetch";
+import { uuidsNamedInRemoteLog } from "../../../shared/annex-remote-log.js";
 import { shellQuote } from "../../../shared/license-file.js";
 import { isStagedObjectsPrefix } from "../../../shared/storage-location.js";
 import { runCommand } from "./run-command.js";
@@ -511,13 +512,21 @@ export async function clearAnnexCredentials(path: string): Promise<void> {
  *
  * Returns success even if the remote doesn't exist (old datasets without S3 remote),
  * so callers don't need to handle backward compatibility.
+ *
+ * `listed` is where the server says the objects are, when the caller asked. A clone from before its dataset
+ * was published takes the new place first, and is not enabled when it cannot (`beforeEnablingRemote`).
  */
 export async function enableS3Remote(
   path: string,
   remoteName = "nemar-s3",
   credentials?: S3Credentials,
+  listed?: Pick<S3RemoteConfig, "bucket" | "prefix" | "region">,
 ): Promise<{ success: boolean; enabled: boolean; error?: string }> {
   try {
+    const { beforeEnablingRemote } = await import("./remote-verify.js");
+    const before = await beforeEnablingRemote(path, remoteName, listed);
+    if ("problem" in before) return { success: false, enabled: false, error: before.problem };
+    if (before.next === "enabled") return { success: true, enabled: true };
     const env = awsCredentialEnv(credentials) ?? {};
 
     const { stderr, exitCode } = await runCommand(["git", "annex", "enableremote", remoteName], {
@@ -754,36 +763,7 @@ export async function selectAnnexS3Remote(
 // The bucket's annex-uuid against the git-annex branch (#1320)
 // ---------------------------------------------------------------------------
 
-/**
- * The uuids the git-annex branch's `remote.log` currently names `name`. A uuid appears once per
- * change to its configuration, and the line with the latest timestamp is its current one, so a
- * remote renamed away from `name` no longer counts. Pure, for the test.
- */
-export function uuidsNamedInRemoteLog(remoteLog: string, name: string): string[] {
-  const latest = new Map<string, { at: number; order: number; fields: Map<string, string> }>();
-  let order = 0;
-  for (const line of remoteLog.split("\n")) {
-    const tokens = line.trim().split(/\s+/).filter(Boolean);
-    if (tokens.length < 2) continue;
-    const uuid = tokens[0] as string;
-    const fields = new Map<string, string>();
-    for (const token of tokens.slice(1)) {
-      const eq = token.indexOf("=");
-      if (eq > 0) fields.set(token.slice(0, eq), token.slice(eq + 1));
-    }
-    const at = Number.parseFloat((fields.get("timestamp") ?? "").replace(/s$/, ""));
-    const stamp = Number.isFinite(at) ? at : Number.NEGATIVE_INFINITY;
-    order += 1;
-    const prior = latest.get(uuid);
-    if (!prior || stamp > prior.at || (stamp === prior.at && order > prior.order)) {
-      latest.set(uuid, { at: stamp, order, fields });
-    }
-  }
-  return [...latest.entries()]
-    .filter(([, entry]) => entry.fields.get("name") === name)
-    .map(([uuid]) => uuid)
-    .sort();
-}
+export { uuidsNamedInRemoteLog };
 
 /** The bucket marker compared with the UUIDs recorded in Git. */
 export type AnnexUuidPreflight =

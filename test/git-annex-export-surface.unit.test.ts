@@ -111,6 +111,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "xmlText",
   ],
   "remote-verify": [
+    "beforeEnablingRemote",
     "bucketPublicUrls",
     "checkRecordedRemote",
     "defaultExpectedRemotes",
@@ -341,6 +342,8 @@ const INTERNAL_WIRING = [
   "listedPlaceProblem",
   // The same question, asked again once origin's git-annex branch was fetched (#3321).
   "placeProblemAfterFetch",
+  // What a clone from before its dataset was published does first (#3322); `enableS3Remote` asks it.
+  "beforeEnablingRemote",
   "wayForward",
   "configureS3RemoteArgs",
   "bucketPublicUrls",
