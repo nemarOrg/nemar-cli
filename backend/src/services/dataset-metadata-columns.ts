@@ -552,7 +552,9 @@ export const DERIVATIVE_REWRITE_FAILED_TAG = "[bucket-policy:derivatives]";
  * policy) the `derivatives_rewrite_failed` alert (naming the first dataset of
  * the day, one daily stamp), and the
  * next policy write (any visibility transition, or the administrator's
- * rewrite) corrects the entries, since every write rebuilds them from D1.
+ * rewrite) corrects the derivative entries, since every write rebuilds them
+ * from D1. The entry of a private dataset itself is rebuilt by none: when the
+ * failed rewrite lost one, it has put it back or mailed `entries_lost`.
  */
 async function rewriteCarveOutsAfterTierChange(env: Bindings, datasetId: string): Promise<void> {
   try {
@@ -569,7 +571,7 @@ async function rewriteCarveOutsAfterTierChange(env: Bindings, datasetId: string)
     await notifyIfPolicyNearCap(env, result.written ? result.bytesAfter : null);
   } catch (err) {
     console.error(
-      `${DERIVATIVE_REWRITE_FAILED_TAG} rewrite after the license-tier change of ${datasetId} failed; the next policy write corrects it:`,
+      `${DERIVATIVE_REWRITE_FAILED_TAG} rewrite after the license-tier change of ${datasetId} failed; the next policy write rebuilds the derivative entries, and not the entry of a private dataset itself:`,
       err instanceof Error ? err.message : err,
     );
     if (err instanceof BucketPolicyFullError) {

@@ -98,7 +98,7 @@ import {
   uncoveredAtSource,
 } from "./promotion.js";
 import { type ListedObject, type S3Io, listObjectsAfter } from "./s3-object-copy.js";
-import { EntriesLostError, getBucketPolicy, s3OptionsFromEnv } from "./s3.js";
+import { EntriesAtRiskError, getBucketPolicy, s3OptionsFromEnv } from "./s3.js";
 import {
   FILES_AT_ONCE,
   type KeptBecause,
@@ -187,7 +187,7 @@ export async function migrationCall(call: MigrationCall): Promise<MigrationResul
     const lost = err instanceof LeaseLost ? err : err instanceof Error ? err.cause : null;
     if (lost instanceof LeaseLost) {
       // Datasets that a write of the policy left open are named in the outer one.
-      const error = err instanceof EntriesLostError ? err.message : lost.message;
+      const error = err instanceof EntriesAtRiskError ? err.message : lost.message;
       console.error(`${TAG} ${error}`);
       return { status: 409, body: { error, code: "migration_taken_over" } };
     }

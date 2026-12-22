@@ -925,8 +925,11 @@ export interface PolicyWriteContext {
   env: Bindings;
   /** Told after a write that put the closed entry; `exactBytes` is what the exact entries would have cost. */
   onDerivativesClosed(written: { bytes: number; exactBytes: number }): Promise<void>;
-  /** Told when a write ended without the entries of other private datasets, and which are there again. */
-  onEntriesLost(lost: { restored: string[]; open: string[] }): Promise<void>;
+  /**
+   * Told when a write ended without the entries of other private datasets, and which are there again.
+   * `unverified`: the policy could not be read back, so there may be others.
+   */
+  onEntriesLost(lost: { restored: string[]; open: string[]; unverified: boolean }): Promise<void>;
 }
 
 /**

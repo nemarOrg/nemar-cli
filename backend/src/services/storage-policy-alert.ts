@@ -36,7 +36,8 @@
  *  - `old_storage_open`: private files of a dataset that moves, or moved, to `prepublish/` were at its public
  *    root without a policy entry, and whether the entry could be put back (keyed per dataset and outcome);
  *  - `entries_lost`: a write of the policy met another writer's, stopped, and left private datasets without
- *    their entries; which could be put back (keyed by the datasets and the outcome);
+ *    their entries, and which could be put back; or it could not be read back, so that nobody knows whether it
+ *    did (keyed by the datasets and the outcome);
  *  - `old_place_recorded`: the git-annex branch of a dataset that moved to `prepublish/` names its old place
  *    again (keyed per dataset). Nothing repairs it but the administrator's command.
  *
@@ -110,7 +111,7 @@ export type StoragePolicyAlert =
   | { condition: "staged_copy_moved_back"; datasetId: string }
   | { condition: "staged_copy_failed"; datasetId: string; reason: string }
   | { condition: "old_storage_open"; datasetId: string; reason: string; restored: boolean }
-  | { condition: "entries_lost"; restored: string[]; open: string[] }
+  | { condition: "entries_lost"; restored: string[]; open: string[]; unverified: boolean }
   | { condition: "old_place_recorded"; datasetId: string };
 
 /** The conditions that are about one dataset, each mailed for each. */
@@ -142,7 +143,9 @@ function alertKey(alert: StoragePolicyAlert): string {
     return `${alert.condition}:open:${alert.datasetId}`;
   }
   if (alert.condition === "entries_lost") {
-    return `${alert.condition}:${alert.open.length > 0 ? `open:${alert.open.join(",")}` : alert.restored.join(",")}`;
+    const outcome =
+      alert.open.length > 0 ? `open:${alert.open.join(",")}` : alert.restored.join(",");
+    return `${alert.condition}:${alert.unverified ? "unverified:" : ""}${outcome}`;
   }
   if (PER_DATASET.has(alert.condition) && "datasetId" in alert) {
     return `${alert.condition}:${alert.datasetId}`;
@@ -213,7 +216,7 @@ function describe(alert: StoragePolicyAlert): {
         lines: [
           `The rewrite failed: ${alert.reason}.`,
           "The tier is stored; the policy keeps its previous derivative entries until the next policy write. Run nemar admin storage policy rewrite once the cause is fixed.",
-          "This alert is sent at most once a day: license-tier changes of other datasets may also have failed since then without a mail (search the logs for `[bucket-policy:derivatives]`). `nemar admin storage policy rewrite` rebuilds every dataset's entries from D1, so one run corrects them all.",
+          "This alert is sent at most once a day: license-tier changes of other datasets may also have failed since then without a mail (search the logs for `[bucket-policy:derivatives]`). `nemar admin storage policy rewrite` rebuilds every dataset's derivative entries from D1, so one run corrects them all. It does not rebuild the entry of a private dataset itself; when one was lost, a mail of its own names it.",
         ],
       };
     case "prepublish_exposed":
@@ -322,11 +325,21 @@ function describe(alert: StoragePolicyAlert): {
     case "entries_lost":
       return {
         subject:
-          alert.open.length === 0
-            ? "[NEMAR] ALERT: private datasets lost their bucket-policy entries for a time"
-            : "[NEMAR] ALERT: private datasets may be readable by anyone",
-        headline: "Two writes of the bucket policy met, and entries of private datasets were lost",
+          alert.open.length > 0
+            ? "[NEMAR] ALERT: private datasets may be readable by anyone"
+            : alert.unverified
+              ? "[NEMAR] ALERT: a write of the bucket policy could not be verified"
+              : "[NEMAR] ALERT: private datasets lost their bucket-policy entries for a time",
+        headline:
+          alert.open.length + alert.restored.length > 0
+            ? "Two writes of the bucket policy met, and entries of private datasets were lost"
+            : "The bucket policy was written, and could not be read back",
         lines: [
+          ...(alert.unverified
+            ? [
+                'It is not known whether every private dataset has its entry still. Compare the live policy with the private datasets now: nemar admin storage migrate --remaining names each one that should have its own and has none, and section 16 of .context/sts-policy-canary-runbook.md, "A private dataset without its entry", says how to add one by hand.',
+              ]
+            : []),
           ...(alert.open.length === 0
             ? []
             : [

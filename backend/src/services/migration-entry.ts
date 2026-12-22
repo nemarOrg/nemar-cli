@@ -272,7 +272,7 @@ export async function dropEntries(
     if (opts.dryRun) throw err;
     // An attempt before the one that failed may have written the policy without them.
     const needed = await firstNeeded(env, io, datasetIds).catch(() => null);
-    // When it is an `EntriesLostError`, what it says of other datasets has to be read, and the next call goes on.
+    // When it is an `EntriesAtRiskError`, what it says of other datasets has to be read, and the next call goes on.
     const stays = err instanceof OldPlaceOccupied || err instanceof EntryMustStayError;
     if (stays && needed !== null) return { kind: "occupied", datasetId: needed };
     throw err;
