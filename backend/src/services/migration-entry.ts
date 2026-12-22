@@ -318,7 +318,10 @@ export interface MovedLookResult {
   restored: number;
   /** Datasets whose git-annex branch names the old place again. Told, and not corrected. */
   misplaced: number;
+  /** Datasets whose files at the old place, or whose entry, could not be looked at: something may be open. */
   failed: number;
+  /** git-annex branches that could not be read. No file is shown to anybody by that. */
+  unread: number;
 }
 
 /**
@@ -328,15 +331,32 @@ export interface MovedLookResult {
  * One read of the policy, a listing of the bucket's top-level folders (a request for each 1,000 of them, however
  * many datasets moved), the git-annex branches of {@link LOOK_BRANCHES} datasets, those not looked at for the
  * longest, four D1 statements, and more only for a dataset where something is wrong. It rejects when the folders
- * could not be listed to the end, or one of these datasets could not be looked at.
+ * could not be listed to the end, or one of these datasets or branches could not be looked at, and says which.
  */
 export async function runMovedDatasetsLook(env: Bindings): Promise<MovedLookResult> {
-  const nothing = { looked: 0, reopened: 0, restored: 0, misplaced: 0, failed: 0 };
+  const nothing = { looked: 0, reopened: 0, restored: 0, misplaced: 0, failed: 0, unread: 0 };
   if (!isExactProduction(env)) return { skipped: true, ...nothing };
   const result = await lookAtMovedDatasets(env);
-  if (result.failed > 0)
-    throw new Error(`${result.failed} moved dataset(s) could not be looked at`);
+  const problem = lookProblem(result);
+  if (problem !== null) throw problem;
   return result;
+}
+
+/** What the job ends with when something could not be looked at. An open file and an unread branch are told apart. */
+export function lookProblem(result: Pick<MovedLookResult, "failed" | "unread">): Error | null {
+  const problems = [
+    ...(result.failed > 0
+      ? [`${result.failed} moved dataset(s) could not be looked at, and may have open files`]
+      : []),
+    ...(result.unread > 0
+      ? [`${result.unread} git-annex branch(es) could not be read, which opens no file`]
+      : []),
+  ];
+  if (problems.length === 0) return null;
+  const err = new Error(problems.join("; "));
+  // The heartbeat ledger keeps this word and no message, so it has to say which of the two it is.
+  err.name = result.failed > 0 ? "MovedDatasetsNotSeen" : "BranchesNotRead";
+  return err;
 }
 
 /** {@link runMovedDatasetsLook} without its fence. */
@@ -348,6 +368,7 @@ export async function lookAtMovedDatasets(env: Bindings): Promise<MovedLookResul
     restored: 0,
     misplaced: 0,
     failed: 0,
+    unread: 0,
   };
   const options = s3OptionsFromEnv(env);
   const io: S3Io = { options, onRequest: () => {} };
@@ -396,7 +417,12 @@ export async function lookAtMovedDatasets(env: Bindings): Promise<MovedLookResul
       failed(dataset_id, err);
     }
   }
-  await lookAtBranches(env, io, result, failed);
+  try {
+    await lookAtBranches(env, io, result);
+  } catch (err) {
+    result.unread += 1;
+    console.error(`${TAG} could not look at the git-annex branches:`, err);
+  }
   return result;
 }
 
@@ -405,12 +431,7 @@ export async function lookAtMovedDatasets(env: Bindings): Promise<MovedLookResul
  * records the old one, and an older CLI may push that at any time. No file is lost or shown by it, so it is told
  * and left to the administrator's command. A dataset whose move is under way is read by the move itself.
  */
-async function lookAtBranches(
-  env: Bindings,
-  io: S3Io,
-  result: MovedLookResult,
-  failed: (id: string, err: unknown) => void,
-): Promise<void> {
+async function lookAtBranches(env: Bindings, io: S3Io, result: MovedLookResult): Promise<void> {
   const { results: due } = await env.DB.prepare(
     `SELECT d.dataset_id, d.github_repo FROM dataset_migrations m JOIN datasets d ON d.dataset_id = m.dataset_id
       WHERE d.storage_location = 'prepublish' AND m.entry_dropped_at IS NOT NULL AND m.rolled_back_at IS NULL
@@ -440,7 +461,8 @@ async function lookAtBranches(
         datasetId: dataset_id,
       });
     } catch (err) {
-      failed(dataset_id, err);
+      result.unread += 1;
+      console.error(`${TAG} ${dataset_id}: could not read its git-annex branch:`, err);
     }
   }
 }
@@ -450,7 +472,10 @@ async function reopenUnderLease(env: Bindings, io: S3Io, datasetId: string): Pro
   const lease = await leaseMove(env.DB, datasetId);
   if (lease === null) {
     if ((await readMove(env.DB, datasetId))?.storage_location !== "prepublish") return false;
-    // Not silently: a call that was cut off holds its lease for some minutes and looks at nothing.
+    // The record is that call's, so only the entry is made sure of. A call that was cut off holds its lease for
+    // some minutes and looks at nothing, so the next look is a day away.
+    if (!(await isOldPlaceOccupied(io, datasetId))) return false;
+    await holdEntry(env, datasetId, ARRIVED);
     throw new Error("something is stored at its public place while a call of its move is at work");
   }
   try {

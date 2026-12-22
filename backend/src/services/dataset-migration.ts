@@ -47,6 +47,7 @@ import {
   holdEntry,
   isOldPlaceOccupied,
   proveOldPlacePrivate,
+  reopenIfOccupied,
   writeEntry,
 } from "./migration-entry.js";
 import {
@@ -827,8 +828,9 @@ async function recordAgain({ repo, pat, hold }: Work, run: CopyRun): Promise<Sai
 }
 
 /**
- * After the move: whether origin's git-annex branch still sends clones to the new place, which a push from a clone
- * that is older than the move can undo at any time. With `hold` the place is recorded again.
+ * After the move: whether anything was stored at the public place since, where anyone can read it, and whether
+ * origin's git-annex branch still sends clones to the new place, which a push from a clone that is older than the
+ * move can undo at any time. With `hold` the entry is put back and the move opened again, or the place recorded.
  */
 async function lookAgain({
   call,
@@ -836,6 +838,14 @@ async function lookAgain({
   hold,
 }: Pick<Work, "call" | "move"> & Partial<Pick<Work, "hold">>): Promise<Said> {
   const { env, datasetId } = call;
+  if (hold === undefined) {
+    if (await isOldPlaceOccupied(ioOf(env), datasetId)) {
+      return wouldBe(
+        "clear",
+        "Something was stored at its public place after its move, where anyone who knows its name may read it. Its policy entry would be put back at once, and its move would go on from there.",
+      );
+    }
+  } else if (await reopenIfOccupied(env, ioOf(env), datasetId)) return arrivedAgain(datasetId);
   const { destination } = migrationRoots(datasetId);
   const repo = move.github_repo?.split("/")[1];
   if (!repo) throw new Refused("not_movable", "it has no repository");
@@ -898,7 +908,7 @@ async function saidOfDrop(
 const arrivedAgain = (datasetId: string): Said => ({
   state: "more",
   step: "clear",
-  message: `Something was stored at the public place of ${datasetId} again, so its policy entry stays, and its move goes on from there.`,
+  message: `Something was stored at the public place of ${datasetId} again, so its policy entry is kept, or was put back, and its move goes on from there.`,
 });
 
 /** The datasets of this one's decade that wait for nothing but their entries. */
@@ -971,7 +981,7 @@ async function dropDecade(call: MigrationCall, move: Move, execute: boolean): Pr
 async function takeBack(call: MigrationCall, move: Move, execute: boolean): Promise<Said> {
   switch (phaseOf(move)) {
     case "public":
-      if (move.rolled_back_at !== null) return leftover(call, move);
+      if (move.rolled_back_at !== null) return leftover(call, move, execute);
       throw new Refused("nothing_to_take_back", "it is at its public root, and not being moved");
     case "copy":
       if (!execute) {
@@ -1149,9 +1159,12 @@ const JOBS =
 /**
  * After the move was taken back: whether a person may delete what stayed under `prepublish/`. Not before every job
  * is over that may have asked for that place, and not while a file there has other bytes than its counterpart, or
- * none: it may be the only one of its kind. It reads, whether or not `--apply` was given, and deletes nothing.
+ * none: it may be the only one of its kind; and not while origin's git-annex branch sends clones there, which a
+ * push from a clone made during the move can bring back. With `execute` the public place is recorded again. It
+ * changes nothing else, and deletes nothing.
  */
-async function leftover({ env, datasetId, request }: MigrationCall, move: Move): Promise<Said> {
+async function leftover(call: MigrationCall, move: Move, execute: boolean): Promise<Said> {
+  const { env, datasetId, request } = call;
   if (!move.leftover_now) return waiting("leftover", move.leftover_from, JOBS);
   const { source, destination } = migrationRoots(datasetId);
   const run = new BoundedRun(s3OptionsFromEnv(env), copyLimits(env));
@@ -1184,6 +1197,23 @@ async function leftover({ env, datasetId, request }: MigrationCall, move: Move):
     });
     more = page.more;
     if (!more && kept.count === 0) {
+      const repo = move.github_repo?.split("/")[1];
+      if (!repo) throw new Refused("not_movable", "it has no repository");
+      const dataset = await annexedAt(run.io, source);
+      const pat = await getDatasetsToken(env);
+      if ((await checkRecordedPlace(repo, pat, dataset, source)) === "elsewhere") {
+        if (!execute) {
+          return wouldBe(
+            "record",
+            "Its git-annex branch names prepublish/ again, from a clone made during the move, so do not delete the copy there. The public place would be recorded once more.",
+          );
+        }
+        await leased(call, move, async ({ hold }) => {
+          await hold.check();
+          await recordPlace(repo, pat, dataset, source);
+          return takenBack();
+        });
+      }
       return {
         state: "done",
         step: "leftover",
