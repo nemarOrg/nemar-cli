@@ -1382,6 +1382,8 @@
     "backend/test/notice-minute-expiry.test.ts": 300,
     "backend/test/prepublish-deposits.test.ts": 1400,
     "backend/test/prepublish-switch-flag.test.ts": 10,
+    "backend/test/promotion.test.ts": 31000,
+    "backend/test/publication-promote-boundaries.test.ts": 700,
     "test/migration-pattern-length.unit.test.ts": 80
   },
   "version": 1

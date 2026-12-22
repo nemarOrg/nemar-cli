@@ -670,6 +670,7 @@ describe("where a dataset is stored, as the download credentials say it", () => 
   });
 });
 
+// Only the approval of a publication request promotes: promotion.test.ts.
 describe("a staged dataset cannot be made public before promotion", () => {
   const ID = "nm000779";
 
@@ -706,39 +707,13 @@ describe("a staged dataset cannot be made public before promotion", () => {
   describe.each(["prepublish", "promoting"])("at %s", (location) => {
     beforeEach(() => addDataset(ID, location, { is_sandbox: 0 }));
 
-    test("approve: 409 with the typed reason", async () => {
-      request();
-      const { status, body } = await expectRefusedUntouched(() =>
-        post(`/admin/publish/${ID}/approve`, {}, { key: ADMIN_KEY }),
-      );
-      expect(status).toBe(409);
-      expect(body).toMatchObject({ code: "prepublish_not_promotable", dataset_id: ID });
-    });
-
-    test("approve --resume of a run already started: the same", async () => {
-      request("approving");
-      const { status, body } = await expectRefusedUntouched(() =>
-        post(`/admin/publish/${ID}/approve`, { resume: true }, { key: ADMIN_KEY }),
-      );
-      expect(status).toBe(409);
-      expect(body.code).toBe("prepublish_not_promotable");
-    });
-
-    test("approve-dispatch, the web's approval: refused before any claim", async () => {
-      request();
-      const { status, body } = await expectRefusedUntouched(() =>
-        post(`/admin/publish/${ID}/approve-dispatch`, {}, { key: ADMIN_KEY }),
-      );
-      expect(status).toBe(409);
-      expect(body.error).toBe("prepublish_not_promotable");
-    });
-
     test("the administrator's direct publish", async () => {
       const { status, body } = await expectRefusedUntouched(() =>
         post(`/datasets/${ID}/publish`, {}, { key: ADMIN_KEY }),
       );
       expect(status).toBe(409);
       expect(body.code).toBe("prepublish_not_promotable");
+      expect(body.error).toContain(`nemar admin dataset publish approve ${ID}`);
     });
 
     test.each([true, false])("restore of a withdrawn one, dry_run %p", async (dry_run) => {
