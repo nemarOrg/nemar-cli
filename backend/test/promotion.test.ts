@@ -1125,6 +1125,126 @@ describe("before anything is changed", () => {
   });
 });
 
+describe("a staged file with a name NEMAR stores nothing under", () => {
+  const RECORDING = text("a recording");
+  const KEY = sha256Key(RECORDING);
+  const VICTIM = `nm098700/objects/${KEY}`;
+  /** What S3 was asked about any key but the dataset's own, listings apart. */
+  const elsewhere = () =>
+    s3.log.filter(
+      (e) =>
+        e.key !== "" &&
+        e.op !== "ListObjectsV2" &&
+        ![FROM, TO, "prepublish/access-probe.txt"].some((own) => e.key.startsWith(own)),
+    );
+  const expectVictimUntouched = () => {
+    expect(s3.versions(BUCKET, VICTIM)).toHaveLength(1);
+    expect(bytesAt(VICTIM)).toBe("another dataset's");
+    expect(at(VICTIM)?.lock).toBeUndefined();
+    expect(elsewhere()).toEqual([]);
+  };
+  beforeEach(() => {
+    stage(VICTIM, text("another dataset's"));
+    stageData(text("one"));
+  });
+
+  test.each([
+    `objects/${KEY}/../../../${VICTIM}`,
+    `objects/../../${VICTIM}`,
+    `version/../../../${VICTIM}`,
+    `zarr/a.zarr/../../../../${VICTIM}`,
+    `nemar-derivatives/../../../${VICTIM}`,
+    `qa/../../../${VICTIM}`,
+    `archives/../../../${VICTIM}`,
+    "zarr/./x",
+    "zarr/%2e%2E/x",
+    "qa/..",
+    "objects/notes.txt",
+    `objects/${KEY}/x`,
+    "objects/WORM-s1-m1--a//b",
+  ])("%s: refused before anything is changed, and the request can be denied", async (name) => {
+    stage(`${FROM}${name}`, RECORDING);
+    const answer = await refused("promotion_file_name");
+    expect(answer.body.promotion?.key).toBe(`${FROM}${name}`);
+    expect(answer.body.error).toContain("administrator");
+    expect(answer.body.error).not.toContain("nemar dataset push");
+    expect(answer.body.error).not.toContain(name);
+    expectVictimUntouched();
+    expect(s3.keys(BUCKET, TO)).toEqual([]);
+    await expectDeniable();
+    // Once it is gone, the depositor's next request goes through.
+    s3.putDeleteMarker(BUCKET, `${FROM}${name}`);
+    db.run("UPDATE publication_requests SET status = 'requested', denied_at = NULL");
+    expectPromoted((await approveThrough()).last);
+    expectVictimUntouched();
+  });
+
+  test("it is looked for behind the first page, and in every call of a large check", async () => {
+    for (let i = 0; i < 6; i++) stageData(text(`file ${i}`));
+    stage(`${FROM}zarr/z/../../../${VICTIM}`, RECORDING);
+    s3.setPageSize(2);
+    limits.requests = 1;
+    let token: string | undefined;
+    let last = await approve();
+    for (let calls = 1; last.body.hasMore && calls < 50; calls++) {
+      expect(row().storage_location).toBe("prepublish");
+      token = last.body.s3_promote_continuation_token;
+      last = await approve({ s3_promote_continuation_token: token });
+    }
+    expect(token).toBeDefined();
+    expect(last.body.code).toBe("promotion_file_name");
+    expect(row().storage_location).toBe("prepublish");
+    expectVictimUntouched();
+  });
+
+  test.each([`objects/${KEY}/../../../${VICTIM}`, `zarr/../../../${VICTIM}`])(
+    "%s that arrives while the others are copied stops it, and is not copied",
+    async (name) => {
+      s3.beforeOp("CopyObject", () => stage(`${FROM}${name}`, RECORDING));
+      const answer = await approve();
+      expect(answer.body.code).toBe("promotion_stopped");
+      expect(answer.body.error).toContain("does not pass by itself");
+      expect(answer.body.error).not.toContain(name);
+      expect(record().stopped_key).toBe(`${FROM}${name}`);
+      expectVictimUntouched();
+      s3.putDeleteMarker(BUCKET, `${FROM}${name}`);
+      expectPromoted((await approveThrough()).last);
+      expectVictimUntouched();
+    },
+  );
+
+  test("the look afterwards reports one, copies the others, and asks nothing about it", async () => {
+    expectPromoted((await approveThrough()).last);
+    db.run(
+      "UPDATE dataset_promotions SET finished_at = datetime('now', '-200 minutes'), started_at = datetime('now', '-201 minutes')",
+    );
+    const names = [`objects/${KEY}/../../../${VICTIM}`, `zarr/../../../${VICTIM}`];
+    for (const name of names) stage(`${FROM}${name}`, RECORDING);
+    const late = stageData(text("late"));
+    await withMailCapture(async (calls) => {
+      expect(await checkLatePromotions(env())).toMatchObject({ kept: 1, checked: 0, failed: 0 });
+      const [mail] = sendsTo(calls, ADMIN_MAIL).map((m) => JSON.stringify(m));
+      for (const name of names) expect(mail).toContain(`${FROM}${name}`);
+      expect(mail).toContain("NEMAR stores no file under such a name");
+    });
+    expect(bytesAt(`${TO}objects/${late}`)).toBe("late");
+    expect(record().late_checked_at).toBeNull();
+    expect(
+      JSON.parse(record().late_kept as string).files.map((f: { public: string }) => f.public),
+    ).toEqual(["unexpected", "unexpected"]);
+    expectVictimUntouched();
+    for (const name of names) s3.putDeleteMarker(BUCKET, `${FROM}${name}`);
+    expect(await checkLatePromotions(env())).toMatchObject({ kept: 0, checked: 1 });
+  });
+
+  test("a WORM key with the file's folders in it, as git-annex writes one, is promoted and locked", async () => {
+    const worm = stageData(text("worm"), "WORM-s4-m1797927853--sub/deep,32dir/a%b.edf");
+    expectPromoted((await approveThrough()).last);
+    expectAllCopied();
+    expect(locked(`${TO}objects/${worm}`)).toBe(true);
+  });
+});
+
 describe("a license that keeps derivatives private", () => {
   for (const tier of ["noderiv", "unknown"]) {
     test(`${tier}: the entry is in the policy before the first copy, and stays`, async () => {

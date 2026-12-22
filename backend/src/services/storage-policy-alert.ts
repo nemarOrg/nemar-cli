@@ -87,7 +87,7 @@ export type StoragePolicyAlert =
       condition: "promotion_late_kept";
       datasetId: string;
       count: number;
-      files: ReadonlyArray<{ key: string; public: "differs" | "missing" }>;
+      files: ReadonlyArray<{ key: string; public: "differs" | "missing" | "unexpected" }>;
     }
   | {
       condition: "staged_copy_kept";
@@ -95,7 +95,7 @@ export type StoragePolicyAlert =
       count: number;
       files: ReadonlyArray<{
         key: string;
-        public: "missing" | "differs" | "unlocked" | "unverified";
+        public: "missing" | "differs" | "unlocked" | "unverified" | "unexpected";
       }>;
     }
   | { condition: "staged_copy_moved_back"; datasetId: string }
@@ -111,12 +111,13 @@ const PER_DATASET: ReadonlySet<StoragePolicyAlert["condition"]> = new Set([
   "staged_copy_failed",
 ]);
 
-/** What is wrong with the public counterpart of a staged file, as the mail says it. */
+/** Why a staged file stays, as the mail says it. */
 const KEPT_WORDS = {
   missing: "The public file is missing",
   differs: "The public file has other content",
   unlocked: "The public file does not carry the archival lock",
   unverified: "Nothing Amazon states shows that the public file is the right one",
+  unexpected: "NEMAR stores no file under such a name, so nothing was asked or done about it",
 } as const;
 
 function alertKey(alert: StoragePolicyAlert): string {
@@ -213,9 +214,10 @@ function describe(alert: StoragePolicyAlert): {
         ],
       };
     case "promotion_late_kept": {
-      const named = (which: "differs" | "missing") =>
+      const named = (which: "differs" | "missing" | "unexpected") =>
         alert.files.filter((file) => file.public === which).map((file) => file.key);
       const [differs, missing] = [named("differs"), named("missing")];
+      const unexpected = named("unexpected");
       return {
         subject: `[NEMAR] ALERT: staged files of ${alert.datasetId} need a decision after its publication`,
         headline: `${alert.count} staged file(s) of ${alert.datasetId} do not agree with its public files`,
@@ -230,6 +232,9 @@ function describe(alert: StoragePolicyAlert): {
             : [
                 `The public file is missing: ${missing.join(", ")}. If it was deleted on purpose, delete the staged one too; if not, the staged one landed too late to be published, and has to be copied to the public place.`,
               ]),
+          ...(unexpected.length === 0
+            ? []
+            : [`${KEPT_WORDS.unexpected}: ${unexpected.join(", ")}.`]),
           ...(alert.count > alert.files.length
             ? [`${alert.count - alert.files.length} more are not named here.`]
             : []),
@@ -243,10 +248,12 @@ function describe(alert: StoragePolicyAlert): {
         subject: `[NEMAR] ALERT: staged files of ${alert.datasetId} are kept after its grace period`,
         headline: `${alert.count} staged file(s) of ${alert.datasetId} have no public file that answers for them`,
         lines: [
-          ...(["missing", "differs", "unlocked", "unverified"] as const).flatMap((why) => {
-            const keys = alert.files.filter((f) => f.public === why).map((f) => f.key);
-            return keys.length === 0 ? [] : [`${KEPT_WORDS[why]}: ${keys.join(", ")}.`];
-          }),
+          ...(["missing", "differs", "unlocked", "unverified", "unexpected"] as const).flatMap(
+            (why) => {
+              const keys = alert.files.filter((f) => f.public === why).map((f) => f.key);
+              return keys.length === 0 ? [] : [`${KEPT_WORDS[why]}: ${keys.join(", ")}.`];
+            },
+          ),
           ...(alert.count > alert.files.length
             ? [`${alert.count - alert.files.length} more are not named here.`]
             : []),

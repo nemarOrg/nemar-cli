@@ -24,11 +24,12 @@
  * is not published is private and an approval's words end up in a public log.
  */
 
-import { annexKeyFieldSize, parseChunkKey } from "../../../shared/annex-key.js";
+import { annexKeyFieldSize, isAnnexObjectName, parseChunkKey } from "../../../shared/annex-key.js";
 import {
   type StorageRoot,
   annexMarkerKey,
   derivativesPrefix,
+  hasDotSegment,
   objectsPrefix,
   qaPrefix,
   versionPrefix,
@@ -146,9 +147,10 @@ export interface KeptFiles<Because extends string> {
 
 /**
  * What the look afterwards keeps: `differs` for a public file with other bytes, `missing` for none, when the
- * staged one is dated before the promotion and is not copied.
+ * staged one is dated before the promotion and is not copied, and `unexpected` for a staged file whose name is
+ * not one NEMAR stores a file under ({@link isExpectedName}), whatever is public.
  */
-export type KeptBecause = "differs" | "missing";
+export type KeptBecause = "differs" | "missing" | "unexpected";
 export type KeptPublic = KeptFiles<KeptBecause>;
 
 /** How many files a {@link KeptFiles} names. */
@@ -186,8 +188,11 @@ export class PromotionStop extends Error {
     readonly reason: string,
     readonly retry: boolean,
     cause?: unknown,
-    /** Set when the staged file is as long as its key says, and S3 lacks a checksum to verify it by. */
-    readonly uncheckable = false,
+    /**
+     * What a push cannot repair: `checksum` when the staged file is as long as its key says, and S3 lacks a
+     * checksum to verify it by; `name` when it is stored under a name that is not {@link isExpectedName}.
+     */
+    readonly needs: "checksum" | "name" | null = null,
   ) {
     super(reason, { cause });
     this.name = "PromotionStop";
@@ -351,7 +356,33 @@ const UNCHECKABLE =
   "S3 holds no checksum of the staged file that its copy can be compared with, so it cannot be verified";
 
 const uncheckable = (source: ListedObject): PromotionStop =>
-  new PromotionStop("objects", source.key, UNCHECKABLE, false, undefined, true);
+  new PromotionStop("objects", source.key, UNCHECKABLE, false, undefined, "checksum");
+
+/**
+ * Whether a staged file has a name that NEMAR or git-annex stores a file under: no segment a URL would
+ * resolve, and under `objects/` the marker or an object name of git-annex's. Anything else is never put into a
+ * request: not copied, not locked, not deleted, and not asked for.
+ */
+export function isExpectedName(source: StorageRoot, key: string): boolean {
+  if (!key.startsWith(source) || hasDotSegment(key)) return false;
+  const objects = objectsPrefix(source);
+  if (!key.startsWith(objects) || key === annexMarkerKey(source)) return true;
+  return isAnnexObjectName(key.slice(objects.length));
+}
+
+/** The folder a staged file is in, for a stop's `phase`; the first one for a key of none of them. */
+const folderOf = (source: StorageRoot, key: string): PromotedFolder =>
+  PROMOTED_FOLDERS.find((folder) => key.startsWith(folder.prefix(source)))?.name ?? "objects";
+
+const misnamed = (source: StorageRoot, key: string): PromotionStop =>
+  new PromotionStop(
+    folderOf(source, key),
+    key,
+    "a staged file has a name that NEMAR stores no file under",
+    false,
+    undefined,
+    "name",
+  );
 
 /** What became of one object: `held` was right already, `copied` is now, `changed` has to be looked at again. */
 type Settled = "held" | "copied" | "changed";
@@ -693,7 +724,7 @@ export async function promoteMarker(run: CopyRun): Promise<string | null> {
 
 // --- Before the first copy ----------------------------------------------------------------------------
 
-/** How far {@link checkAnnexedFiles} got, and what it has looked at. */
+/** How far {@link checkStagedFiles} got, and how many data files it has looked at. */
 export interface CheckCursor {
   after: string | null;
   objects: number;
@@ -701,12 +732,13 @@ export interface CheckCursor {
 }
 
 /**
- * Look at every staged file under `objects/` for what no copy could pass: another size than its key says,
- * or nothing its copy could be verified against. It asks for one listing a thousand files, and S3 for each
+ * Look at every staged file, in every folder, for a name that is not {@link isExpectedName}, and at each one
+ * under `objects/` for what no copy could pass: another size than its key says, or nothing its copy could be
+ * verified against. It asks for one listing a thousand files, and S3 for each
  * file whose key does not answer for its bytes. Goes on from `cursor` until all are seen (`done`) or this
  * call is spent; throws a {@link PromotionStop} at the first that is not right. It writes nothing.
  */
-export async function checkAnnexedFiles(
+export async function checkStagedFiles(
   run: CopyRun,
   cursor: CheckCursor,
 ): Promise<{ done: boolean; cursor: CheckCursor }> {
@@ -715,7 +747,7 @@ export async function checkAnnexedFiles(
   const at = { ...cursor };
   for (;;) {
     if (run.spent) return { done: false, cursor: at };
-    const page = await listObjectsAfter(run.io, prefix, at.after);
+    const page = await listObjectsAfter(run.io, run.source, at.after);
     for (let next = 0; next < page.objects.length; ) {
       if (run.spent) return { done: false, cursor: at };
       run.moved = true;
@@ -723,7 +755,8 @@ export async function checkAnnexedFiles(
       for (; next < page.objects.length && ask.length < run.limits.inFlight; next++) {
         const source = page.objects[next] as ListedObject;
         at.after = source.key;
-        if (source.key === marker) continue;
+        if (!isExpectedName(run.source, source.key)) throw misnamed(run.source, source.key);
+        if (source.key === marker || !source.key.startsWith(prefix)) continue;
         const annexKey = source.key.slice(prefix.length);
         const wrong = wrongSize(annexKey, source);
         if (wrong !== null) throw new PromotionStop("objects", source.key, wrong, false);
@@ -753,7 +786,8 @@ export async function checkAnnexedFiles(
  * missing at the public root, has another size there, or was written since. In the other folders it copies
  * only a file that was written since and has no public one: a public file is never replaced, and an older
  * file without a public one may have been deleted on purpose. `late.kept` then holds what a person has to
- * settle: a staged file written since whose public one has other bytes, and an older one that has none.
+ * settle: a staged file written since whose public one has other bytes, an older one that has none, and any
+ * with a name that is not {@link isExpectedName}, which is not even asked for.
  * `archives/` is not among the folders, so what stays behind there by design is never held against it.
  */
 export async function copyStagedFiles(
@@ -808,6 +842,12 @@ async function copyFolder(
 
     const settle = async (source: ListedObject): Promise<Settled | "paused"> => {
       run.moved = true;
+      if (!isExpectedName(run.source, source.key)) {
+        // Written since the check. The look afterwards goes on with the others, and a person settles this.
+        if (late === null) throw misnamed(run.source, source.key);
+        keep(late.kept, source, "unexpected");
+        return "held";
+      }
       if (source.key === marker) return "held";
       const present = there.get(source.key.slice(run.source.length));
       if (folder.name !== "objects") return settleOther(run, folder.name, source, present, late);

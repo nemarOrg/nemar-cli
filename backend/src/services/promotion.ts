@@ -9,7 +9,7 @@
  * write is idempotent, and one of the two finds the row already changed.
  *
  * THE ORDER, and why:
- *  1. {@link problemBeforeStart} and `checkAnnexedFiles`: nothing is changed until the source is known to
+ *  1. {@link problemBeforeStart} and `checkStagedFiles`: nothing is changed until the source is known to
  *     be private, the destination to be free, the policy to have room, the git-annex branch to be one the
  *     new place can be recorded on, and every data file to be as long as its key says and verifiable. From
  *     step 2 on a request cannot be denied any more, so whatever can be known before is asked before, in
@@ -67,7 +67,7 @@ import {
   type MultipartLedger,
   PROMOTED_FOLDERS,
   PromotionStop,
-  checkAnnexedFiles,
+  checkStagedFiles,
   copyStagedFiles,
   countStagedFiles,
   hasDataFiles,
@@ -521,7 +521,7 @@ export async function promoteForApproval(args: PromotionArgs): Promise<Promotion
       const problem = await problemBeforeStart(args, place.licenseTier, run);
       if (problem) return problem;
       const from = decoded(args.continuation, checkContinuationSchema);
-      const { done, cursor } = await checkAnnexedFiles(
+      const { done, cursor } = await checkStagedFiles(
         run,
         from?.checking === datasetId ? from.cursor : { after: null, objects: 0, bytes: 0 },
       );
@@ -539,9 +539,14 @@ export async function promoteForApproval(args: PromotionArgs): Promise<Promotion
       if (err instanceof PromotionStop) {
         // A push goes by sizes: it sends a file again that has the wrong one, and finds nothing to do for
         // one that has the right one.
-        const first = err.uncheckable
-          ? "Sending it again with nemar dataset push does not help, because it is there in full: a NEMAR administrator has to store it again with a CRC64NVME checksum (section 9 of .context/sts-policy-canary-runbook.md)."
-          : "It has to be sent again first: nemar dataset push, from a clone that has the file.";
+        if (err.needs === "name") {
+          const why = `${err.reason}. A NEMAR administrator has to find out what wrote it and remove it first (section 9 of .context/sts-policy-canary-runbook.md).`;
+          return refusal(datasetId, 409, "promotion_file_name", why, err.key);
+        }
+        const first =
+          err.needs === "checksum"
+            ? "Sending it again with nemar dataset push does not help, because it is there in full: a NEMAR administrator has to store it again with a CRC64NVME checksum (section 9 of .context/sts-policy-canary-runbook.md)."
+            : "It has to be sent again first: nemar dataset push, from a clone that has the file.";
         const why = `${err.reason}. ${first}`;
         return refusal(datasetId, 409, "promotion_file_not_right", why, err.key);
       }
