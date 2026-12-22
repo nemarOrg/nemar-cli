@@ -282,14 +282,19 @@ describe("a staged file its public one does not answer for", () => {
     w.date(`${to}${name}`, Date.now() - daysAgo * DAY);
   };
   /** Another object of the same key at the public root, locked as the real one was. */
-  const putLocked = (name: string, data: string, noChecksum = false) => {
+  const putLocked = (name: string, data: string) => {
     const until = new Date();
     until.setFullYear(until.getFullYear() + 100);
     w.s3.putObject(BUCKET, `${to}${name}`, text(data), {
       lockMode: "GOVERNANCE",
       lockUntil: until,
-      noChecksum,
     });
+  };
+  /** Leave S3 nothing to say of an object's bytes: no whole checksum, and the ETag of an upload in parts. */
+  const blind = (key: string) => {
+    const object = w.s3.current(BUCKET, key) as { crc64?: string; etag: string };
+    object.crc64 = undefined;
+    object.etag = `"${"ab".repeat(16)}-2"`;
   };
 
   const CASES: ReadonlyArray<[string, string, string, () => void]> = [
@@ -353,16 +358,7 @@ describe("a staged file its public one does not answer for", () => {
           publicVersion("objects/annex-uuid")?.versionId as string,
         ),
     ],
-    [
-      "a data file nothing can be compared of",
-      WORM,
-      "unverified",
-      () => {
-        const object = publicVersion(WORM) as { crc64?: string; etag: string };
-        object.crc64 = undefined;
-        object.etag = '"0123456789abcdef0123456789abcdef-2"';
-      },
-    ],
+    ["a data file nothing can be compared of", WORM, "unverified", () => blind(`${to}${WORM}`)],
     [
       "another file with none",
       VERSION,
@@ -395,6 +391,24 @@ describe("a staged file its public one does not answer for", () => {
       () => {
         put(VERSION, "[1]", 10);
         w.date(`${from}${VERSION}`, Date.now() - 9 * DAY);
+      },
+    ],
+    [
+      "a data file of another size that nothing can be compared of",
+      WORM,
+      "differs",
+      () => {
+        putLocked(WORM, "no digest!");
+        blind(`${to}${WORM}`);
+      },
+    ],
+    [
+      "another file of another size that nothing can be compared of, newer than the staged one",
+      VERSION,
+      "differs",
+      () => {
+        put(VERSION, "{   }", 16);
+        blind(`${to}${VERSION}`);
       },
     ],
     [
@@ -454,11 +468,6 @@ describe("a staged file its public one does not answer for", () => {
   });
 
   test("another file nothing can be compared of counts when it is newer, as a copy is", async () => {
-    const blind = (key: string) => {
-      const object = w.s3.current(BUCKET, key) as { crc64?: string; etag: string };
-      object.crc64 = undefined;
-      object.etag = `"${"ab".repeat(16)}-${key.length}"`;
-    };
     blind(`${from}${VERSION}`);
     blind(`${to}${VERSION}`);
     w.date(`${to}${VERSION}`, Date.now() - 21 * DAY);
@@ -491,6 +500,25 @@ describe("a file that changes while it is looked at", () => {
     expect(w.read(`${from}version/v1.0.0.json`)).toBe("a later one");
     expect(await run()).toMatchObject({ files: 0, kept: 1, ended: 0 });
     expect(w.read(`${from}version/v1.0.0.json`)).toBe("a later one");
+  });
+
+  test.each([
+    ["a data file", DATA],
+    ["another file", "version/v1.0.0.json"],
+  ])("%s whose public one is deleted after it was listed: it stays", async (_n, name) => {
+    for (const root of [from, to]) {
+      // No ETag that is an MD5, so the two are asked for.
+      const object = w.s3.current(BUCKET, `${root}${name}`) as { etag: string };
+      object.etag = `"${"ab".repeat(16)}-2"`;
+    }
+    // Every other file that needs a HEAD is gone, so the next one is about this.
+    for (const other of [DATA, WORM, "objects/annex-uuid"]) {
+      if (other !== name) w.s3.putDeleteMarker(BUCKET, `${from}${other}`);
+    }
+    beforeNext("HeadObject", () => w.s3.putDeleteMarker(BUCKET, `${to}${name}`));
+    expect(await run({ inFlight: 1 })).toMatchObject({ kept: 1, ended: 0, failed: 0 });
+    expect(staged()).toEqual([name]);
+    expect(JSON.parse(record().cleanup_kept as string).files[0].public).toBe("missing");
   });
 
   test("one that arrives behind the pass keeps the end from being recorded", async () => {
