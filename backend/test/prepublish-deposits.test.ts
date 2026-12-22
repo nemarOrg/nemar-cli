@@ -50,9 +50,11 @@ let sessionPolicies: Array<{ Statement: Array<Record<string, unknown>> }>;
 let logged: string[];
 const realFetch = globalThis.fetch;
 const realError = console.error;
+/** What a request left running, awaited before its database is closed. */
+let background: Promise<unknown>[] = [];
 const ctx = {
   waitUntil: (p: Promise<unknown>) => {
-    p.catch(() => {});
+    background.push(p.catch(() => {}));
   },
   passThroughOnException: () => {},
 } as unknown as ExecutionContext;
@@ -119,7 +121,9 @@ beforeEach(async () => {
   };
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await Promise.all(background);
+  background = [];
   console.error = realError;
   globalThis.fetch = realFetch;
   (globalThis as { NEMAR_GITHUB_API_URL?: string }).NEMAR_GITHUB_API_URL = undefined;
@@ -382,6 +386,21 @@ describe("the prefix is not proven private: nothing is issued", () => {
     expect(status).toBe(503);
     expect(body.code).toBe("prepublish_not_private");
     expect(logged.join("\n")).toContain("an anonymous read of the probe object got no answer");
+  });
+
+  test("a policy that cannot be read is a refusal", async () => {
+    addDataset("xx090500", "prepublish");
+    s3.put(PROBE, "probe");
+    const stubbed = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) =>
+      new URL(input instanceof Request ? input.url : String(input)).searchParams.has("policy")
+        ? new Response(null, { status: 500 })
+        : stubbed(input, init)) as typeof fetch;
+    const { status, body } = await post("/datasets/xx090500/upload-credentials", {});
+    expect(status).toBe(503);
+    expect(body.code).toBe("prepublish_not_private");
+    expect(logged.join("\n")).toContain("the bucket policy could not be read");
+    expect(sessionPolicies).toEqual([]);
   });
 
   test("a dataset at its public root asks none of it", async () => {
