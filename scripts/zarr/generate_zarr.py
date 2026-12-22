@@ -8570,6 +8570,7 @@ def public_dataset_refusal(api_base: str, dataset_id: str) -> tuple[str, str] | 
     enough; one that is being promoted is not public yet and is refused.
 
     The request carries no key, so the catalog answers 404 for a dataset it does not list.
+    Any other error status, 401 and 403 included, says nothing about the dataset.
     Unlike `fetch_dataset_row` this fails CLOSED: no answer is a refusal, never a yes.
     """
     url = f"{api_base.rstrip('/')}/datasets/{dataset_id}"
@@ -8584,9 +8585,9 @@ def public_dataset_refusal(api_base: str, dataset_id: str) -> tuple[str, str] | 
             with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310 - fixed https base
                 body = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            if exc.code in (401, 403, 404):
+            if exc.code == 404:
                 return DATASET_NOT_PUBLIC, (
-                    f"{dataset_id} is not in the public catalog (HTTP {exc.code}), and this "
+                    f"{dataset_id} is not in the public catalog (HTTP 404), and this "
                     "tool works on public datasets only"
                 )
             last = str(exc)
@@ -8598,7 +8599,10 @@ def public_dataset_refusal(api_base: str, dataset_id: str) -> tuple[str, str] | 
         if not isinstance(row, dict) or row.get("dataset_id") != dataset_id:
             last = "the answer is not this dataset's row"
             continue
-        if row.get("visibility") != "public":
+        if not isinstance(row.get("visibility"), str):
+            last = "the row does not say whether it is public"
+            continue
+        if row["visibility"] != "public":
             return DATASET_NOT_PUBLIC, (
                 f"{dataset_id} is {row.get('visibility')!r} in the catalog, and this tool "
                 "works on public datasets only"

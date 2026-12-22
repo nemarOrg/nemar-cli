@@ -7315,9 +7315,7 @@ class TestPublicDatasetsOnly(unittest.TestCase):
     def test_a_dataset_that_is_not_public_is_refused_without_a_retry(self):
         for name, answer in {
             "private row": (200, self.row(visibility="private")),
-            "no visibility": (200, {"dataset": {"dataset_id": self.ID}}),
             "not listed": (404, {"error": "Dataset not found"}),
-            "forbidden": (403, {"error": "Forbidden"}),
         }.items():
             with self.subTest(name):
                 api, asked = self.catalog(lambda _id, a=answer: a)
@@ -7327,6 +7325,8 @@ class TestPublicDatasetsOnly(unittest.TestCase):
     def test_no_usable_answer_is_a_refusal_and_never_a_yes(self):
         for name, answer in {
             "server error": (500, {}),
+            "forbidden": (403, {"error": "Forbidden"}),
+            "no visibility": (200, {"dataset": {"dataset_id": self.ID}}),
             "another dataset": (200, self.row(dataset_id="on000002")),
             "no row": (200, {}),
             "not an object": (200, []),

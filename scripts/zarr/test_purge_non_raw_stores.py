@@ -1303,14 +1303,14 @@ class ConditionalIndexWriteTests(unittest.TestCase):
         self.addCleanup(os.environ.pop, "PURGE_TEST_LIST_PREFIXES", None)
         self.assertEqual(list_dataset_ids(BUCKET), ["nm000002", "on000001"])
 
-    def run_execute(self, answer) -> tuple[int, dict]:
+    def run_execute(self, answer, target=("--dataset", DATASET)) -> tuple[int, dict]:
         server, _ = serve_catalog(answer)
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         audit = os.path.join(self.dir, "audit.json")
         with contextlib.redirect_stdout(io.StringIO()):
             rc = main(
-                ["--dataset", DATASET, "--bucket", BUCKET, "--audit-log", audit]
+                [*target, "--bucket", BUCKET, "--audit-log", audit]
                 + ["--execute", "--skip-extra-check", "--api-base", base_url(server)]
             )
         with open(audit) as fh:
@@ -1327,6 +1327,23 @@ class ConditionalIndexWriteTests(unittest.TestCase):
                 self.assertEqual(rc, 1)
                 self.assertEqual(result["status"], "error")
                 self.assertIn("refused, nothing was read or deleted", result["error"])
+                after = {name: Path(self.s3, name).read_bytes() for name in os.listdir(self.s3)}
+                self.assertEqual(after, before)
+
+    def test_all_leaves_a_dataset_that_is_not_public_alone_without_an_issue(self):
+        os.environ["PURGE_TEST_LIST_PREFIXES"] = f"{DATASET}/"
+        self.addCleanup(os.environ.pop, "PURGE_TEST_LIST_PREFIXES", None)
+        before = {name: Path(self.s3, name).read_bytes() for name in os.listdir(self.s3)}
+        private = {"dataset": {"dataset_id": DATASET, "visibility": "private"}}
+        for answer, code, status in (
+            ((200, private), 0, "not_public"),
+            ((404, {"error": "Dataset not found"}), 0, "not_public"),
+            ((403, {"error": "Forbidden"}), 1, "error"),
+            ((500, {}), 1, "error"),
+        ):
+            with self.subTest(answer):
+                rc, result = self.run_execute(lambda _id, a=answer: a, ("--all",))
+                self.assertEqual((rc, result["status"]), (code, status), result)
                 after = {name: Path(self.s3, name).read_bytes() for name in os.listdir(self.s3)}
                 self.assertEqual(after, before)
 
