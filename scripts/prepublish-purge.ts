@@ -23,7 +23,7 @@
 
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { recordPublicPlace } from "../backend/src/services/annex-repoint.js";
+import { recordPlace } from "../backend/src/services/annex-repoint.js";
 import {
   type ListedObject,
   type S3Io,
@@ -255,14 +255,14 @@ async function purge(options: Options, ctx: S3Ctx, credentials: CredentialSource
     if (why !== null || standing === null) throw new Refused(`${id}: ${why}`);
     const repo = standing.github_repo?.split("/")[1];
     if (!repo) throw new Error("the dataset's row names no repository");
-    const dataset = await promotedDataset(await s3(), roots, id);
-    if ((await recordedPlace(repo, token, dataset)) === "staged") {
+    const dataset = await promotedDataset(await s3(), roots);
+    if ((await recordedPlace(repo, token, dataset, roots)) === "staged") {
       if (!execute) {
         throw new Refused(
           `${id}: origin's git-annex branch names the staged place again. With --execute the public one is recorded there, and nothing is deleted in that run`,
         );
       }
-      await recordPublicPlace(repo, token, dataset);
+      await recordPlace(repo, token, dataset, roots.destination);
       throw new Refused(
         `${id}: origin's git-annex branch named the staged place again. The public one is recorded there now; start this again`,
       );

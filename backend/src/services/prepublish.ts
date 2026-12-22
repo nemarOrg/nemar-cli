@@ -12,13 +12,16 @@ import {
   PREPUBLISH_SEGMENT,
   type StorageLocation,
   type StorageRoot,
+  accessProbeKey,
   annexMarkerKey,
+  isBeingMoved,
   isPrepublishRoot,
   parseStorageLocation,
   storageRootDatasetId,
 } from "../../../shared/storage-location.js";
 import type { Bindings } from "../types/bindings.js";
-import { excludesPrepublish } from "./bucket-policy.js";
+import { excludesPrepublish, isDatasetPrivate } from "./bucket-policy.js";
+import { entriesThatMustStay } from "./public-root-entry.js";
 import {
   type PresignedUrlOptions,
   buildPublicObjectUrl,
@@ -79,12 +82,12 @@ async function statusOf(what: string, send: () => Promise<Response>): Promise<nu
   return response.status;
 }
 
-/** Store the probe object unless the Worker's own credentials show it is there already. */
-async function ensureProbeObject(options: PresignedUrlOptions): Promise<void> {
+/** Store the probe object at `key` unless the Worker's own credentials show it is there already. */
+async function ensureProbeObject(options: PresignedUrlOptions, key: string): Promise<void> {
   const signal = () => AbortSignal.timeout(PROOF_TIMEOUT_MS);
   const head = () =>
     statusOf("a signed read of the probe object", () =>
-      fetchS3Object(options, PREPUBLISH_PROBE_KEY, { method: "HEAD", signal: signal() }),
+      fetchS3Object(options, key, { method: "HEAD", signal: signal() }),
     );
   const before = await head();
   if (before === 200) return;
@@ -93,7 +96,7 @@ async function ensureProbeObject(options: PresignedUrlOptions): Promise<void> {
   }
   const put = await statusOf("storing the probe object", async () =>
     fetch(
-      await createS3Client(options).sign(buildPublicObjectUrl(options, PREPUBLISH_PROBE_KEY), {
+      await createS3Client(options).sign(buildPublicObjectUrl(options, key), {
         method: "PUT",
         body: "An anonymous read of this object must be refused.\n",
         headers: { "Content-Type": "text/plain" },
@@ -122,6 +125,32 @@ async function ensureProbeObject(options: PresignedUrlOptions): Promise<void> {
  * a refusal of a missing key does not show.
  */
 export async function assertPrepublishPrivate(options: PresignedUrlOptions): Promise<void> {
+  await assertPrivate(options, `${PREPUBLISH_SEGMENT}/`, PREPUBLISH_PROBE_KEY, (policy) =>
+    excludesPrepublish(policy, options.bucket),
+  );
+}
+
+/**
+ * The same proof for `<id>/`, before private files are copied back there (#3323): the dataset's own entry is in
+ * the live policy, and a stranger is refused an object that exists. It leaves that object
+ * ({@link accessProbeKey}) for the caller to remove.
+ */
+export async function assertPublicRootPrivate(
+  options: PresignedUrlOptions,
+  root: StorageRoot,
+): Promise<void> {
+  const datasetId = storageRootDatasetId(root);
+  await assertPrivate(options, root, accessProbeKey(root), (policy) =>
+    isDatasetPrivate(policy, options.bucket, datasetId),
+  );
+}
+
+async function assertPrivate(
+  options: PresignedUrlOptions,
+  prefix: string,
+  probeKey: string,
+  excluded: (policy: Awaited<ReturnType<typeof getBucketPolicy>>) => boolean,
+): Promise<void> {
   let policy: Awaited<ReturnType<typeof getBucketPolicy>>;
   try {
     policy = await getBucketPolicy(options, AbortSignal.timeout(PROOF_TIMEOUT_MS));
@@ -130,16 +159,16 @@ export async function assertPrepublishPrivate(options: PresignedUrlOptions): Pro
       `the bucket policy could not be read (${err instanceof Error ? err.message : String(err)})`,
     );
   }
-  if (!excludesPrepublish(policy, options.bucket)) {
+  if (!excluded(policy)) {
     throw new PrepublishNotPrivateError(
-      `the bucket policy does not exclude ${PREPUBLISH_SEGMENT}/ from public read`,
+      `the bucket policy does not exclude ${prefix} from public read`,
       true,
     );
   }
-  await ensureProbeObject(options);
+  await ensureProbeObject(options, probeKey);
   const anonymous = await statusOf("an anonymous read of the probe object", () =>
     fetchSignedNoStore(
-      new Request(buildPublicObjectUrl(options, PREPUBLISH_PROBE_KEY), { redirect: "manual" }),
+      new Request(buildPublicObjectUrl(options, probeKey), { redirect: "manual" }),
       AbortSignal.timeout(PROOF_TIMEOUT_MS),
     ),
   );
@@ -252,9 +281,16 @@ export async function ensureAnnexMarker(
 export interface PromotionRefusal {
   /** The sentence a person reads. */
   error: string;
-  code: "prepublish_not_promotable";
+  code: "prepublish_not_promotable" | "migration_running";
   dataset_id: string;
 }
+
+/** What a person is told of a dataset whose files are moving to `prepublish/` or back (#3323). */
+const migrationRunning = (datasetId: string, what: string) => ({
+  error: `${datasetId} is being moved to the storage for unpublished data, and ${what} until that is done. Downloads work meanwhile. Try again in some hours; if it stays like this, write to support@nemar.org.`,
+  code: "migration_running" as const,
+  dataset_id: datasetId,
+});
 
 /**
  * The refusal of every path but the approval that would make a dataset public while its data is under
@@ -267,7 +303,11 @@ export function refuseUnpromoted(row: {
   dataset_id: string;
   storage_location: string;
 }): PromotionRefusal | null {
-  if (parseStorageLocation(row.storage_location) === "public") return null;
+  const location = parseStorageLocation(row.storage_location);
+  if (location === "public") return null;
+  if (location === "migrating" || location === "returning") {
+    return migrationRunning(row.dataset_id, "it cannot be published");
+  }
   return {
     error: `${row.dataset_id} is stored under ${PREPUBLISH_SEGMENT}/, and only the approval of its publication request moves it to public storage: nemar admin dataset publish approve ${row.dataset_id}. Nothing was changed.`,
     code: "prepublish_not_promotable",
@@ -275,23 +315,39 @@ export function refuseUnpromoted(row: {
   };
 }
 
+/**
+ * What the approval of a publication asks besides {@link refuseUnpromoted}: null unless the dataset's files are
+ * moving between its public root and `prepublish/`, or old private ones may still be at the public root, which
+ * a publication would show to everyone. An entry that was only left in the policy does not hinder it.
+ */
+export async function refuseWhileMigrating(
+  db: D1Database,
+  datasetId: string,
+): Promise<{ error: string; code: "migration_running" } | null> {
+  if ((await entriesThatMustStay(db, [datasetId])).length === 0) return null;
+  const { error, code } = migrationRunning(datasetId, "it cannot be published");
+  return { error: `${error} Nothing was changed.`, code };
+}
+
 /** Why nothing is written to a dataset's storage now. */
 export interface PromotionRunning {
   error: string;
-  code: "promotion_running";
+  code: "promotion_running" | "migration_running";
   dataset_id: string;
 }
 
 /**
  * The refusal (409) of everything that writes to a dataset's staged storage, or lets somebody write there,
- * while it is being promoted; null for a dataset that is not. A file written after the promotion's last
- * listing is not copied, and would be deleted with the staged copy.
+ * while it is being promoted, or moved to `prepublish/` or back; null for a dataset that is not. A file written
+ * after the last listing of the copy is not in it, and would be deleted with the source.
  */
 export function refuseWhilePromoting(row: {
   dataset_id: string;
   storage_location: string;
 }): PromotionRunning | null {
-  if (parseStorageLocation(row.storage_location) !== "promoting") return null;
+  const location = parseStorageLocation(row.storage_location);
+  if (!isBeingMoved(location)) return null;
+  if (location !== "promoting") return migrationRunning(row.dataset_id, "nothing can be added");
   return {
     error: `${row.dataset_id} is being published: its files are moving to public storage, and nothing can be added until that is done. Downloads work meanwhile. Try again once it is published; if it stays like this, write to support@nemar.org.`,
     code: "promotion_running",

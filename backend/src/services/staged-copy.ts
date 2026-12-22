@@ -17,22 +17,20 @@
  * or a "no", never a "yes". Messages carry no key.
  */
 
-import { isVersionTag } from "../../../shared/contract/version.js";
 import {
   type StagedRoot,
   type StorageRoot,
   annexMarkerKey,
-  archiveObjectKey,
   archivesPrefix,
   assertUnderStagedRoot,
-  legacyArchiveObjectKey,
   objectsPrefix,
   parseStorageLocation,
 } from "../../../shared/storage-location.js";
-import { type AnnexedDataset, checkPublicPlace } from "./annex-repoint.js";
+import { type AnnexedDataset, checkRecordedPlace } from "./annex-repoint.js";
 import {
   type NameProblem,
   hasDataFiles,
+  isArchiveName,
   listRange,
   matchesKey,
   nameProblem,
@@ -52,11 +50,27 @@ import { isArchivalLock } from "./s3.js";
 /** How long a staged copy is kept after its promotion, as a modifier of D1's `datetime`. */
 export const GRACE_PERIOD = "-14 days";
 
-/** Both ends of the promotion that is over: `promotionRoots`. */
-export interface PromotedRoots {
-  source: StagedRoot;
+/** Both ends of a copy that is over: where the files were, and where they are now. */
+export interface MovedRoots {
+  source: StorageRoot;
   destination: StorageRoot;
 }
+
+/** Both ends of the promotion that is over: `promotionRoots`. */
+export interface PromotedRoots extends MovedRoots {
+  source: StagedRoot;
+}
+
+/** What a counterpart has to show besides its size and its bytes. */
+export interface CounterpartRules {
+  /** A data file's carries the archival lock. */
+  locked: boolean;
+  /** A pair of other files that S3 states nothing to compare is no answer, however new the counterpart is. */
+  compared: boolean;
+}
+
+/** What answers for a staged file after a promotion. */
+export const PUBLISHED_COUNTERPART: CounterpartRules = { locked: true, compared: false };
 
 // --- Of the dataset ---------------------------------------------------------------------------------
 
@@ -85,6 +99,9 @@ export const standingSql = (id: string): string =>
 export function whyNotDeletable(standing: Standing | null, early = false): string | null {
   if (standing === null) return "it has no record of a promotion";
   const location = parseStorageLocation(standing.storage_location);
+  if (location === "migrating") {
+    return `its row says that it is "${location}": its files are being copied to prepublish/, and that copy is about to be the dataset itself`;
+  }
   if (location !== "public") {
     return `its row says that it is stored at "${location}", so the staged copy is the dataset itself`;
   }
@@ -105,13 +122,8 @@ export function finishedAtMs(standing: Standing): number {
 }
 
 /** The dataset as origin's git-annex branch has to know it, by the marker at the PUBLIC root. */
-export async function promotedDataset(
-  io: S3Io,
-  roots: PromotedRoots,
-  datasetId: string,
-): Promise<AnnexedDataset> {
+export async function promotedDataset(io: S3Io, roots: PromotedRoots): Promise<AnnexedDataset> {
   return {
-    datasetId,
     uuid: (await readSmallObject(io, annexMarkerKey(roots.destination)))?.trim() ?? null,
     hasObjects:
       (await hasDataFiles(io, roots.destination)) || (await hasDataFiles(io, roots.source)),
@@ -127,8 +139,10 @@ export async function recordedPlace(
   repo: string,
   pat: string,
   dataset: AnnexedDataset,
+  roots: PromotedRoots,
 ): Promise<"public" | "staged"> {
-  return (await checkPublicPlace(repo, pat, dataset)) === "staged" ? "staged" : "public";
+  const place = await checkRecordedPlace(repo, pat, dataset, roots.destination);
+  return place === "elsewhere" ? "staged" : "public";
 }
 
 // --- Of each file -----------------------------------------------------------------------------------
@@ -158,7 +172,7 @@ export const FILES_AT_ONCE = 50;
 /** The public files of the same names as some staged ones, by the staged ones' keys, as they are now. */
 async function counterpartsOf(
   io: S3Io,
-  { source, destination }: PromotedRoots,
+  { source, destination }: MovedRoots,
   group: readonly ListedObject[],
   after: string | null,
 ): Promise<Map<string, ListedObject>> {
@@ -179,13 +193,6 @@ async function counterpartsOf(
   return new Map(found);
 }
 
-/** Whether a key under `archives/` is one of the two names an archive has. */
-function isArchiveName(source: StagedRoot, key: string): boolean {
-  const tag = /(v[^/_]*)\.zip$/.exec(key.slice(archivesPrefix(source).length))?.[1];
-  if (tag === undefined || !isVersionTag(tag)) return false;
-  return key === archiveObjectKey(source, tag) || key === legacyArchiveObjectKey(source, tag);
-}
-
 /**
  * A staged data file. Its public one has to carry the archival lock, and S3 has to state a checksum that
  * shows its bytes: the digest in its key, or the same checksum as the staged file's. A promotion copies
@@ -193,13 +200,14 @@ function isArchiveName(source: StagedRoot, key: string): boolean {
  */
 async function judgeDataFile(
   io: S3Io,
-  { source, destination }: PromotedRoots,
+  { source, destination }: MovedRoots,
   staged: ListedObject,
+  rules: CounterpartRules,
 ): Promise<Verdict> {
   const copy = await headObject(io, `${destination}${staged.key.slice(source.length)}`);
   if (copy === null) return "missing";
   if (copy.size !== staged.size) return "differs";
-  if (!isArchivalLock(copy.lockMode, copy.lockUntil)) return "unlocked";
+  if (rules.locked && !isArchivalLock(copy.lockMode, copy.lockUntil)) return "unlocked";
   let same = matchesKey(staged.key.slice(objectsPrefix(source).length), copy);
   if (same === null) {
     const original = await headObject(io, staged.key);
@@ -218,10 +226,11 @@ async function judgeDataFile(
  */
 async function judgeOther(
   io: S3Io,
-  { source, destination }: PromotedRoots,
+  { source, destination }: MovedRoots,
   finishedAt: number,
   staged: ListedObject,
   counterpart: ListedObject,
+  rules: CounterpartRules,
 ): Promise<Verdict> {
   const newer = counterpart.lastModified > staged.lastModified;
   // The whole second the row names may still have been before the end.
@@ -234,6 +243,7 @@ async function judgeOther(
   if (original?.etag !== staged.etag) return "gone";
   if (copy.size !== original.size) return "differs";
   const same = sameBytes(copy, original);
+  if (same === null && rules.compared) return "unverified";
   return same === true || (same === null && newer) ? null : "differs";
 }
 
@@ -243,18 +253,54 @@ export type ForEachFile = <T>(
   work: (file: ListedObject) => Promise<T>,
 ) => Promise<T[]>;
 
+/** A failure at one file. Its key goes to the administrators and nowhere else. */
+export class StagedFileError extends Error {
+  constructor(
+    readonly key: string,
+    cause: unknown,
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "StagedFileError";
+  }
+}
+
+/** Some at a time; when one fails, no other is begun and a {@link StagedFileError} is thrown. */
+export function atMostAtOnce(inFlight: number): ForEachFile {
+  return async <T>(files: readonly ListedObject[], work: (file: ListedObject) => Promise<T>) => {
+    const results = new Array<T>(files.length);
+    let next = 0;
+    let failed: StagedFileError | null = null;
+    const worker = async () => {
+      while (failed === null && next < files.length) {
+        const i = next++;
+        const file = files[i] as ListedObject;
+        try {
+          results[i] = await work(file);
+        } catch (err) {
+          failed ??= new StagedFileError(file.key, err);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: inFlight }, worker));
+    if (failed !== null) throw failed;
+    return results;
+  };
+}
+
 /**
  * What is to become of each of a group of staged files, in key order, `after` being the staged key before the
  * first. It lists their public ones first. A deleted public file is not listed, so it is no counterpart; a
- * listing that fails throws.
+ * listing that fails throws. `old-files.ts` asks it with the roots of a private dataset's move and its own rules;
+ * "staged" is then the old file and "public" the one under `prepublish/`.
  */
 export async function judgeStaged(
   io: S3Io,
-  roots: PromotedRoots,
+  roots: MovedRoots,
   finishedAt: number,
   group: readonly ListedObject[],
   after: string | null,
   forEachFile: ForEachFile,
+  rules: CounterpartRules = PUBLISHED_COUNTERPART,
 ): Promise<Verdict[]> {
   const { source } = roots;
   const counterparts = await counterpartsOf(io, roots, group, after);
@@ -267,8 +313,8 @@ export async function judgeStaged(
     const counterpart = counterparts.get(staged.key);
     if (counterpart === undefined) return "missing";
     return staged.key.startsWith(objectsPrefix(source))
-      ? judgeDataFile(io, roots, staged)
-      : judgeOther(io, roots, finishedAt, staged, counterpart);
+      ? judgeDataFile(io, roots, staged, rules)
+      : judgeOther(io, roots, finishedAt, staged, counterpart, rules);
   });
 }
 

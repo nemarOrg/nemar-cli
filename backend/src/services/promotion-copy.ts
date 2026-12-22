@@ -20,16 +20,24 @@
  * object that was listed, by a condition S3 checks, and only while the promotion is still running, when
  * nothing else writes to the public root. Afterwards ({@link LateLook}) nothing is replaced at all.
  *
+ * THE MOVE OF A PRIVATE DATASET to `prepublish/`, and the way back, use the same code with the roots the other
+ * way around (#3323, `dataset-migration.ts`). What differs is a {@link MoveKind}: nothing is locked, so each
+ * copy is compared again on every pass, and what cannot be compared is refused in every folder.
+ *
  * Messages carry no key. A {@link PromotionStop} has it as a field, because the storage of a dataset that
  * is not published is private and an approval's words end up in a public log.
  */
 
 import { annexKeyFieldSize, isAnnexObjectName, parseChunkKey } from "../../../shared/annex-key.js";
+import { isVersionTag } from "../../../shared/contract/version.js";
 import {
   type StorageRoot,
   annexMarkerKey,
+  archiveObjectKey,
+  archivesPrefix,
   derivativesPrefix,
   hasDotSegment,
+  legacyArchiveObjectKey,
   objectsPrefix,
   qaPrefix,
   versionPrefix,
@@ -241,6 +249,21 @@ export class BoundedRun {
   }
 }
 
+/** What a promotion and the move of a private dataset do differently. */
+export interface MoveKind {
+  /**
+   * Whether a data file's copy gets the archival lock, which then says that it was verified. Without it every
+   * copy is compared with its source on every pass, a source file that carries any lock is refused, and so is
+   * one of any folder that S3 states nothing to compare a copy by.
+   */
+  locks: boolean;
+  /** How a message names a file of the source ("the staged file"), and the place its copy goes to. */
+  which: string;
+  place: string;
+}
+
+export const PROMOTION: MoveKind = { locks: true, which: "staged", place: "public storage" };
+
 /** What the copying needs. One per call. */
 export class CopyRun extends BoundedRun {
   constructor(
@@ -249,8 +272,9 @@ export class CopyRun extends BoundedRun {
     readonly destination: StorageRoot,
     readonly ledger: MultipartLedger,
     readonly limits: CopyLimits,
-    /** Whether the promotion is under way at this moment, so that a public file may be replaced. */
+    /** Whether the copying is under way at this moment, so that a file at the destination may be replaced. */
     readonly promoting: () => Promise<boolean>,
+    readonly kind: MoveKind = PROMOTION,
   ) {
     super(options, limits);
   }
@@ -351,11 +375,18 @@ export function sameBytes(a: ObjectFacts, b: ObjectFacts): boolean | null {
   return MD5.test(x) && MD5.test(y) ? x === y : null;
 }
 
-const UNCHECKABLE =
-  "S3 holds no checksum of the staged file that its copy can be compared with, so it cannot be verified";
+const uncheckableWords = ({ which }: MoveKind) =>
+  `S3 holds no checksum of the ${which} file that its copy can be compared with, so it cannot be verified`;
 
-const uncheckable = (source: ListedObject): PromotionStop =>
-  new PromotionStop("objects", source.key, UNCHECKABLE, false, undefined, "checksum");
+const uncheckable = (run: CopyRun, source: ListedObject): PromotionStop =>
+  new PromotionStop(
+    folderOf(run.source, source.key),
+    source.key,
+    uncheckableWords(run.kind),
+    false,
+    undefined,
+    "checksum",
+  );
 
 /**
  * What is wrong with a staged file's name, or null. Such a file is never put into a request: not copied, not
@@ -378,18 +409,32 @@ export function nameProblem(source: StorageRoot, key: string): NameProblem | nul
   return dots ? "unaddressable" : null;
 }
 
+/** Whether a key under `archives/` is one of the two names an archive has. */
+export function isArchiveName(source: StorageRoot, key: string): boolean {
+  const tag = /(v[^/_]*)\.zip$/.exec(key.slice(archivesPrefix(source).length))?.[1];
+  if (tag === undefined || !isVersionTag(tag)) return false;
+  return key === archiveObjectKey(source, tag) || key === legacyArchiveObjectKey(source, tag);
+}
+
 /** The folder a staged file is in, for a stop's `phase`; the first one for a key of none of them. */
 const folderOf = (source: StorageRoot, key: string): PromotedFolder =>
   PROMOTED_FOLDERS.find((folder) => key.startsWith(folder.prefix(source)))?.name ?? "objects";
 
-const NAME_REASONS: Record<NameProblem, string> = {
-  unaddressable:
+const NAME_REASONS: Record<NameProblem, (kind: MoveKind) => string> = {
+  unaddressable: () =>
     "a data file is stored under a git-annex key with . or .. in place of a folder, as the web address it came from has it, and no request can name such a file",
-  unexpected: "a staged file has a name that NEMAR stores no file under",
+  unexpected: ({ which }) => `a ${which} file has a name that NEMAR stores no file under`,
 };
 
-const misnamed = (source: StorageRoot, key: string, problem: NameProblem): PromotionStop =>
-  new PromotionStop(folderOf(source, key), key, NAME_REASONS[problem], false, undefined, problem);
+const misnamed = ({ source, kind }: CopyRun, key: string, problem: NameProblem): PromotionStop =>
+  new PromotionStop(
+    folderOf(source, key),
+    key,
+    NAME_REASONS[problem](kind),
+    false,
+    undefined,
+    problem,
+  );
 
 /** What became of one object: `held` was right already, `copied` is now, `changed` has to be looked at again. */
 type Settled = "held" | "copied" | "changed";
@@ -537,13 +582,13 @@ async function problemWithAnnexed(
     return byKey ? null : { why: "the copy's checksum is not the one in the file's key" };
   }
   const original = await headObject(run.io, source.key);
-  if (original === null) throw new S3CopyError("source", "the staged file is gone");
+  if (original === null) throw new S3CopyError("source", `the ${run.kind.which} file is gone`);
   if (original.crc64nvme === null || copy.crc64nvme === null) {
-    return { why: UNCHECKABLE, uncheckable: true };
+    return { why: uncheckableWords(run.kind), uncheckable: true };
   }
   return original.crc64nvme === copy.crc64nvme
     ? null
-    : { why: "the copy's checksum is not the staged file's" };
+    : { why: `the copy's checksum is not the ${run.kind.which} file's` };
 }
 
 async function lockCopy(run: CopyRun, source: ListedObject, copy: ObjectFacts): Promise<void> {
@@ -566,26 +611,31 @@ async function lockCopy(run: CopyRun, source: ListedObject, copy: ObjectFacts): 
   }
 }
 
-/** Why a staged file under `objects/` is not what its key says, as far as a listing shows, or null. */
-function wrongSize(annexKey: string, source: ListedObject): string | null {
+/** Why a file under the source's `objects/` is not what its key says, as far as a listing shows, or null. */
+function wrongSize({ kind }: CopyRun, annexKey: string, source: ListedObject): string | null {
   const declared = sizeOfKey(annexKey);
   return declared === null || declared === source.size
     ? null
-    : `the staged file has ${source.size} bytes and its key says ${declared}`;
+    : `the ${kind.which} file has ${source.size} bytes and its key says ${declared}`;
 }
 
 /** Whether a copy of it can be verified only against a checksum S3 holds of the staged file. */
 const needsChecksum = (run: CopyRun, annexKey: string, source: ListedObject): boolean =>
   digestOfKey(annexKey) === null || source.size > run.limits.singleCopyMaxBytes;
 
-/** One file under `objects/`: there, right, and locked. */
+/**
+ * One file under `objects/`: there, right, and locked where the {@link MoveKind} locks. Without locks, a look
+ * afterwards replaces nothing: the destination is the dataset by then, so what is there and does not verify is
+ * for a person.
+ */
 async function settleAnnexed(
   run: CopyRun,
   source: ListedObject,
   present: ListedObject | undefined,
+  late: LateLook | null,
 ): Promise<Settled | "paused"> {
   const annexKey = source.key.slice(objectsPrefix(run.source).length);
-  const wrong = wrongSize(annexKey, source);
+  const wrong = wrongSize(run, annexKey, source);
   if (wrong !== null) throw new PromotionStop("objects", source.key, wrong, false);
   const destination = run.to(source.key);
 
@@ -593,13 +643,17 @@ async function settleAnnexed(
     const copy = await headObject(run.io, destination);
     if (copy?.size === source.size) {
       const locked = isArchivalLock(copy.lockMode, copy.lockUntil);
-      if (locked && source.lastModified < copy.lastModified) return "held";
+      if (run.kind.locks && locked && source.lastModified < copy.lastModified) return "held";
       // Copied and not yet looked at, or the source was written again since.
       if ((await problemWithAnnexed(run, annexKey, source, copy)) === null) {
-        if (!locked) await lockCopy(run, source, copy);
+        if (!locked && run.kind.locks) await lockCopy(run, source, copy);
         return "held";
       }
     }
+  }
+  if (late !== null && present !== undefined && !run.kind.locks) {
+    keep(late.kept, source, "differs");
+    return "held";
   }
 
   if (needsChecksum(run, annexKey, source)) {
@@ -607,7 +661,7 @@ async function settleAnnexed(
     const original = await headObject(run.io, source.key);
     if (original === null || original.etag !== source.etag) return "changed";
     if (original.crc64nvme === null) {
-      throw uncheckable(source);
+      throw uncheckable(run, source);
     }
   }
   const algorithm = digestOfKey(annexKey)?.algorithm === "SHA256" ? "SHA256" : "CRC64NVME";
@@ -619,7 +673,7 @@ async function settleAnnexed(
   }
   const problem = await problemWithAnnexed(run, annexKey, source, copy);
   if (problem) return refuseCopy(run, "objects", source, copy, problem.why);
-  await lockCopy(run, source, copy);
+  if (run.kind.locks) await lockCopy(run, source, copy);
   return "copied";
 }
 
@@ -651,7 +705,14 @@ async function settleOther(
     if (copy !== null && original !== null && copy.size === original.size) {
       const same = sameBytes(copy, original);
       if (same === true) return "held";
-      if (same === null && late === null && source.lastModified < copy.lastModified) return "held";
+      if (
+        run.kind.locks &&
+        same === null &&
+        late === null &&
+        source.lastModified < copy.lastModified
+      ) {
+        return "held";
+      }
     }
   }
   if (present !== undefined) {
@@ -676,8 +737,13 @@ async function settleOther(
     const why = `the copy has ${copy.size} bytes, not ${source.size}`;
     return refuseCopy(run, phase, source, copy, why);
   }
-  if (sameBytes(copy, original) === false) {
-    return refuseCopy(run, phase, source, copy, "the copy's checksum is not the staged file's");
+  const same = sameBytes(copy, original);
+  if (same === false) {
+    const why = `the copy's checksum is not the ${run.kind.which} file's`;
+    return refuseCopy(run, phase, source, copy, why);
+  }
+  if (same === null && !run.kind.locks) {
+    return refuseCopy(run, phase, source, copy, uncheckableWords(run.kind));
   }
   return "copied";
 }
@@ -698,7 +764,7 @@ export async function readMarkers(
     throw new PromotionStop(
       "marker",
       to,
-      "public storage already holds the git-annex marker of another remote",
+      `${run.kind.place} already holds the git-annex marker of another remote`,
       false,
     );
   }
@@ -717,7 +783,7 @@ export async function promoteMarker(run: CopyRun): Promise<string | null> {
     if (staged === null) return null;
     if (there === null) {
       const facts = await headObject(run.io, from);
-      if (facts === null) throw new S3CopyError("source", "the staged marker is gone");
+      if (facts === null) throw new S3CopyError("source", `the ${run.kind.which} marker is gone`);
       await copyObject(run.io, { key: from, etag: facts.etag }, to, "CRC64NVME");
       if ((await readSmallObject(run.io, to)) !== staged) {
         throw new PromotionStop("marker", to, "the copied git-annex marker is another one", true);
@@ -739,10 +805,40 @@ export interface CheckCursor {
 }
 
 /**
+ * What S3 says of a source file that a copy could not pass, or null. `facts` may be of an object that is gone
+ * or another by now, which is the copying's to look at.
+ */
+function problemAtSource(
+  run: CopyRun,
+  source: ListedObject,
+  facts: ObjectFacts | null,
+): PromotionStop | null {
+  if (facts?.etag !== source.etag) return null;
+  if (run.kind.locks) return facts.crc64nvme === null ? uncheckable(run, source) : null;
+  if (facts.lockMode !== null) {
+    const why = `a ${run.kind.which} file carries an archival lock, which only published data does`;
+    return new PromotionStop(folderOf(run.source, source.key), source.key, why, false);
+  }
+  // No copy is made of an archive, and the marker's is compared by its text.
+  const uncompared =
+    source.key.startsWith(archivesPrefix(run.source)) || source.key === annexMarkerKey(run.source);
+  if (uncompared || facts.crc64nvme !== null) return null;
+  // Without that checksum, a data file's copy is compared by the digest in its key, and any other file's by the
+  // MD5 that both ETags are.
+  const objects = objectsPrefix(run.source);
+  const comparable = source.key.startsWith(objects)
+    ? !needsChecksum(run, source.key.slice(objects.length), source)
+    : source.size <= run.limits.singleCopyMaxBytes && MD5.test(bare(facts.etag));
+  return comparable ? null : uncheckable(run, source);
+}
+
+/**
  * Look at every staged file, in every folder, for a {@link NameProblem}, and at each one
  * under `objects/` for what no copy could pass: another size than its key says, or nothing its copy could be
  * verified against. It asks for one listing a thousand files, and S3 for each
- * file whose key does not answer for its bytes. Goes on from `cursor` until all are seen (`done`) or this
+ * file whose key does not answer for its bytes. Where nothing is locked it asks S3 for every file, and refuses
+ * one that carries a lock, one of any folder that no copy could be compared with, and anything under
+ * `archives/` but a dataset's own zip. Goes on from `cursor` until all are seen (`done`) or this
  * call is spent; throws a {@link PromotionStop} at the first that is not right. It writes nothing.
  */
 export async function checkStagedFiles(
@@ -763,22 +859,26 @@ export async function checkStagedFiles(
         const source = page.objects[next] as ListedObject;
         at.after = source.key;
         const problem = nameProblem(run.source, source.key);
-        if (problem !== null) throw misnamed(run.source, source.key, problem);
+        if (problem !== null) throw misnamed(run, source.key, problem);
+        if (!run.kind.locks) {
+          const archived = source.key.startsWith(archivesPrefix(run.source));
+          if (archived && !isArchiveName(run.source, source.key)) {
+            throw misnamed(run, source.key, "unexpected");
+          }
+          ask.push(source);
+        }
         if (source.key === marker || !source.key.startsWith(prefix)) continue;
         const annexKey = source.key.slice(prefix.length);
-        const wrong = wrongSize(annexKey, source);
+        const wrong = wrongSize(run, annexKey, source);
         if (wrong !== null) throw new PromotionStop("objects", source.key, wrong, false);
-        if (needsChecksum(run, annexKey, source)) ask.push(source);
+        if (run.kind.locks && needsChecksum(run, annexKey, source)) ask.push(source);
         at.objects += 1;
         at.bytes += source.size;
       }
       const facts = await Promise.all(ask.map((source) => headObject(run.io, source.key)));
       facts.forEach((found, i) => {
-        // One that is gone or another by now is the copying's to look at.
-        const source = ask[i] as ListedObject;
-        if (found?.etag === source.etag && found.crc64nvme === null) {
-          throw uncheckable(source);
-        }
+        const problem = problemAtSource(run, ask[i] as ListedObject, found);
+        if (problem !== null) throw problem;
       });
     }
     if (!page.more) return { done: true, cursor: at };
@@ -816,7 +916,7 @@ export async function copyStagedFiles(
     at.changed = 0;
     if (late !== null) Object.assign(late.kept, { count: 0, files: [] });
   }
-  throw new PromotionStop("objects", null, "the staged files keep changing", true);
+  throw new PromotionStop("objects", null, `the ${run.kind.which} files keep changing`, true);
 }
 
 /** One folder from where `at` stands, moving it along. False when the call is spent before the end. */
@@ -853,7 +953,7 @@ async function copyFolder(
       const problem = nameProblem(run.source, source.key);
       if (problem !== null) {
         // Written since the check. The look afterwards goes on with the others, and a person settles this.
-        if (late === null) throw misnamed(run.source, source.key, problem);
+        if (late === null) throw misnamed(run, source.key, problem);
         keep(late.kept, source, problem);
         return "held";
       }
@@ -863,7 +963,7 @@ async function copyFolder(
       if (late !== null && present?.size === source.size && source.lastModified < late.since) {
         return "held";
       }
-      return settleAnnexed(run, source, present);
+      return settleAnnexed(run, source, present, late);
     };
     const count = (source: ListedObject, settled: Settled) => {
       if (settled !== "held") at.changed += 1;

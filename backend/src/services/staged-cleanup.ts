@@ -20,7 +20,7 @@
 
 import { type StagedRoot, promotionRoots } from "../../../shared/storage-location.js";
 import type { Bindings } from "../types/bindings.js";
-import { recordPublicPlace } from "./annex-repoint.js";
+import { recordPlace } from "./annex-repoint.js";
 import { getDatasetsToken } from "./github-auth.js";
 import { BoundedRun, type CopyLimits, type KeptFiles, keep } from "./promotion-copy.js";
 import { type KeptRecord, reportKept } from "./promotion.js";
@@ -32,8 +32,10 @@ import {
   GRACE_PERIOD,
   type KeptBecause,
   type PromotedRoots,
+  StagedFileError,
   type Standing,
   type Verdict,
+  atMostAtOnce,
   deleteStagedFile,
   finishedAtMs,
   judgeStaged,
@@ -88,17 +90,6 @@ interface Progress {
   files: number;
   bytes: number;
   kept: KeptFiles<KeptBecause>;
-}
-
-/** A failure at one file. Its key goes to the administrators' mail and nowhere else. */
-class StagedFileError extends Error {
-  constructor(
-    readonly key: string,
-    cause: unknown,
-  ) {
-    super(cause instanceof Error ? cause.message : String(cause), { cause });
-    this.name = "StagedFileError";
-  }
 }
 
 /** The dataset's own conditions stopped holding. `moved-back`: the branch names the staged place. */
@@ -227,10 +218,10 @@ async function assertDeletable(turn: Turn): Promise<Standing> {
   }
   const repo = standing.github_repo?.split("/")[1];
   if (!repo) throw new Error("its row names no repository, so its git-annex branch cannot be read");
-  const dataset = await promotedDataset(run.io, roots, datasetId);
-  if ((await recordedPlace(repo, pat, dataset)) === "staged") {
+  const dataset = await promotedDataset(run.io, roots);
+  if ((await recordedPlace(repo, pat, dataset, roots)) === "staged") {
     if (turn.deleting) {
-      await recordPublicPlace(repo, pat, dataset);
+      await recordPlace(repo, pat, dataset, roots.destination);
       await notifyStoragePolicyAlert(env, { condition: "staged_copy_moved_back", datasetId });
     }
     throw new NotDeletable(
@@ -271,7 +262,7 @@ async function goThrough(
         finishedAt,
         group,
         at.after,
-        (files, work) => eachOf(turn, files, work),
+        atMostAtOnce(turn.inFlight),
       );
       const answered: ListedObject[] = [];
       group.forEach((file, i) => {
@@ -344,7 +335,7 @@ async function goThrough(
 async function deleteAnswered(turn: Turn, files: ListedObject[]): Promise<ListedObject[]> {
   if (files.length === 0) return [];
   await assertDeletable(turn);
-  const went = await eachOf(turn, files, (file) =>
+  const went = await atMostAtOnce(turn.inFlight)(files, (file) =>
     deleteStagedFile(turn.run.io, turn.roots.source, file),
   );
   return files.filter((_, i) => went[i]);
@@ -353,31 +344,6 @@ async function deleteAnswered(turn: Turn, files: ListedObject[]): Promise<Listed
 /** Whether S3 answers that nothing is stored under the root. An error throws. */
 async function nothingStaged({ run }: Turn, root: StagedRoot): Promise<boolean> {
   return (await listObjectsAfter(run.io, root, null, 1)).objects.length === 0;
-}
-
-/** `work` for each file, a few at a time; when one fails, no other is begun and the failure is thrown. */
-async function eachOf<T>(
-  { inFlight }: Turn,
-  files: readonly ListedObject[],
-  work: (file: ListedObject) => Promise<T>,
-): Promise<T[]> {
-  const results = new Array<T>(files.length);
-  let next = 0;
-  let failed: StagedFileError | null = null;
-  const worker = async () => {
-    while (failed === null && next < files.length) {
-      const i = next++;
-      const file = files[i] as ListedObject;
-      try {
-        results[i] = await work(file);
-      } catch (err) {
-        failed ??= new StagedFileError(file.key, err);
-      }
-    }
-  };
-  await Promise.all(Array.from({ length: inFlight }, worker));
-  if (failed !== null) throw failed;
-  return results;
 }
 
 /** Record where a turn ended. `counted` is a whole pass with the switch off. */

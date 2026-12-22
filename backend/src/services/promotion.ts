@@ -43,8 +43,8 @@ import type { Bindings } from "../types/bindings.js";
 import {
   AnnexRepointRefused,
   type AnnexedDataset,
-  checkPublicPlace,
-  recordPublicPlace,
+  checkRecordedPlace,
+  recordPlace,
 } from "./annex-repoint.js";
 import {
   BucketPolicyFullError,
@@ -52,7 +52,11 @@ import {
   isDerivativeCarveOutTier,
 } from "./bucket-policy.js";
 import { isNonProductionEnv, testS3EndpointOverride } from "./environment.js";
-import { PrepublishNotPrivateError, assertPrepublishPrivate } from "./prepublish.js";
+import {
+  PrepublishNotPrivateError,
+  assertPrepublishPrivate,
+  refuseWhileMigrating,
+} from "./prepublish.js";
 import {
   COPY_LIMITS,
   type CheckCursor,
@@ -75,6 +79,7 @@ import {
   promoteMarker,
   readMarkers,
 } from "./promotion-copy.js";
+import { ENTRY_MUST_STAY_SQL, MIGRATION_LEASED_SQL } from "./public-root-entry.js";
 import { type S3Io, listObjectsAfter } from "./s3-object-copy.js";
 import {
   listObjectsWithDelimiter,
@@ -119,15 +124,15 @@ const continuationSchema = z.object({
   total: z.object({ objects: count, bytes: count }).nullable(),
 });
 
-const checkContinuationSchema = z.object({
+export const checkContinuationSchema = z.object({
   checking: z.string(),
   cursor: z.object({ after: z.string().nullable(), objects: count, bytes: count }),
 });
 
-const encodeContinuation = (value: Continuation | CheckContinuation): string =>
+export const encodeContinuation = (value: Continuation | CheckContinuation): string =>
   btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(value))));
 
-function decoded<T>(token: string | undefined, schema: z.ZodType<T>): T | null {
+export function decoded<T>(token: string | undefined, schema: z.ZodType<T>): T | null {
   if (token === undefined) return null;
   try {
     const bytes = Uint8Array.from(atob(token), (char) => char.charCodeAt(0));
@@ -187,18 +192,23 @@ interface PromotionRow {
   stopped_reason: string | null;
 }
 
-function d1Ledger(db: D1Database, datasetId: string): MultipartLedger {
+/** The one unfinished multipart copy, kept in the record of the promotion or of the move it belongs to. */
+export function d1Ledger(
+  db: D1Database,
+  table: "dataset_promotions" | "dataset_migrations",
+  datasetId: string,
+): MultipartLedger {
   return {
     async load() {
       const row = await db
-        .prepare("SELECT multipart FROM dataset_promotions WHERE dataset_id = ?")
+        .prepare(`SELECT multipart FROM ${table} WHERE dataset_id = ?`)
         .bind(datasetId)
         .first<{ multipart: string | null }>();
       return row?.multipart ? (JSON.parse(row.multipart) as MultipartCopy) : null;
     },
     async save(copy) {
       await db
-        .prepare("UPDATE dataset_promotions SET multipart = ? WHERE dataset_id = ?")
+        .prepare(`UPDATE ${table} SET multipart = ? WHERE dataset_id = ?`)
         .bind(copy === null ? null : JSON.stringify(copy), datasetId)
         .run();
     },
@@ -209,7 +219,7 @@ function d1Ledger(db: D1Database, datasetId: string): MultipartLedger {
  * {@link COPY_LIMITS}, unless a test shortens them. Honored only beside a test's own S3 endpoint, which no
  * deployment has and production ignores.
  */
-function copyLimits(env: Bindings): CopyLimits {
+export function copyLimits(env: Bindings): CopyLimits {
   if (testS3EndpointOverride(env) === undefined || !env.PROMOTION_TEST_LIMITS) return COPY_LIMITS;
   return { ...COPY_LIMITS, ...(JSON.parse(env.PROMOTION_TEST_LIMITS) as Partial<CopyLimits>) };
 }
@@ -220,7 +230,7 @@ function copyRun(env: Bindings, datasetId: string, limits: Partial<CopyLimits> =
     s3OptionsFromEnv(env),
     source,
     destination,
-    d1Ledger(env.DB, datasetId),
+    d1Ledger(env.DB, "dataset_promotions", datasetId),
     { ...copyLimits(env), ...limits },
     async () => (await readPlace(env.DB, datasetId))?.location === "promoting",
   );
@@ -232,7 +242,7 @@ function copyRun(env: Bindings, datasetId: string, limits: Partial<CopyLimits> =
 const LEFTOVER_PAGES = 20;
 
 /** A key at the destination that the source does not have in the same size, or null when there is none. */
-async function foreignAtDestination(
+export async function foreignAtDestination(
   io: S3Io,
   source: StorageRoot,
   destination: StorageRoot,
@@ -260,8 +270,11 @@ async function foreignAtDestination(
   }
 }
 
-/** Something under the staged root that no folder of a promotion covers: it would be left behind. */
-async function uncoveredAtSource(env: Bindings, source: StorageRoot): Promise<string | null> {
+/** Something under the source that no folder of a promotion covers: it would be left behind. */
+export async function uncoveredAtSource(
+  env: Bindings,
+  source: StorageRoot,
+): Promise<string | null> {
   const listed = await listObjectsWithDelimiter(s3OptionsFromEnv(env), source);
   const covered = [archivesPrefix(source), ...PROMOTED_FOLDERS.map((f) => f.prefix(source))];
   return (
@@ -288,12 +301,8 @@ const refusal = (
 });
 
 /** What the dataset's git-annex branch is held against. */
-async function annexedDataset(
-  run: CopyRun,
-  datasetId: string,
-  uuid: string | null,
-): Promise<AnnexedDataset> {
-  return { datasetId, uuid, hasObjects: await hasDataFiles(run.io, run.source) };
+export async function annexedDataset(run: CopyRun, uuid: string | null): Promise<AnnexedDataset> {
+  return { uuid, hasObjects: await hasDataFiles(run.io, run.source) };
 }
 
 /** Why the promotion may not begin, or null; the files themselves are looked at after this. Reads only. */
@@ -341,8 +350,8 @@ async function problemBeforeStart(
   }
   try {
     const { staged } = await readMarkers(run);
-    const dataset = await annexedDataset(run, datasetId, staged?.trim() ?? null);
-    await checkPublicPlace(repoName, pat, dataset);
+    const dataset = await annexedDataset(run, staged?.trim() ?? null);
+    await checkRecordedPlace(repoName, pat, dataset, run.destination);
   } catch (err) {
     if (err instanceof PromotionStop) {
       return refuse(409, "promotion_destination_not_empty", `${err.reason}.`, err.key);
@@ -360,12 +369,17 @@ async function problemBeforeStart(
 const BEGIN_RECORD_SQL = `INSERT OR REPLACE INTO dataset_promotions (dataset_id, run_id, started_at)
    SELECT ?, lower(hex(randomblob(8))), datetime('now') WHERE changes() > 0 OR ? = 1`;
 
-/** Take `prepublish` to `promoting`, and begin its record, if nobody has. */
+/**
+ * Take `prepublish` to `promoting`, and begin its record, if nobody has, and no move from its old public root is
+ * under way: old private files there would be published with it, or the move would delete what is copied there.
+ */
 async function beginPromotion(db: D1Database, datasetId: string): Promise<void> {
   await db.batch([
     db
       .prepare(
-        "UPDATE datasets SET storage_location = 'promoting', updated_at = datetime('now') WHERE dataset_id = ? AND storage_location = 'prepublish'",
+        `UPDATE datasets AS d SET storage_location = 'promoting', updated_at = datetime('now')
+          WHERE d.dataset_id = ? AND d.storage_location = 'prepublish'
+            AND NOT ${ENTRY_MUST_STAY_SQL} AND NOT ${MIGRATION_LEASED_SQL}`,
       )
       .bind(datasetId),
     db.prepare(BEGIN_RECORD_SQL).bind(datasetId, 0),
@@ -390,6 +404,15 @@ async function promotionRunId(db: D1Database, datasetId: string): Promise<string
 }
 
 /**
+ * What a row that says where its files are now says of its archive: nothing. No copy is made of the zip, so a row
+ * that said `ready` would offer one that is not there. As terms of the SET that changes the location.
+ */
+export const NO_ARCHIVE_SQL = `archive_status = NULL, archive_size = NULL, archive_retry_count = 0,
+                archive_skip_reason = NULL, archive_complete = NULL,
+                archive_absent_files = NULL, archive_declared_files = NULL,
+                sweep_stamps = json_remove(sweep_stamps, '$.archive_checked_at')`;
+
+/**
  * Take `promoting` to `public`, the end of the promotion. The archive's state goes with it: the zip is not
  * copied, so a row that said `ready` would offer one that is not there, until the publication's tag has
  * built it again. The rest of the batch happens only if the row changed.
@@ -404,10 +427,7 @@ async function finishPromotion(
       .prepare(
         `UPDATE datasets
             SET storage_location = 'public',
-                archive_status = NULL, archive_size = NULL, archive_retry_count = 0,
-                archive_skip_reason = NULL, archive_complete = NULL,
-                archive_absent_files = NULL, archive_declared_files = NULL,
-                sweep_stamps = json_remove(sweep_stamps, '$.archive_checked_at'),
+                ${NO_ARCHIVE_SQL},
                 updated_at = datetime('now')
           WHERE dataset_id = ? AND storage_location = 'promoting'`,
       )
@@ -514,6 +534,8 @@ export async function promoteForApproval(args: PromotionArgs): Promise<Promotion
   let place = await readPlace(db, datasetId);
   if (place === null) throw new Error(`no dataset row for ${datasetId}`);
   if (place.location === "public") return { kind: "done" };
+  const moving = await refuseWhileMigrating(db, datasetId);
+  if (moving) return { kind: "refused", status: 409, key: null, ...moving };
 
   const run = copyRun(env, datasetId);
   if (place.location === "prepublish") {
@@ -613,8 +635,8 @@ export async function promoteForApproval(args: PromotionArgs): Promise<Promotion
         false,
       );
     }
-    const dataset = await annexedDataset(run, datasetId, uuid);
-    await recordPublicPlace(args.repoName, args.pat, dataset);
+    const dataset = await annexedDataset(run, uuid);
+    await recordPlace(args.repoName, args.pat, dataset, run.destination);
 
     phase = "finish";
     if (!(await finishPromotion(db, datasetId, args.approverId))) {
