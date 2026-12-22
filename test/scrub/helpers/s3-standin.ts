@@ -88,7 +88,12 @@
  *    `x-amz-checksum-algorithm` gives the copy that one checksum of its whole bytes, without it the
  *    source's own, and names it in the answer; a part copied into a CRC64NVME upload is answered with
  *    its CRC. A copy always takes the source's content type and metadata. A copy of a tagged object
- *    (`setTagged`) without the REPLACE directive is 403, as for a caller that may not read tags.
+ *    (`setTagged`; it has an annotation too) without the REPLACE directive for tags and EXCLUDE for
+ *    annotations is 403, as for a caller that may not read either.
+ *  - `If-None-Match: *` and `If-Match` on CopyObject and CompleteMultipartUpload, about the object at the
+ *    destination, and `If-Match` on a DeleteObject without a version ("How to prevent object overwrites
+ *    with conditional writes" and the DeleteObject reference, read 2026-12-21): 412, or 404 when there is
+ *    nothing to match. A refused completion leaves the upload open.
  *  - A bucket policy (`GET` and `PUT /<bucket>?policy`), once a test has set one: a request with no
  *    signature is then answered only where that policy lets anyone read, and 403 otherwise.
  *
@@ -565,6 +570,19 @@ export function startS3Standin(
     crcs.set(id, known);
     return known;
   };
+  /** The status that refuses a write whose condition the current object at the key does not meet. */
+  const conditionAt = (bucket: string, key: string, req: Request): 404 | 412 | null => {
+    const now = pick(bucket, key, null);
+    const there = now && !now.deleteMarker ? now : null;
+    const match = req.headers.get("if-match");
+    if (match !== null && !ignoreIfMatch) {
+      if (there === null) return 404;
+      if (match !== "*" && match !== there.etag) return 412;
+    }
+    return req.headers.get("if-none-match") === "*" && there !== null ? 412 : null;
+  };
+  const conditionError = (status: 404 | 412) =>
+    s3Error(status === 404 ? "NoSuchKey" : "PreconditionFailed", status);
   /** What a new object keeps of checksums, when none was asked for. */
   const defaultCrc = (data: Uint8Array) => (options.modelChecksums ? crcOf(data) : undefined);
   /** The bytes a copy to `key` stores: the ones it should, unless a corruption was asked for. */
@@ -1281,6 +1299,11 @@ export function startS3Standin(
           return s3Error(code, status);
         };
         if (parsedParts.length === 0 || parsedParts.includes(null)) return bad("MalformedXML");
+        const refusedAt = conditionAt(upload.bucket, upload.key, req);
+        if (refusedAt !== null) {
+          record({ op: "CompleteMultipartUpload", key, status: refusedAt });
+          return conditionError(refusedAt);
+        }
         const listed = parsedParts as Array<{ etag: string; number: number }>;
         for (let i = 0; i < listed.length; i++) {
           const p = listed[i] as { etag: string; number: number };
@@ -1385,7 +1408,8 @@ export function startS3Standin(
         }
         if (
           tagged.has(slot(parsed.bucket, parsed.key)) &&
-          req.headers.get("x-amz-tagging-directive") !== "REPLACE"
+          (req.headers.get("x-amz-tagging-directive") !== "REPLACE" ||
+            req.headers.get("x-amz-object-annotation-directive") !== "EXCLUDE")
         ) {
           record({ ...base, status: 403 });
           return s3Error("AccessDenied", 403);
@@ -1403,6 +1427,11 @@ export function startS3Standin(
         if (ifMatch && !ignoreIfMatch && ifMatch !== src.etag) {
           record({ ...base, status: 412 });
           return s3Error("PreconditionFailed", 412);
+        }
+        const refusedAt = conditionAt(bucket, key, req);
+        if (refusedAt !== null) {
+          record({ ...base, status: refusedAt });
+          return conditionError(refusedAt);
         }
         const data = storedBytes(key, src.data.slice());
         const etag = `"${md5hex(data)}"`;
@@ -1527,6 +1556,11 @@ export function startS3Standin(
         const fault = enter("DeleteObject", key);
         if (fault) return fail("DeleteObject", fault, { versionId, bypass });
         const arr = versionsOf(bucket, key);
+        const refusedAt = versionId ? null : conditionAt(bucket, key, req);
+        if (refusedAt !== null) {
+          record({ op: "DeleteObject", key, status: refusedAt, versionId: null, bypass });
+          return conditionError(refusedAt);
+        }
         if (!versionId) {
           // On a versioned bucket a delete with no version id only adds a marker, locked or not.
           const id = push(bucket, key, {

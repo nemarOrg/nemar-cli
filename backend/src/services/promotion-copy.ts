@@ -12,8 +12,13 @@
  * and only then. So the lock is the record of the work, and a run that was cut off anywhere is resumed by
  * asking each object for it. The other folders carry no lock and are compared with the source every time.
  *
- * Two runs at once do each other's work twice and nothing worse: a second copy is a new version of the
- * same bytes, verified on its own.
+ * Two runs at once do each other's work twice and nothing worse: a second copy of a data file is a new
+ * version of the same bytes, verified on its own.
+ *
+ * WHAT THE PUBLICATION WROTE IS NEVER WRITTEN OVER. Outside `objects/` a public file has no digest in its
+ * name, and the steps after the promotion make some of them anew. So there a copy replaces only the very
+ * object that was listed, by a condition S3 checks, and only while the promotion is still running, when
+ * nothing else writes to the public root. Afterwards ({@link LateLook}) nothing is replaced at all.
  *
  * Messages carry no key. A {@link PromotionStop} has it as a field, because the storage of a dataset that
  * is not published is private and an approval's words end up in a public log.
@@ -34,6 +39,7 @@ import {
   type CopiedPart,
   type ListedObject,
   type ObjectFacts,
+  type Replaces,
   S3CopyError,
   type S3Io,
   SINGLE_COPY_MAX_BYTES,
@@ -131,6 +137,33 @@ export const FIRST_CURSOR: CopyCursor = {
   bytes: 0,
 };
 
+/** What was left as it is at the public root, though a staged file that arrived late has other bytes. */
+export interface KeptPublic {
+  count: number;
+  /** The first of the staged files in key order, at most {@link KEPT_NAMED}, each as it is now. */
+  files: Array<{ key: string; etag: string }>;
+}
+
+/** How many files a {@link KeptPublic} names. */
+export const KEPT_NAMED = 20;
+
+/**
+ * A look at the source of a promotion that is over, for what arrived too late for it. `since` is the start
+ * of the promotion: a file written before that was settled then. `kept` is filled by the last pass.
+ */
+export interface LateLook {
+  since: number;
+  kept: KeptPublic;
+}
+
+function keep(kept: KeptPublic, source: ListedObject): void {
+  kept.count += 1;
+  kept.files.push({ key: source.key, etag: source.etag });
+  // The same ones whatever order they were settled in, so two looks at one state say the same.
+  kept.files.sort((a, b) => (sortsBefore(a.key, b.key) ? -1 : 1));
+  kept.files.length = Math.min(kept.files.length, KEPT_NAMED);
+}
+
 /** The promotion cannot go on past `key`. `retry` when trying again may be enough. */
 export class PromotionStop extends Error {
   constructor(
@@ -173,6 +206,8 @@ export class CopyRun {
     readonly destination: StorageRoot,
     readonly ledger: MultipartLedger,
     readonly limits: CopyLimits,
+    /** Whether the promotion is under way at this moment, so that a public file may be replaced. */
+    readonly promoting: () => Promise<boolean>,
   ) {
     this.io = {
       options,
@@ -280,27 +315,38 @@ const UNCHECKABLE =
 /** What became of one object: `held` was right already, `copied` is now, `changed` has to be looked at again. */
 type Settled = "held" | "copied" | "changed";
 
-/** Copies `source` whole; `paused` when the call is spent before the last part. */
+/**
+ * What became of copying one object whole; `paused` when the call is spent before the last part. The
+ * version S3 made goes with `whole`, and is undefined when the object was there already.
+ */
 type Copied = "whole" | "paused" | "changed";
 
 async function copyWhole(
   run: CopyRun,
   source: ListedObject,
   algorithm: "SHA256" | "CRC64NVME",
-): Promise<Copied> {
+  replaces?: Replaces,
+): Promise<{ how: Copied; versionId?: string | null }> {
   try {
-    if (source.size > run.limits.singleCopyMaxBytes) return await copyInParts(run, source);
-    await copyObject(run.io, source, run.to(source.key), algorithm);
-    return "whole";
+    if (source.size > run.limits.singleCopyMaxBytes) {
+      return await copyInParts(run, source, replaces);
+    }
+    const versionId = await copyObject(run.io, source, run.to(source.key), algorithm, replaces);
+    return { how: "whole", versionId };
   } catch (err) {
-    // It is not the object that was listed any more: the next pass sees what it is now.
-    if (err instanceof S3CopyError && err.kind === "source") return "changed";
+    // It, or what it was to replace, is not the object that was listed any more: the next pass sees what
+    // is there now.
+    if (err instanceof S3CopyError && err.kind === "source") return { how: "changed" };
     throw err;
   }
 }
 
 /** Copy one object over the size of a single request, going on from the parts that are done. */
-async function copyInParts(run: CopyRun, source: ListedObject): Promise<Copied> {
+async function copyInParts(
+  run: CopyRun,
+  source: ListedObject,
+  replaces: Replaces,
+): Promise<{ how: Copied; versionId?: string | null }> {
   const destination = run.to(source.key);
   for (let begun = 0; ; begun++) {
     let copy = await run.ledger.load();
@@ -311,7 +357,7 @@ async function copyInParts(run: CopyRun, source: ListedObject): Promise<Copied> 
       copy.size !== source.size
     ) {
       const facts = await headObject(run.io, source.key);
-      if (facts === null || facts.etag !== source.etag) return "changed";
+      if (facts === null || facts.etag !== source.etag) return { how: "changed" };
       copy = {
         key: source.key,
         etag: source.etag,
@@ -323,7 +369,7 @@ async function copyInParts(run: CopyRun, source: ListedObject): Promise<Copied> 
       await run.ledger.save(copy);
     }
     try {
-      if (!(await copyMissingParts(run, source, destination, copy))) return "paused";
+      if (!(await copyMissingParts(run, source, destination, copy))) return { how: "paused" };
       const parts = Object.keys(copy.parts)
         .map(Number)
         .sort((a, b) => a - b)
@@ -331,17 +377,24 @@ async function copyInParts(run: CopyRun, source: ListedObject): Promise<Copied> 
           const [etag, crc64nvme] = (copy as MultipartCopy).parts[n] as [string, string | null];
           return { etag, crc64nvme };
         });
-      await completeMultipartCopy(run.io, destination, copy.upload_id, parts, source.size);
+      const versionId = await completeMultipartCopy(
+        run.io,
+        destination,
+        copy.upload_id,
+        parts,
+        source.size,
+        replaces,
+      );
       await run.ledger.save(null);
-      return "whole";
+      return { how: "whole", versionId };
     } catch (err) {
       if (!(err instanceof S3CopyError) || err.kind === "failed") throw err;
       // S3 no longer knows the upload, or the source is another object now. Either way these parts are of
       // no use. An upload is also unknown once it was completed, by a call whose answer was lost or by
       // another run, and then the object is there.
       await run.ledger.save(null);
-      if (err.kind === "source") return "changed";
-      if ((await headObject(run.io, destination))?.size === source.size) return "whole";
+      if (err.kind === "source") return { how: "changed" };
+      if ((await headObject(run.io, destination))?.size === source.size) return { how: "whole" };
       if (begun > 0) throw new S3CopyError("failed", err.message);
     }
   }
@@ -383,9 +436,10 @@ async function refuseCopy(
   run: CopyRun,
   phase: PromotedFolder,
   source: ListedObject,
+  copy: ObjectFacts,
   why: string,
 ): Promise<never> {
-  await hideObject(run.io, run.to(source.key));
+  await hideObject(run.io, run.to(source.key), copy.etag);
   throw new PromotionStop(phase, source.key, `${why}. The copy was deleted`, false);
 }
 
@@ -474,29 +528,35 @@ async function settleAnnexed(
       throw new PromotionStop("objects", source.key, UNCHECKABLE, false);
     }
   }
-  const copied = await copyWhole(
-    run,
-    source,
-    digest?.algorithm === "SHA256" ? "SHA256" : "CRC64NVME",
-  );
-  if (copied !== "whole") return copied;
+  const algorithm = digestOfKey(annexKey)?.algorithm === "SHA256" ? "SHA256" : "CRC64NVME";
+  const { how } = await copyWhole(run, source, algorithm);
+  if (how !== "whole") return how;
   const copy = await headObject(run.io, destination);
   if (copy === null) {
     throw new PromotionStop("objects", source.key, "the copy is not there after S3 made it", true);
   }
   const problem = await problemWithAnnexed(run, annexKey, source, copy);
-  if (problem) return refuseCopy(run, "objects", source, problem.why);
+  if (problem) return refuseCopy(run, "objects", source, copy, problem.why);
   await lockCopy(run, source, copy);
   return "copied";
 }
 
-/** One file of any other folder: there, and with the source's bytes as far as S3 can say. Never locked. */
+/**
+ * One file of any other folder: there, and with the source's bytes as far as S3 can say. Never locked.
+ *
+ * What is there already and has other bytes is replaced while the promotion runs, because only it can have
+ * written that, and otherwise kept: `late` counts it. Each write is conditional on what the listing showed
+ * at the destination, so what is written there in between is not lost either.
+ */
 async function settleOther(
   run: CopyRun,
   phase: PromotedFolder,
   source: ListedObject,
   present: ListedObject | undefined,
+  late: LateLook | null,
 ): Promise<Settled | "paused"> {
+  // Settled by the promotion. If there is no public one, it was deleted since, and stays so.
+  if (late !== null && source.lastModified < late.since) return "held";
   const destination = run.to(source.key);
   if (present?.size === source.size) {
     if (MD5.test(bare(source.etag)) && source.etag === present.etag) return "held";
@@ -504,29 +564,60 @@ async function settleOther(
     const original = await headObject(run.io, source.key);
     if (copy !== null && original !== null && copy.size === original.size) {
       const same = sameBytes(copy, original);
-      if (same === true || (same === null && source.lastModified < copy.lastModified)) {
-        return "held";
-      }
+      if (same === true) return "held";
+      if (same === null && late === null && source.lastModified < copy.lastModified) return "held";
     }
   }
-  const copied = await copyWhole(run, source, "CRC64NVME");
-  if (copied !== "whole") return copied;
+  if (present !== undefined) {
+    if (late !== null) {
+      keep(late.kept, source);
+      return "held";
+    }
+    // Asked after the listing, so what the end of the promotion let in since fails the condition below.
+    if (!(await run.promoting())) return "held";
+  }
+  const { how, versionId } = await copyWhole(run, source, "CRC64NVME", present?.etag ?? null);
+  if (how !== "whole") return how;
   const copy = await headObject(run.io, destination);
   const original = await headObject(run.io, source.key);
   if (original === null || original.etag !== source.etag) return "changed";
   if (copy === null) {
     throw new PromotionStop(phase, source.key, "the copy is not there after S3 made it", true);
   }
+  // Written by somebody else since, and theirs to answer for.
+  if (copy.versionId !== versionId) return "changed";
   if (copy.size !== source.size) {
-    return refuseCopy(run, phase, source, `the copy has ${copy.size} bytes, not ${source.size}`);
+    const why = `the copy has ${copy.size} bytes, not ${source.size}`;
+    return refuseCopy(run, phase, source, copy, why);
   }
   if (sameBytes(copy, original) === false) {
-    return refuseCopy(run, phase, source, "the copy's checksum is not the staged file's");
+    return refuseCopy(run, phase, source, copy, "the copy's checksum is not the staged file's");
   }
   return "copied";
 }
 
 // --- The marker, before anything else -------------------------------------------------------------
+
+/**
+ * What the marker is at both places. git-annex takes a remote only where the marker names it, so another
+ * one at the destination would mean these files are not this dataset's, which is a {@link PromotionStop}.
+ */
+export async function readMarkers(
+  run: CopyRun,
+): Promise<{ staged: string | null; there: string | null }> {
+  const to = annexMarkerKey(run.destination);
+  const staged = await readSmallObject(run.io, annexMarkerKey(run.source));
+  const there = await readSmallObject(run.io, to);
+  if (there !== null && there !== staged) {
+    throw new PromotionStop(
+      "marker",
+      to,
+      "public storage already holds the git-annex marker of another remote",
+      false,
+    );
+  }
+  return { staged, there };
+}
 
 /**
  * The uuid of the dataset's git-annex remote, once its marker is at the destination, or null for a dataset
@@ -568,25 +659,30 @@ export async function promoteMarker(run: CopyRun): Promise<string | null> {
 
 /**
  * Go on from `cursor` until a pass over the source finds nothing to copy (`done`) or this call is spent.
- * `writtenSince` narrows it to what is missing, has another size, or was written at or after that time: for
- * a look at a source whose every object was settled before.
+ *
+ * With `late` it is a look at the source of a promotion that is over. Under `objects/` it settles what is
+ * missing at the public root, has another size there, or was written since. In the other folders it copies
+ * only a file that was written since and has no public one: a public file is never replaced, and one that is
+ * missing though its staged copy is older was deleted on purpose. `late.kept` then says which public files
+ * were kept though a staged file written since has other bytes.
  */
 export async function copyStagedFiles(
   run: CopyRun,
   cursor: CopyCursor,
-  writtenSince: number | null = null,
+  late: LateLook | null = null,
 ): Promise<{ done: boolean; cursor: CopyCursor }> {
   const at = { ...cursor };
   while (at.pass <= MAX_PASSES) {
     for (; at.folder < PROMOTED_FOLDERS.length; at.folder++, at.after = null) {
       const folder = PROMOTED_FOLDERS[at.folder] as (typeof PROMOTED_FOLDERS)[number];
-      if (!(await copyFolder(run, folder, at, writtenSince))) return { done: false, cursor: at };
+      if (!(await copyFolder(run, folder, at, late))) return { done: false, cursor: at };
     }
     if (at.changed === 0) return { done: true, cursor: at };
     at.pass += 1;
     at.folder = 0;
     at.after = null;
     at.changed = 0;
+    if (late !== null) Object.assign(late.kept, { count: 0, files: [] });
   }
   throw new PromotionStop("objects", null, "the staged files keep changing", false);
 }
@@ -596,7 +692,7 @@ async function copyFolder(
   run: CopyRun,
   folder: (typeof PROMOTED_FOLDERS)[number],
   at: CopyCursor,
-  writtenSince: number | null,
+  late: LateLook | null,
 ): Promise<boolean> {
   const under = folder.prefix(run.source).slice(run.source.length);
   const marker = annexMarkerKey(run.source);
@@ -624,16 +720,11 @@ async function copyFolder(
       run.moved = true;
       if (source.key === marker) return "held";
       const present = there.get(source.key.slice(run.source.length));
-      if (
-        writtenSince !== null &&
-        present?.size === source.size &&
-        source.lastModified < writtenSince
-      ) {
+      if (folder.name !== "objects") return settleOther(run, folder.name, source, present, late);
+      if (late !== null && present?.size === source.size && source.lastModified < late.since) {
         return "held";
       }
-      return folder.name === "objects"
-        ? settleAnnexed(run, source, present)
-        : settleOther(run, folder.name, source, present);
+      return settleAnnexed(run, source, present);
     };
     const count = (source: ListedObject, settled: Settled) => {
       if (settled !== "held") at.changed += 1;

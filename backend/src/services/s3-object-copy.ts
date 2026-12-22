@@ -14,7 +14,11 @@
  *    S3 attaches it to an object uploaded with no checksum at all;
  *  - a copy may answer 200 and carry an error in the body, and may be cancelled when the caller goes away;
  *  - `x-amz-tagging-directive` defaults to COPY, which reads the source's tags. The Worker may not read
- *    tags, so every copy says REPLACE and names none;
+ *    tags, so every copy says REPLACE and names none. `x-amz-object-annotation-directive` is the same for
+ *    annotations, and every copy says EXCLUDE;
+ *  - `If-None-Match: *` and `If-Match` on CopyObject and CompleteMultipartUpload are about the object at the
+ *    destination, and `If-Match` on DeleteObject about the one deleted: 412 when it is not so, 409
+ *    ConditionalRequestConflict when another request was faster. They need no permission the Worker lacks;
  *  - HEAD returns the Object Lock mode and date to a caller with `s3:GetObjectRetention`, which this has.
  *
  * `.context/sts-policy-canary-runbook.md` has the owner's test of the same on Amazon.
@@ -127,9 +131,17 @@ function resultOf(what: string, element: string, response: Response, text: strin
   const code = codeOf(text).trim();
   const message = `${what}: HTTP ${response.status}${code ? ` ${code}` : ""}`;
   if (code === "NoSuchUpload") throw new S3CopyError("upload", message);
-  if (response.status === 412 || code === "NoSuchKey") throw new S3CopyError("source", message);
+  if (response.status === 412 || code === "NoSuchKey" || code === "ConditionalRequestConflict") {
+    throw new S3CopyError("source", message);
+  }
   throw new S3CopyError("failed", message);
 }
+
+/** The version an answer is about, or null on a bucket without versions. */
+const versionOf = (response: Response): string | null => {
+  const id = response.headers.get("x-amz-version-id");
+  return id === "null" ? null : id;
+};
 
 export interface ListedObject {
   key: string;
@@ -230,7 +242,6 @@ export async function headObject(io: S3Io, key: string): Promise<ObjectFacts | n
   }
   const composite = h.get("x-amz-checksum-type") === "COMPOSITE";
   const whole = (value: string | null) => (composite || value?.includes("-") ? null : value);
-  const versionId = h.get("x-amz-version-id");
   const describing: Record<string, string> = {};
   for (const [name, value] of h) {
     if (DESCRIBING_HEADERS.includes(name) || name.startsWith("x-amz-meta-")) {
@@ -241,7 +252,7 @@ export async function headObject(io: S3Io, key: string): Promise<ObjectFacts | n
     size,
     etag,
     lastModified,
-    versionId: versionId === "null" ? null : versionId,
+    versionId: versionOf(response),
     sha256: whole(h.get("x-amz-checksum-sha256")),
     crc64nvme: whole(h.get("x-amz-checksum-crc64nvme")),
     lockMode: h.get("x-amz-object-lock-mode"),
@@ -265,13 +276,26 @@ const copySource = (io: S3Io, source: Pick<ListedObject, "key" | "etag">) => ({
   "x-amz-copy-source-if-match": source.etag,
 });
 
-/** Copy an object of at most {@link SINGLE_COPY_MAX_BYTES} in one request, if it is still the one listed. */
+/**
+ * What has to be at the destination for a write to go through, or it fails as a `source` that changed: the
+ * object with this ETag, or no object (null). Undefined asks for nothing.
+ */
+export type Replaces = string | null | undefined;
+
+const replacing = (what: Replaces): Record<string, string> =>
+  what === undefined ? {} : what === null ? { "if-none-match": "*" } : { "if-match": what };
+
+/**
+ * Copy an object of at most {@link SINGLE_COPY_MAX_BYTES} in one request, if it is still the one listed.
+ * Returns the version it made, null on a bucket without versions.
+ */
 export async function copyObject(
   io: S3Io,
   source: Pick<ListedObject, "key" | "etag">,
   destination: string,
   algorithm: "SHA256" | "CRC64NVME",
-): Promise<void> {
+  replaces?: Replaces,
+): Promise<string | null> {
   const what = "copying an object";
   const { response, text } = await send(io, what, {
     method: "PUT",
@@ -279,12 +303,15 @@ export async function copyObject(
     copy: true,
     headers: {
       ...copySource(io, source),
+      ...replacing(replaces),
       "x-amz-checksum-algorithm": algorithm,
       "x-amz-metadata-directive": "COPY",
       "x-amz-tagging-directive": "REPLACE",
+      "x-amz-object-annotation-directive": "EXCLUDE",
     },
   });
   resultOf(what, "CopyObjectResult", response, text);
+  return versionOf(response);
 }
 
 /** The size of each part but the last: `preferred`, or more when that would need too many parts. */
@@ -345,14 +372,18 @@ export async function copyPart(
   return { etag, crc64nvme: tag(result, "ChecksumCRC64NVME") };
 }
 
-/** Assemble the parts, numbered from 1. S3 refuses it when the object would not be `size` bytes. */
+/**
+ * Assemble the parts, numbered from 1. S3 refuses it when the object would not be `size` bytes. Returns the
+ * version it made, as {@link copyObject} does.
+ */
 export async function completeMultipartCopy(
   io: S3Io,
   destination: string,
   uploadId: string,
   parts: readonly CopiedPart[],
   size: number,
-): Promise<void> {
+  replaces?: Replaces,
+): Promise<string | null> {
   const what = "completing a multipart copy";
   const listed = parts
     .map(
@@ -367,18 +398,27 @@ export async function completeMultipartCopy(
     query: { uploadId },
     headers: {
       "Content-Type": "application/xml",
+      ...replacing(replaces),
       "x-amz-checksum-type": "FULL_OBJECT",
       "x-amz-mp-object-size": String(size),
     },
     body: `<CompleteMultipartUpload xmlns="http://s3.amazonaws.com/doc/2006-03-01/">${listed}</CompleteMultipartUpload>`,
   });
   resultOf(what, "CompleteMultipartUploadResult", response, text);
+  return versionOf(response);
 }
 
-/** Take a copy out of sight. On this versioned bucket that adds a delete marker and removes no version. */
-export async function hideObject(io: S3Io, key: string): Promise<void> {
-  const { response, text } = await send(io, "deleting a copy", { method: "DELETE", key });
-  if (!response.ok && response.status !== 404) {
+/**
+ * Take the copy with this ETag out of sight, and leave alone what somebody else has put in its place. On
+ * this versioned bucket that adds a delete marker and removes no version.
+ */
+export async function hideObject(io: S3Io, key: string, etag: string): Promise<void> {
+  const { response, text } = await send(io, "deleting a copy", {
+    method: "DELETE",
+    key,
+    headers: { "if-match": etag },
+  });
+  if (!response.ok && response.status !== 404 && response.status !== 412) {
     throw new S3CopyError("failed", `deleting a copy: HTTP ${response.status}${codeOf(text)}`);
   }
 }

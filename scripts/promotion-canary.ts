@@ -117,6 +117,7 @@ export const CANARY_CHECKS = [
   "a file whose bytes are not its key's: refused, taken back, never locked",
   "a WORM file sent with a CRC32 only: refused before it is copied",
   "a source that changed since it was listed: the copy is refused",
+  "a copy, a copy in parts and a delete take only the object they were told is there",
   "git-annex: a clone from before the move and a fresh one get the file from the new place, with no credentials",
 ] as const;
 
@@ -179,11 +180,16 @@ export async function runPromotionCanary(
     if (!answer.ok)
       throw new Error(`the canary could not store its own object: HTTP ${answer.status}`);
   };
+  /** Take an object of the canary's own out of sight. */
+  const hide = async (key: string) => {
+    const facts = await headObject(io, key);
+    if (facts) await hideObject(io, key, facts.etag);
+  };
   const hash = (algorithm: string, data: Uint8Array) =>
     createHash(algorithm).update(data).digest("hex");
   const text = (value: string) => new TextEncoder().encode(value);
   const run = (limits: CopyLimits, ledger = memoryLedger()) =>
-    new CopyRun(options, source, destination, ledger, limits);
+    new CopyRun(options, source, destination, ledger, limits, async () => true);
   /** The promotion of whatever is staged now; its stop, or null. */
   const promote = async (): Promise<{ stop: PromotionStop | null; calls: number }> => {
     const ledger = memoryLedger();
@@ -393,7 +399,7 @@ export async function runPromotionCanary(
           ? "the bad copy is still there"
           : null,
     );
-    await hideObject(io, staged(wrong));
+    await hide(staged(wrong));
 
     const old32 = "WORM-s5-m1--crc32.txt";
     await put(staged(old32), text("crc32"), {
@@ -411,7 +417,7 @@ export async function runPromotionCanary(
         ? null
         : `it was not refused (${unchecked.stop?.reason ?? "the promotion went through"})`,
     );
-    await hideObject(io, staged(old32));
+    await hide(staged(old32));
 
     const changed = await copyObject(
       io,
@@ -423,6 +429,52 @@ export async function runPromotionCanary(
       (err) => (err?.kind === "source" ? null : `it failed otherwise: ${err?.message}`),
     );
     check(10, changed);
+
+    // The public one here stands for one that somebody else wrote since it was listed.
+    const theirs = `${qaPrefix(destination)}theirs`;
+    await put(theirs, text("theirs"));
+    const other = `"${"0".repeat(32)}"`;
+    const small = await headObject(io, staged(names.md5));
+    const big = await headObject(io, staged(names.big));
+    if (!small || !big) throw new Error("a staged file is gone");
+    const wentThrough: string[] = [];
+    for (const replaces of [null, other]) {
+      const how = replaces === null ? "none expected" : "another expected";
+      const copies: Array<[string, () => Promise<unknown>]> = [
+        [
+          "a copy",
+          () =>
+            copyObject(
+              io,
+              { key: staged(names.md5), etag: small.etag },
+              theirs,
+              "CRC64NVME",
+              replaces,
+            ),
+        ],
+        [
+          "a copy in parts",
+          async () => {
+            const upload = await createMultipartCopy(io, theirs, {});
+            const part = { number: 1, first: 0, last: big.size - 1 };
+            const from = { key: staged(names.big), etag: big.etag };
+            const parts = [await copyPart(io, from, theirs, upload, part)];
+            await completeMultipartCopy(io, theirs, upload, parts, big.size, replaces);
+          },
+        ],
+      ];
+      for (const [what, copy] of copies) {
+        const answer = await copy().then(
+          () => "went through",
+          (err) => (err?.kind === "source" ? null : `failed otherwise (${err?.message})`),
+        );
+        if (answer !== null) wentThrough.push(`${what} with ${how} ${answer}`);
+      }
+    }
+    await hideObject(io, theirs, other);
+    if ((await headObject(io, theirs))?.size !== 6)
+      wentThrough.push("the object is not theirs now");
+    check(11, wentThrough.length === 0 ? null : wentThrough.join("; "));
 
     // ---- git-annex takes the move ----
     const mover = join(scratch, "mover");
@@ -450,7 +502,7 @@ export async function runPromotionCanary(
       if (!got.ok || readFileSync(join(repo, "canary.txt"), "utf8") !== `${stamp} annexed\n`)
         failed.push(who);
     }
-    check(11, failed.length === 0 ? null : `${failed.join(" and ")} did not get it`);
+    check(12, failed.length === 0 ? null : `${failed.join(" and ")} did not get it`);
 
     // ---- how long one request may take ----
     if (args.largeGib !== undefined) {

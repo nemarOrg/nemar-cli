@@ -2300,14 +2300,14 @@ const workerHandlers = recordHandlerFailures({
       // copies what it finds to the dataset's public storage and never deletes. It WRITES to the
       // bucket and mails the administrators when it cannot: PRODUCTION-ONLY, deliberately NOT in
       // DEV_CRON_ALLOWLIST, and it refuses outside production on its own. At most 10 datasets, two
-      // minutes and 1,000 requests to S3 a run, and about 31 D1 statements. It rejects, and so
+      // minutes and 1,000 requests to S3 a run, and about 41 D1 statements. It rejects, and so
       // beats `failed`, when a dataset could not be checked; that one is tried again the next day.
       ctx.waitUntil(
         beat("promotion-late-check", () => runPromotionLateCheck(env))
           .then((r) => {
-            if (r.checked + r.unfinished > 0) {
+            if (r.checked + r.unfinished + r.kept > 0) {
               console.log(
-                `[promotion] late check: checked ${r.checked}, copied for ${r.copied}, unfinished ${r.unfinished}`,
+                `[promotion] late check: checked ${r.checked}, copied for ${r.copied}, unfinished ${r.unfinished}, kept ${r.kept}`,
               );
             }
           })

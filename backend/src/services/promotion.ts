@@ -52,6 +52,7 @@ import {
   type CopyLimits,
   CopyRun,
   FIRST_CURSOR,
+  type KeptPublic,
   type MultipartCopy,
   type MultipartLedger,
   PROMOTED_FOLDERS,
@@ -184,14 +185,15 @@ function copyLimits(env: Bindings): CopyLimits {
   return { ...COPY_LIMITS, ...(JSON.parse(env.PROMOTION_TEST_LIMITS) as Partial<CopyLimits>) };
 }
 
-function copyRun(env: Bindings, datasetId: string): CopyRun {
+function copyRun(env: Bindings, datasetId: string, limits: Partial<CopyLimits> = {}): CopyRun {
   const { source, destination } = promotionRoots(datasetId);
   return new CopyRun(
     s3OptionsFromEnv(env),
     source,
     destination,
     d1Ledger(env.DB, datasetId),
-    copyLimits(env),
+    { ...copyLimits(env), ...limits },
+    async () => (await readPlace(env.DB, datasetId))?.location === "promoting",
   );
 }
 
@@ -579,71 +581,138 @@ export interface LateCheckResult {
   /** Datasets for which something had arrived, all of it copied now. */
   copied: number;
   unfinished: number;
+  /** Datasets with a public file that was kept though a late staged one has other bytes. */
+  kept: number;
   failed: number;
+}
+
+const nothingYet = (): LateCheckResult => ({
+  skipped: false,
+  checked: 0,
+  copied: 0,
+  unfinished: 0,
+  kept: 0,
+  failed: 0,
+});
+
+/** What `late_cursor` holds: how far the look got, and what its last pass has kept so far. */
+interface LateProgress {
+  cursor: CopyCursor;
+  kept: KeptPublic;
+}
+
+/** What `late_kept` holds. */
+interface KeptRecord extends KeptPublic {
+  /** Whether a mail about exactly these files was delivered. */
+  told: boolean;
 }
 
 /**
  * Look once at the source of each dataset promoted more than two hours ago and copy, by the promotion's own
  * rules, what arrived after its last listing: the staged copy is deleted later, and with it a file nobody
- * copied. It deletes nothing. A dataset it cannot finish is taken up again the next day, and the
- * administrators are told when something is wrong. Production only.
+ * copied. It deletes nothing, and replaces nothing the publication has written since. A dataset it cannot
+ * finish is taken up again the next day, and the administrators are told when something is wrong. Production
+ * only.
+ *
+ * A LATE FILE WHOSE PUBLIC ONE HAS OTHER BYTES is left where it is, and `late_checked_at` stays NULL, which
+ * keeps the staged copy from being deleted. The administrators are told once about the same files (again
+ * when they change, or when the mail did not go out). They settle it in the bucket, and that is the
+ * acknowledgment: with the staged file deleted (a plain delete, the version stays), or the public one made
+ * the same, the next look finds nothing to report and finishes. Until then the job is not failing.
  *
  * Listings, plus the promotion's requests for each object written since it began: at most
- * {@link LATE_REQUESTS} requests to S3 a run, and three D1 statements a dataset, more only for one with a
+ * {@link LATE_REQUESTS} requests to S3 a run, and four D1 statements a dataset, more only for one with a
  * late object of several parts. It rejects when a dataset could not be checked, after the others were.
  */
 export async function runPromotionLateCheck(env: Bindings): Promise<LateCheckResult> {
-  const result = { skipped: false, checked: 0, copied: 0, unfinished: 0, failed: 0 };
+  const result = nothingYet();
   if (isNonProductionEnv(env)) return { ...result, skipped: true };
   await checkLatePromotions(env, result);
   if (result.failed > 0) throw new Error(`${result.failed} dataset(s) could not be checked`);
   return result;
 }
 
+/** Tell the administrators of files a look kept, unless they were told of these already. What to record. */
+async function reportKept(
+  env: Bindings,
+  datasetId: string,
+  { count, files }: KeptPublic,
+  recorded: string | null,
+): Promise<KeptRecord> {
+  console.warn(`${TAG} late check of ${datasetId}: ${count} public file(s) kept, not settled yet`);
+  const before = recorded === null ? null : (JSON.parse(recorded) as KeptRecord);
+  const same = before?.count === count && JSON.stringify(before.files) === JSON.stringify(files);
+  if (same && before.told) return before;
+  const delivered = await notifyStoragePolicyAlert(env, {
+    condition: "promotion_late_kept",
+    datasetId,
+    count,
+    keys: files.map((file) => file.key),
+  });
+  return { count, files, told: delivered > 0 };
+}
+
 /** {@link runPromotionLateCheck} without its fence. */
 export async function checkLatePromotions(
   env: Bindings,
-  result: LateCheckResult = { skipped: false, checked: 0, copied: 0, unfinished: 0, failed: 0 },
+  result: LateCheckResult = nothingYet(),
 ): Promise<LateCheckResult> {
   const { results } = await env.DB.prepare(
-    `SELECT p.dataset_id, p.started_at, p.late_cursor
+    `SELECT p.dataset_id, p.started_at, p.late_cursor, p.late_kept
        FROM dataset_promotions p JOIN datasets d ON d.dataset_id = p.dataset_id
       WHERE d.storage_location = 'public' AND p.late_checked_at IS NULL
         AND p.finished_at <= datetime('now', ?)
-      ORDER BY p.finished_at LIMIT ?`,
+      ORDER BY p.late_tried_at IS NOT NULL, p.late_tried_at, p.finished_at LIMIT ?`,
   )
     .bind(LATE_AFTER, LATE_ROWS)
-    .all<{ dataset_id: string; started_at: string; late_cursor: string | null }>();
+    .all<{
+      dataset_id: string;
+      started_at: string;
+      late_cursor: string | null;
+      late_kept: string | null;
+    }>();
   const until = Date.now() + LATE_MS;
   let requests = LATE_REQUESTS;
   for (const row of results) {
     const callMs = until - Date.now();
     if (callMs <= 0 || requests <= 0) break;
-    const { source, destination } = promotionRoots(row.dataset_id);
-    const run = new CopyRun(
-      s3OptionsFromEnv(env),
-      source,
-      destination,
-      d1Ledger(env.DB, row.dataset_id),
-      { ...copyLimits(env), callMs, requests },
-    );
-    const from: CopyCursor = row.late_cursor ? JSON.parse(row.late_cursor) : FIRST_CURSOR;
+    const run = copyRun(env, row.dataset_id, { callMs, requests });
     try {
+      // Before the work: one that cannot be finished must not take the turn of the others every day.
+      await env.DB.prepare(
+        "UPDATE dataset_promotions SET late_tried_at = datetime('now') WHERE dataset_id = ?",
+      )
+        .bind(row.dataset_id)
+        .run();
+      const from: LateProgress = row.late_cursor
+        ? JSON.parse(row.late_cursor)
+        : { cursor: FIRST_CURSOR, kept: { count: 0, files: [] } };
       // A minute of margin: the row's clock is D1's and an object's date is S3's.
       const since = Date.parse(`${row.started_at.replace(" ", "T")}Z`) - 60_000;
-      const { done, cursor } = await copyStagedFiles(run, from, since);
+      const { done, cursor } = await copyStagedFiles(run, from.cursor, { since, kept: from.kept });
+      const kept =
+        done && from.kept.count > 0
+          ? await reportKept(env, row.dataset_id, from.kept, row.late_kept)
+          : null;
+      const checked = done && kept === null;
       await env.DB.prepare(
         `UPDATE dataset_promotions
-            SET late_cursor = ?, late_checked_at = CASE WHEN ? THEN datetime('now') END
-          WHERE dataset_id = ?`,
+            SET late_cursor = ?1, late_checked_at = CASE WHEN ?2 THEN datetime('now') END,
+                late_kept = CASE WHEN ?3 THEN ?4 ELSE late_kept END
+          WHERE dataset_id = ?5`,
       )
-        .bind(done ? null : JSON.stringify(cursor), done ? 1 : 0, row.dataset_id)
+        .bind(
+          done ? null : JSON.stringify({ cursor, kept: from.kept } satisfies LateProgress),
+          checked ? 1 : 0,
+          done ? 1 : 0,
+          kept === null ? null : JSON.stringify(kept),
+          row.dataset_id,
+        )
         .run();
       if (!done) result.unfinished += 1;
-      else {
-        result.checked += 1;
-        if (cursor.pass > 1) result.copied += 1;
-      }
+      else if (kept !== null) result.kept += 1;
+      else result.checked += 1;
+      if (done && cursor.pass > 1) result.copied += 1;
     } catch (err) {
       result.failed += 1;
       const reason = err instanceof Error ? err.message : String(err);

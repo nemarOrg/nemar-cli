@@ -1,7 +1,7 @@
 /**
  * Admin alerts about the shared S3 bucket policy (#2497, ADR 0145).
  *
- * Nine conditions, each logged with a stable tag every time and mailed to
+ * Ten conditions, each logged with a stable tag every time and mailed to
  * the admins at most once a day:
  *
  *  - `near_cap`: a policy write left it above 80% of AWS's 20,480-byte cap,
@@ -25,7 +25,9 @@
  *    because `prepublish/` was shown not to be private (ADR 0194). A proof that
  *    got no answer is not this;
  *  - `promotion_late_failed`: the look at a promoted dataset's staged storage, for a
- *    file that arrived after its promotion had listed it, failed (keyed per dataset).
+ *    file that arrived after its promotion had listed it, failed (keyed per dataset);
+ *  - `promotion_late_kept`: that look found such a file whose public one has other bytes and
+ *    left both as they are (keyed per dataset). `promotion.ts` sends it once for the same files.
  *
  * Each condition has its own daily key, so one never silences another.
  *
@@ -75,12 +77,14 @@ export type StoragePolicyAlert =
   | { condition: "derivatives_full"; bytes: number; capBytes: number }
   | { condition: "derivatives_rewrite_failed"; datasetId: string; reason: string }
   | { condition: "prepublish_exposed"; reason: string }
-  | { condition: "promotion_late_failed"; datasetId: string; reason: string };
+  | { condition: "promotion_late_failed"; datasetId: string; reason: string }
+  | { condition: "promotion_late_kept"; datasetId: string; count: number; keys: string[] };
 
 function alertKey(alert: StoragePolicyAlert): string {
   if (alert.condition === "rollback_incomplete") return `rollback_incomplete:${alert.datasetId}`;
-  if (alert.condition === "promotion_late_failed")
-    return `promotion_late_failed:${alert.datasetId}`;
+  if (alert.condition === "promotion_late_failed" || alert.condition === "promotion_late_kept") {
+    return `${alert.condition}:${alert.datasetId}`;
+  }
   if (alert.condition === "near_cap" && isEscalated(alert.bytes, alert.capBytes)) {
     return "near_cap_95";
   }
@@ -168,6 +172,17 @@ function describe(alert: StoragePolicyAlert): {
           `What stopped the check: ${alert.reason}.`,
           "It looks for a file uploaded while the dataset was being published, and copies it to public storage. Nothing was deleted, and it runs again tomorrow.",
           "Until it succeeds the staged copy must not be deleted: it may be the only one of that file.",
+        ],
+      };
+    case "promotion_late_kept":
+      return {
+        subject: `[NEMAR] ALERT: late files of ${alert.datasetId} differ from the published ones`,
+        headline: `${alert.count} staged file(s) of ${alert.datasetId} arrived during its publication and differ from the public ones`,
+        lines: [
+          `The staged files: ${alert.keys.join(", ")}${alert.count > alert.keys.length ? ", and more" : ""}.`,
+          "The public files were not touched, and nothing was deleted. The staged copy is kept until each of these is settled.",
+          "To settle one, compare the two. If the public file is right, delete the staged one; if the staged one is, copy it over the public one. Section 10 of .context/sts-policy-canary-runbook.md has the commands. The next daily look then finishes by itself.",
+          "This mail is sent once for these files.",
         ],
       };
     case "rollback_incomplete":
