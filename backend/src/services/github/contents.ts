@@ -800,11 +800,17 @@ export async function commitFilesAsTree(
   return sha;
 }
 
-/** The outcome lets callers distinguish a push from an already-current head. */
+/**
+ * The outcome lets callers distinguish a push from an already-current head.
+ *
+ * `files` may be a function of the commit each attempt builds on, for a file whose new content depends
+ * on its old: when the branch advances between the read and the write, the next attempt computes it again
+ * from what is there then, so nobody's change to that file is written over. No files means no commit.
+ */
 export async function commitFilesAsTreeWithOutcome(
   repo: string,
   branch: string,
-  files: TreeFile[],
+  files: TreeFile[] | ((baseCommitSha: string) => Promise<TreeFile[]>),
   message: string,
   pat: string,
 ): Promise<{ sha: string; committed: boolean }> {
@@ -815,11 +821,12 @@ export async function commitFilesAsTreeWithOutcome(
   };
   const jsonHeaders = { ...authHeaders, "Content-Type": "application/json" };
 
-  if (files.length === 0) {
-    return { sha: await getMainBranchSha(repo, branch, pat), committed: false };
+  if (typeof files !== "function") {
+    if (files.length === 0) {
+      return { sha: await getMainBranchSha(repo, branch, pat), committed: false };
+    }
+    validateTreeFiles(files);
   }
-
-  validateTreeFiles(files);
 
   const maxAttempts = 3;
 
@@ -843,6 +850,15 @@ export async function commitFilesAsTreeWithOutcome(
     const baseCommitSha = branchData.commit.sha;
     const baseTreeSha = branchData.commit.commit.tree.sha;
 
+    let attemptFiles: TreeFile[];
+    if (typeof files === "function") {
+      attemptFiles = await files(baseCommitSha);
+      if (attemptFiles.length === 0) return { sha: baseCommitSha, committed: false };
+      validateTreeFiles(attemptFiles);
+    } else {
+      attemptFiles = files;
+    }
+
     const treeResp = await githubFetchWithRetry(
       `${GITHUB_API()}/repos/${ORG_NAME}/${repo}/git/trees`,
       {
@@ -850,7 +866,7 @@ export async function commitFilesAsTreeWithOutcome(
         headers: jsonHeaders,
         body: JSON.stringify({
           base_tree: baseTreeSha,
-          tree: files.map((f) => ({
+          tree: attemptFiles.map((f) => ({
             path: f.path,
             mode: f.mode ?? "100644",
             type: "blob",
