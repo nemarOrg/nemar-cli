@@ -25,6 +25,7 @@ import { remoteLogFields, uuidsNamedInRemoteLog } from "../../../shared/annex-re
 import {
   isStagedObjectsPrefix,
   objectsWirePrefix,
+  otherObjectsPrefix,
   publicStorageRoot,
 } from "../../../shared/storage-location.js";
 import { getDatasetIdFromRemote } from "./repo-state.js";
@@ -623,10 +624,12 @@ async function takeOriginsPlace(
     await remoteLogAt(path, "refs/heads/git-annex").catch(() => ""),
     recorded.uuid,
   );
-  if (own?.get("name") !== name || !isStagedObjectsPrefix(own.get("fileprefix") ?? ""))
-    return false;
-  const from = (own.get("fileprefix") as string).replace(/\/$/, "");
+  const from = own?.get("fileprefix")?.replace(/\/$/, "");
   const to = listed.prefix.replace(/\/$/, "");
+  // Only between the dataset's own two places, in either direction: published, or moved to `prepublish/`.
+  if (own?.get("name") !== name || from === undefined || otherObjectsPrefix(to) !== from) {
+    return false;
+  }
   // A public address that spells the old prefix out moves with it, as it did at origin.
   const publicUrl = own.get("publicurl");
   const taken = await runCommand(
@@ -646,11 +649,13 @@ async function takeOriginsPlace(
 /**
  * What has to happen before `git annex enableremote` may run in this clone, which writes the
  * configuration the clone records back with today's date: run over a record from before the dataset was
- * published (ADR 0194), it would undo the move for this clone, and for everybody once it is pushed.
+ * published, or moved to `prepublish/` (ADR 0194), it would undo the move for this clone, and for everybody
+ * once it is pushed.
  *
  * `listed` is where the server says the objects are, when it was asked. Without it, a clone that records
  * the staged place takes origin's git-annex branch, which is all a person who is not signed in has. A clone
- * that records the public place asks nobody and answers `enable`, as does one with no such remote.
+ * that records the public place asks nobody and answers `enable`, as does one with no such remote, unless
+ * what it has fetched of origin's branch names the staged place: then it takes that.
  *
  * `enabled`: leave it as it is, git-annex knows the remote. `problem`: neither; the sentence says why.
  */
@@ -669,7 +674,23 @@ export async function beforeEnablingRemote(
     const problem = await placeProblemAfterFetch(path, name, listed);
     return problem === null ? { next: "enable" } : { problem };
   }
-  if (!isStagedObjectsPrefix(prefix)) return { next: "enable" };
+  if (!isStagedObjectsPrefix(prefix)) {
+    const uuid = uuids[0] as string;
+    const prefixAt = async (ref: string) =>
+      remoteLogFields(await remoteLogAt(path, ref).catch(() => ""), uuid)
+        ?.get("fileprefix")
+        ?.replace(/\/$/, "");
+    const origins = await prefixAt("refs/remotes/origin/git-annex");
+    const bucket = recorded.get("bucket");
+    if (!bucket || !origins || otherObjectsPrefix(origins) !== prefix) return { next: "enable" };
+    const region = recorded.get("datacenter") ?? NEMAR_REGION;
+    const problem = await placeProblemAfterFetch(path, name, { bucket, prefix: origins, region });
+    // It fetched, so origin's branch may say something newer by now. Refused only while the two still differ.
+    const differ =
+      (await prefixAt("refs/heads/git-annex")) !==
+      (await prefixAt("refs/remotes/origin/git-annex"));
+    return problem !== null && differ ? { problem } : { next: "enable" };
+  }
   const id = await getDatasetIdFromRemote(path);
   const bucket = recorded.get("bucket");
   if (id && bucket) {

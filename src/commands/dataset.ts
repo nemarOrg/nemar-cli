@@ -6866,6 +6866,14 @@ Examples:
                 "Run the push again when its publication is finished.",
               );
             } else if (
+              named.storageLocation === "migrating" ||
+              named.storageLocation === "returning"
+            ) {
+              stop(
+                `NEMAR is moving ${pushDatasetId} to the storage for unpublished data, and nothing may be added to it meanwhile.`,
+                "Run the push again in some hours.",
+              );
+            } else if (
               named.storageLocation !== "public" &&
               named.storageLocation !== "prepublish"
             ) {

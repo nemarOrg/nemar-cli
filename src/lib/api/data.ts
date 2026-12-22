@@ -111,7 +111,7 @@ export async function requestDownloadCredentials(
 export interface ObjectsPlace {
   place: DownloadCredentialsResponse["s3"];
   /**
-   * The dataset's recorded location: `public` and `prepublish` take new objects, `promoting` does not.
+   * The dataset's recorded location: `public` and `prepublish` take new objects, the others do not.
    * Undefined from a server that does not say, which is not a yes.
    */
   storageLocation: string | undefined;
