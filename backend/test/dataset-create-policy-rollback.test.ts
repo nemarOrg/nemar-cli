@@ -703,7 +703,7 @@ describe("a publication that could not be taken back is refused (#3318)", () => 
           expect(mails.map((m) => m.subject)).toEqual([
             "[NEMAR] ALERT: bucket policy full, direct publish or restore refused",
           ]);
-          expect(mails[0]?.html).toContain("Nothing was changed");
+          expect(mails[0]?.html).toContain("The bucket policy was not written");
           expect(mails[0]?.html).toContain("run the same command again");
           // The daily mail about refused creations is another one, and still goes out.
           s3.setBucketPolicy(policyAtCap());

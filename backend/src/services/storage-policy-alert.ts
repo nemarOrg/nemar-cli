@@ -205,7 +205,7 @@ function describe(alert: StoragePolicyAlert): {
         headline: "A direct publish or a restore is refused: the S3 bucket policy is full",
         lines: [
           `Making the dataset public, or private again if a later step failed, would make the policy ${alert.bytes} of ${alert.capBytes} bytes.`,
-          "Nothing was changed: the bucket policy was not written and the dataset is still private. Free space in the bucket policy, then run the same command again.",
+          "The bucket policy was not written, and the dataset's files are still private. The answer of the command says whether its GitHub repository was changed and put back. Free space in the bucket policy, then run the same command again.",
         ],
       };
     case "derivatives_closed":

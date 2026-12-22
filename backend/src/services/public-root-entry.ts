@@ -47,6 +47,18 @@ export const APPROVAL_TAKES_ENTRY_SQL = `EXISTS (
      AND (pr.status = 'approving' OR pr.steps_completed LIKE '%"s3_public_read"%'
           OR pr.steps_completed LIKE '%"s3_promote"%'))`;
 
+/**
+ * Whether an unfinished approval has reached the steps that take the entry out. Narrower than
+ * {@link APPROVAL_TAKES_ENTRY_SQL}: an approval that only checked something, or stopped at a check, did not take
+ * it out, and is no reason for a missing entry. A step is in `current_step` before it changes anything.
+ */
+export const APPROVAL_REACHED_ENTRY_SQL = `EXISTS (
+  SELECT 1 FROM publication_requests pr
+   WHERE pr.dataset_id = d.dataset_id AND pr.status <> 'published'
+     AND (pr.current_step IN ('s3_promote', 's3_public_read')
+          OR pr.steps_completed LIKE '%"s3_public_read"%'
+          OR pr.steps_completed LIKE '%"s3_promote"%'))`;
+
 /** A call that is working on the dataset's move at this moment. */
 export const MIGRATION_LEASED_SQL = `EXISTS (
   SELECT 1 FROM dataset_migrations m

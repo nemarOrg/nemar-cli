@@ -23,7 +23,7 @@ import { RESETTABLE_TEST_DATASET_ID } from "../constants.js";
 import type { Bindings } from "../types/bindings.js";
 import { excludesPrepublish, isDatasetPrivate } from "./bucket-policy.js";
 import { DIRECT_PUBLICATION_SQL } from "./direct-publication.js";
-import { APPROVAL_TAKES_ENTRY_SQL, entriesThatMustStay } from "./public-root-entry.js";
+import { APPROVAL_REACHED_ENTRY_SQL, entriesThatMustStay } from "./public-root-entry.js";
 import {
   type PresignedUrlOptions,
   buildPublicObjectUrl,
@@ -307,13 +307,16 @@ export async function refuseUnlessPublicRootIsPrivate(
   if (isDatasetPrivate(policy, options.bucket, datasetId)) return null;
   // Read after the policy: a publication that ended in between has its row changed by now.
   const now = await env.DB.prepare(
-    `SELECT d.visibility, (${APPROVAL_TAKES_ENTRY_SQL} OR ${DIRECT_PUBLICATION_SQL}) AS being_published
+    `SELECT d.visibility, (${APPROVAL_REACHED_ENTRY_SQL} OR ${DIRECT_PUBLICATION_SQL}) AS being_published
        FROM datasets d WHERE d.dataset_id = ?`,
   )
     .bind(datasetId)
     .first<{ visibility: string; being_published: number }>();
   if (now?.visibility === "public") return null;
   if (now?.being_published) {
+    console.warn(
+      `${DATASET_STORAGE_NOT_PRIVATE_TAG} ${datasetId}: without an entry in the bucket policy, and its publication is under way`,
+    );
     return refusal(
       503,
       `${datasetId} is being published, and nothing can be added until that is done. Try again when the publication is finished; if it stays like this, write to support@nemar.org.`,

@@ -641,12 +641,16 @@ describe("upload access to a private dataset at its public root", () => {
       expect(alerts()).toEqual([]);
     });
 
-    const publicationRequest = (status: string, steps: string[]) =>
+    const publicationRequest = (
+      status: string,
+      steps: string[],
+      currentStep: string | null = null,
+    ) =>
       db
         .query(
-          "INSERT INTO publication_requests (dataset_id, requested_by, status, steps_completed) VALUES (?, ?, ?, ?)",
+          "INSERT INTO publication_requests (dataset_id, requested_by, status, steps_completed, current_step) VALUES (?, ?, ?, ?, ?)",
         )
-        .run(ID, ownerId, status, JSON.stringify(steps));
+        .run(ID, ownerId, status, JSON.stringify(steps), currentStep);
     const directPublication = (until: string) =>
       db
         .query(
@@ -655,7 +659,14 @@ describe("upload access to a private dataset at its public root", () => {
         .run(ID, until);
 
     test.each<[string, () => void]>([
-      ["an approval is running", () => publicationRequest("approving", ["ci_check"])],
+      [
+        "an approval is at the step that takes the entry out",
+        () => publicationRequest("approving", ["ci_check"], "s3_public_read"),
+      ],
+      [
+        "an approval took the entry out and goes on",
+        () => publicationRequest("approving", ["ci_check", "s3_promote", "s3_public_read"]),
+      ],
       [
         "an approval took the entry out and was stopped",
         () => publicationRequest("blocked", ["ci_check", "s3_promote", "s3_public_read"]),
@@ -686,6 +697,10 @@ describe("upload access to a private dataset at its public root", () => {
         () => publicationRequest("published", ["ci_check", "s3_promote", "s3_public_read"]),
       ],
       ["a request nobody has approved", () => publicationRequest("requested", [])],
+      [
+        "an approval that stopped at a check",
+        () => publicationRequest("approving", ["ci_check"], "enrichment_check"),
+      ],
     ])("%s is no publication under way: 409, and the mail", async (_name, plant) => {
       addDataset(ID, "public", OLD_ACTIVITY);
       plant();
