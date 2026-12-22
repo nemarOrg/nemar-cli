@@ -412,6 +412,10 @@ export interface Bindings {
   // dataset is CREATED: everything after reads the row's `storage_location`, so turning it off strands
   // nothing. In no table of wrangler-sccn.toml (backend/test/prepublish-switch-flag.test.ts).
   PREPUBLISH_DEPOSITS_ENABLED?: string;
+  // Owner switch (ADR 0194). Only "1" lets the daily job delete the staged copy of a dataset that was
+  // promoted 14 days ago (services/staged-cleanup.ts); with any other value, unset included, it counts what
+  // it would delete. In no table of wrangler-sccn.toml (backend/test/prepublish-switch-flag.test.ts).
+  PREPUBLISH_CLEANUP_ENABLED?: string;
   // TEST-ONLY: smaller limits for a promotion's copies, as JSON (`CopyLimits`). Read only beside a test's
   // own S3_ENDPOINT_URL, so no deployment has a use for it (services/promotion.ts).
   PROMOTION_TEST_LIMITS?: string;

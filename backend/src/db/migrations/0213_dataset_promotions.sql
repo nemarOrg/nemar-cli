@@ -13,6 +13,11 @@
 -- one. It replaces and copies none of them, and
 -- the staged copy must not be deleted before a person has settled each. `late_kept` names them, and says
 -- whether the administrators were told. `late_tried_at` is the last look, so that each gets its turn.
+--
+-- `source_deleted_at` is when a listing of the staged copy came back empty (`staged-cleanup.ts`, #3323).
+-- `cleanup_tried_at` is that job's last turn at it, `cleanup_progress` how far an unfinished pass got, and
+-- `cleanup_kept` the staged files it left because no public one answers for them, as `late_kept` names its
+-- own. `cleanup_counted` is what the last whole pass with the owner's switch off would have deleted.
 CREATE TABLE dataset_promotions (
   dataset_id TEXT PRIMARY KEY NOT NULL,
   run_id TEXT NOT NULL,
@@ -26,8 +31,15 @@ CREATE TABLE dataset_promotions (
   late_cursor TEXT,
   late_checked_at TEXT,
   late_kept TEXT,
-  late_tried_at TEXT
+  late_tried_at TEXT,
+  source_deleted_at TEXT,
+  cleanup_tried_at TEXT,
+  cleanup_progress TEXT,
+  cleanup_kept TEXT,
+  cleanup_counted TEXT
 );
 
 CREATE INDEX idx_dataset_promotions_late ON dataset_promotions(finished_at)
   WHERE late_checked_at IS NULL;
+CREATE INDEX idx_dataset_promotions_cleanup ON dataset_promotions(finished_at)
+  WHERE source_deleted_at IS NULL;

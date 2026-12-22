@@ -309,6 +309,8 @@ const ENTRIES: HeartbeatEntry[] = [
   worker("github-removals-owed", "daily"),
   // `[promotion]`: the look for a file that arrived after its dataset's promotion had listed it (#3322).
   worker("promotion-late-check", "daily"),
+  // `[staged-cleanup]`: the delete of staged copies 14 days after their promotion (#3323).
+  worker("staged-copy-cleanup", "daily"),
   worker("citation-sync", "daily", "all"),
   worker("data-papers-sync", "daily", "all"),
   worker("ticket-retention", "daily", "all"),

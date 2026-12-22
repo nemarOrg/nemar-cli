@@ -165,6 +165,7 @@ import { dispatchQueueBatch } from "./services/queue-dispatch";
 import { runRecordingStatsSweepCron } from "./services/recording-stats-sweep";
 import { isExactProduction } from "./services/repull-switches";
 import { runSignalDefaultsSweepCron } from "./services/signal-defaults-sweep";
+import { runStagedCleanup } from "./services/staged-cleanup";
 import {
   FIRST_WARNING_DAYS,
   STALENESS_LIMIT_DAYS,
@@ -2314,6 +2315,31 @@ const workerHandlers = recordHandlerFailures({
           .catch((err) =>
             console.error(
               "[promotion] late check failed:",
+              err instanceof Error ? (err.stack ?? err.message) : err,
+            ),
+          ),
+      );
+
+      // #3323 (the same ADR): the staged copy of each dataset promoted 14 days ago or longer, one file
+      // at a time, each only when its public counterpart answers for it. It DELETES from the bucket (a
+      // plain delete, the versions stay), may write to a dataset's git-annex branch, and mails the
+      // administrators: PRODUCTION-ONLY, deliberately NOT in DEV_CRON_ALLOWLIST, and it refuses outside
+      // exact production on its own. Unless the owner's PREPUBLISH_CLEANUP_ENABLED is "1" it only counts.
+      // At most 10 datasets, two minutes and about 1,000 requests to S3 a run, with about 60 D1
+      // statements and 80 GitHub requests. It rejects, and so beats `failed`, when a staged copy could
+      // not be gone through; that one is tried again the next day.
+      ctx.waitUntil(
+        beat("staged-copy-cleanup", () => runStagedCleanup(env))
+          .then((r) => {
+            if (r.files + r.ended + r.counted + r.unfinished + r.kept + r.movedBack > 0) {
+              console.log(
+                `[staged-cleanup] ${r.deleting ? "deleted" : "switch off, would delete"} ${r.files} files (${r.bytes} bytes); ended ${r.ended}, counted ${r.counted}, unfinished ${r.unfinished}, kept ${r.kept}, moved back ${r.movedBack}`,
+              );
+            }
+          })
+          .catch((err) =>
+            console.error(
+              "[staged-cleanup] run failed:",
               err instanceof Error ? (err.stack ?? err.message) : err,
             ),
           ),
