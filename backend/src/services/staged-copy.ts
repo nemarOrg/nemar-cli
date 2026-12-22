@@ -31,10 +31,11 @@ import {
 } from "../../../shared/storage-location.js";
 import { type AnnexedDataset, checkPublicPlace } from "./annex-repoint.js";
 import {
+  type NameProblem,
   hasDataFiles,
-  isExpectedName,
   listRange,
   matchesKey,
+  nameProblem,
   sameBytes,
   sameMd5,
 } from "./promotion-copy.js";
@@ -142,8 +143,8 @@ export type KeptBecause =
   | "unlocked"
   /** It is a data file, and S3 states no checksum that shows it is the right one. */
   | "unverified"
-  /** Its name is not one NEMAR stores a file under, so nothing is asked about it. */
-  | "unexpected";
+  /** No request can name it, or NEMAR stores nothing under its name, so nothing is asked about it. */
+  | NameProblem;
 
 /**
  * What is to become of a staged file: null when it may be deleted, a reason when it stays, and `gone` when
@@ -258,7 +259,8 @@ export async function judgeStaged(
   const { source } = roots;
   const counterparts = await counterpartsOf(io, roots, group, after);
   return forEachFile(group, async (staged): Promise<Verdict> => {
-    if (!isExpectedName(source, staged.key)) return "unexpected";
+    const problem = nameProblem(source, staged.key);
+    if (problem !== null) return problem;
     if (staged.key.startsWith(archivesPrefix(source))) {
       return isArchiveName(source, staged.key) ? null : "unexpected";
     }

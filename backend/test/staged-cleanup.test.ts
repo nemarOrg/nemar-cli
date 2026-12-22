@@ -71,9 +71,9 @@ afterEach(() => {
   w.stop();
   expect(strangers).toEqual([]);
   // Whatever a test did, a key is never said where a log keeps it.
-  expect(logged.filter((line) => /SHA256E|WORM-|v1\.0\.0|report\.html|\.\.\//.test(line))).toEqual(
-    [],
-  );
+  expect(
+    logged.filter((line) => /SHA256E|WORM-|URL-|v1\.0\.0|report\.html|\.\.\//.test(line)),
+  ).toEqual([]);
 });
 
 const on = (extra: Partial<Bindings> = {}) => w.env({ PREPUBLISH_CLEANUP_ENABLED: "1", ...extra });
@@ -533,18 +533,90 @@ describe("a staged file with a name NEMAR stores nothing under", () => {
     ]);
   });
 
-  test("both names an archive has are deleted, and a WORM key with its file's folders is a data file", async () => {
+  test("both names an archive has are deleted", async () => {
     w.s3.putObject(BUCKET, `${from}archives/v1.0.0.zip`, text("zip"));
     w.s3.putObject(BUCKET, `${from}archives/${ID}_v2.0.0-rc1.zip`, text("zip"));
-    const worm = "objects/WORM-s3-m17--sub/deep,32dir/a%b.edf";
-    w.s3.putObject(BUCKET, `${from}${worm}`, text("abc"));
-    const until = new Date();
-    until.setFullYear(until.getFullYear() + 100);
-    w.s3.putObject(BUCKET, `${to}${worm}`, text("abc"), {
-      lockMode: "GOVERNANCE",
-      lockUntil: until,
-    });
-    expect(await run()).toMatchObject({ files: everything.length + 3, kept: 0, ended: 1 });
+    expect(await run()).toMatchObject({ files: everything.length + 2, kept: 0, ended: 1 });
+  });
+
+  test.each(["VURL--http://example.org/x/../y/b.edf", "URL-s11--http://example.org/%2e%2e/b.edf"])(
+    "%s may be a data file: it stays, and the mail says not to remove it",
+    async (key) => {
+      w.s3.putObject(BUCKET, `${from}objects/${key}`, ONE);
+      await withMailCapture(async (calls) => {
+        expect(await run()).toMatchObject({
+          files: everything.length,
+          kept: 1,
+          ended: 0,
+          failed: 0,
+        });
+        expect(mails(calls)[0]).toContain("do not remove it");
+        expect(mails(calls)[0]).not.toContain("NEMAR stores no file under such a name");
+      });
+      expect(JSON.parse(record().cleanup_kept as string).files).toMatchObject([
+        { public: "unaddressable" },
+      ]);
+      expect(elsewhere()).toEqual([]);
+      expect(staged()).toEqual([`objects/${key}`]);
+    },
+  );
+});
+
+describe("data files whose keys have slashes, and no digest", () => {
+  const OTHER_ID = "nm098766";
+  const KEYS = [
+    "objects/URL-s4--http://127.0.0.1:62958/e/f.edf",
+    "objects/VURL--http://example.org/d//b.edf",
+    "objects/WORM-s4-m1797927853--sub/deep,32dir/a%b.edf",
+    "objects/XTEST-s4--a/b",
+  ];
+  let own: { from: string; to: string };
+  beforeEach(async () => {
+    // Out of the way, so that every count below is about the other dataset.
+    w.db.run("UPDATE dataset_promotions SET source_deleted_at = datetime('now')");
+    own = await w.promoted(OTHER_ID, Object.fromEntries(KEYS.map((key) => [key, text("four")])));
+    w.s3.log.length = 0;
+  });
+
+  test("promoted, each is answered for by its public copy, and goes", async () => {
+    expect(await run()).toMatchObject({ files: KEYS.length + 1, kept: 0, ended: 1, failed: 0 });
+    expect(staged(own.from)).toEqual([]);
+    for (const key of KEYS) expect(w.read(`${own.to}${key}`)).toBe("four");
+  });
+
+  const changes: ReadonlyArray<[string, string, (key: string) => void]> = [
+    ["is not there", "missing", (key) => w.s3.putDeleteMarker(BUCKET, key)],
+    [
+      "has other bytes of the same length",
+      "differs",
+      (key) => {
+        const until = new Date();
+        until.setFullYear(until.getFullYear() + 100);
+        w.s3.putObject(BUCKET, key, text("FOUR"), { lockMode: "GOVERNANCE", lockUntil: until });
+      },
+    ],
+    [
+      "has no lock",
+      "unlocked",
+      (key) => w.s3.clearLock(BUCKET, key, w.s3.current(BUCKET, key)?.versionId as string),
+    ],
+    [
+      "has nothing to be compared by",
+      "unverified",
+      (key) => {
+        const object = w.s3.current(BUCKET, key) as { crc64?: string; etag: string };
+        object.crc64 = undefined;
+        object.etag = `"${"ab".repeat(16)}-2"`;
+      },
+    ],
+  ];
+  test.each(changes)("one whose public copy %s stays", async (_name, because, change) => {
+    for (const key of KEYS) change(`${own.to}${key}`);
+    expect(await run()).toMatchObject({ files: 1, kept: 1, ended: 0, failed: 0 });
+    expect(staged(own.from)).toEqual(KEYS);
+    expect(JSON.parse(record(OTHER_ID).cleanup_kept as string).files).toMatchObject(
+      KEYS.map((key) => ({ key: `${own.from}${key}`, public: because })),
+    );
   });
 });
 

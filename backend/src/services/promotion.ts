@@ -539,8 +539,12 @@ export async function promoteForApproval(args: PromotionArgs): Promise<Promotion
       if (err instanceof PromotionStop) {
         // A push goes by sizes: it sends a file again that has the wrong one, and finds nothing to do for
         // one that has the right one.
-        if (err.needs === "name") {
-          const why = `${err.reason}. A NEMAR administrator has to find out what wrote it and remove it first (section 9 of .context/sts-policy-canary-runbook.md).`;
+        if (err.needs === "unaddressable") {
+          const why = `${err.reason}. Nothing is lost. Its depositor gives it a key made from its content: git annex migrate --backend=SHA256E on that file, git commit, and nemar dataset push. A NEMAR administrator then finishes it (section 9 of .context/sts-policy-canary-runbook.md).`;
+          return refusal(datasetId, 409, "promotion_file_address", why, err.key);
+        }
+        if (err.needs === "unexpected") {
+          const why = `${err.reason}. A NEMAR administrator has to find out first what it is (section 9 of .context/sts-policy-canary-runbook.md).`;
           return refusal(datasetId, 409, "promotion_file_name", why, err.key);
         }
         const first =

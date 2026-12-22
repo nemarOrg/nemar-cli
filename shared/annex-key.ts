@@ -128,16 +128,26 @@ export function parseChunkKey(name: string): ParsedChunkKey | null {
 const KEY_SHAPE = /^([A-Z0-9_]+)(?:-[A-Za-z]-?\d+)*--([\s\S]+)$/;
 
 /**
+ * The backends whose keys may have slashes in their names, which git-annex writes to S3 as they are, in a
+ * chunk's name too (it stores a WORM file in chunks, and none of an address). Measured with git-annex 10.20261215 (`test/annex-s3-request-shape.test.ts` keeps
+ * it): WORM has the file's path in the repository (`WORM-s16-m1797927853--sub/a.edf`); URL and VURL, which
+ * `addurl` makes, have the address (`VURL-s12--http://example.org/d/a.edf`), empty segments included; and an
+ * external backend, whose name begins with X, has whatever its program answers. Every other backend names a
+ * file by a digest.
+ */
+const PATH_BACKEND = /^(?:WORM|URL|VURL|X[A-Z0-9_]*)$/;
+
+/**
  * Whether `name` is what git-annex calls an object it stores under `objects/`: a key, or a chunk of one. It
- * is one path segment, but for the WORM backend: that one puts the file's path in the repository into the
- * key, and git-annex writes its slashes to S3 as they are (`WORM-s16-m1797927853--sub/a.edf`, measured with
- * 10.20261215). No segment is empty, `.` or `..`, because a file's path has none.
+ * says nothing of `.` and `..` between the slashes, which an address may have; `hasDotSegment` does.
  */
 export function isAnnexObjectName(name: string): boolean {
   const [, backend, rest] = KEY_SHAPE.exec(name) ?? [];
   if (backend === undefined || rest === undefined) return false;
-  if (rest.includes("/") && backend !== "WORM") return false;
-  return rest.split("/").every((part) => !/^\.{0,2}$/.test(part));
+  if (!rest.includes("/")) return true;
+  if (!PATH_BACKEND.test(backend)) return false;
+  // A file's path has neither an empty segment nor a dot for one.
+  return backend !== "WORM" || rest.split("/").every((part) => !/^\.{0,2}$/.test(part));
 }
 
 /** One verified member of a complete chunk set, in whole-file byte coordinates. */

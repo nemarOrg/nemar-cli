@@ -1166,8 +1166,8 @@ describe("a staged file with a name NEMAR stores nothing under", () => {
     stage(`${FROM}${name}`, RECORDING);
     const answer = await refused("promotion_file_name");
     expect(answer.body.promotion?.key).toBe(`${FROM}${name}`);
-    expect(answer.body.error).toContain("administrator");
-    expect(answer.body.error).not.toContain("nemar dataset push");
+    expect(answer.body.error).toContain("administrator has to find out first what it is");
+    expect(answer.body.error).not.toMatch(/nemar dataset push|remove|delete/i);
     expect(answer.body.error).not.toContain(name);
     expectTheirsUntouched();
     expect(s3.keys(BUCKET, TO)).toEqual([]);
@@ -1237,11 +1237,76 @@ describe("a staged file with a name NEMAR stores nothing under", () => {
     expect(await checkLatePromotions(env())).toMatchObject({ kept: 0, checked: 1 });
   });
 
-  test("a WORM key with the file's folders in it, as git-annex writes one, is promoted and locked", async () => {
-    const worm = stageData(text("worm"), "WORM-s4-m1797927853--sub/deep,32dir/a%b.edf");
+  test.each([
+    ["a WORM key, the file's folders in it", "WORM-s4-m1797927853--sub/deep,32dir/a%b.edf"],
+    ["a chunk of one", "WORM-s14-m1797927853-S10-C2--sub/a.edf"],
+    ["a URL key", "URL-s4--http://127.0.0.1:62958/e/f.edf"],
+    ["a URL key without a size", "URL--https://example.org/dir/"],
+    ["a VURL key", "VURL-s4--http://127.0.0.1:62819/d/a.edf"],
+    ["a VURL key without a size, with an empty segment", "VURL--http://example.org/d//b.edf,63q"],
+    ["a key of an external backend", "XTEST-s4--a/b"],
+  ])("%s, as git-annex writes it, is promoted, verified and locked", async (_name, key) => {
+    stageData(text("four"), key);
     expectPromoted((await approveThrough()).last);
     expectAllCopied();
-    expect(locked(`${TO}objects/${worm}`)).toBe(true);
+    expect(locked(`${TO}objects/${key}`)).toBe(true);
+    // Where the key has no digest, S3's checksum of the two has to agree.
+    expect(at(`${TO}objects/${key}`)?.crc64).toBe(at(`${FROM}objects/${key}`)?.crc64 as string);
+  });
+
+  test("a URL key's file that is not as long as it says is refused as any other is", async () => {
+    stageData(text("five!"), "URL-s4--http://127.0.0.1:62958/e/f.edf");
+    expect((await refused("promotion_file_not_right")).body.error).toContain("its key says 4");
+  });
+
+  describe("a data file whose key no request can name", () => {
+    const KEYS = [
+      "VURL--http://example.org/x/../y/b.edf",
+      "URL-s11--http://example.org/./b.edf",
+      "URL-s11--http://example.org/%2e%2E/b.edf",
+      "XTEST-s11--a/../b",
+    ];
+
+    test.each(KEYS)(
+      "%s: refused with what its depositor does, and nobody is told to remove it",
+      async (key) => {
+        stage(`${FROM}objects/${key}`, RECORDING);
+        const { body } = await refused("promotion_file_address");
+        expect(body.promotion?.key).toBe(`${FROM}objects/${key}`);
+        expect(body.error).toContain("git annex migrate --backend=SHA256E");
+        expect(body.error).toContain("Nothing is lost");
+        expect(body.error).not.toMatch(/remove|delete/i);
+        expect(body.error).not.toContain(key);
+        expect(elsewhere()).toEqual([]);
+        expect(bytesAt(`${FROM}objects/${key}`)).toBe("a recording");
+        await expectDeniable();
+        // The file under a key of its content, and then the old one hidden.
+        stageData(RECORDING);
+        s3.putDeleteMarker(BUCKET, `${FROM}objects/${key}`);
+        db.run("UPDATE publication_requests SET status = 'requested', denied_at = NULL");
+        expectPromoted((await approveThrough()).last);
+        expect(bytesAt(`${TO}objects/${KEY}`)).toBe("a recording");
+      },
+    );
+
+    test("one that arrives late is reported as what it may be, and stays", async () => {
+      expectPromoted((await approveThrough()).last);
+      db.run(
+        "UPDATE dataset_promotions SET finished_at = datetime('now', '-200 minutes'), started_at = datetime('now', '-201 minutes')",
+      );
+      for (const key of KEYS) stage(`${FROM}objects/${key}`, RECORDING);
+      await withMailCapture(async (calls) => {
+        expect(await checkLatePromotions(env())).toMatchObject({ kept: 1, checked: 0, failed: 0 });
+        const [mail] = sendsTo(calls, ADMIN_MAIL).map((m) => JSON.stringify(m));
+        expect(mail).toContain("It may be a data file of the dataset: do not remove it");
+        expect(mail).not.toContain("NEMAR stores no file under such a name");
+        for (const key of KEYS) expect(mail).toContain(key);
+      });
+      expect(JSON.parse(record().late_kept as string).files).toMatchObject(
+        KEYS.map(() => ({ public: "unaddressable" })),
+      );
+      expect(elsewhere()).toEqual([]);
+    });
   });
 });
 

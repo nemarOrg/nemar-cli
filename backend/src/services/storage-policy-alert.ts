@@ -87,7 +87,10 @@ export type StoragePolicyAlert =
       condition: "promotion_late_kept";
       datasetId: string;
       count: number;
-      files: ReadonlyArray<{ key: string; public: "differs" | "missing" | "unexpected" }>;
+      files: ReadonlyArray<{
+        key: string;
+        public: "differs" | "missing" | "unaddressable" | "unexpected";
+      }>;
     }
   | {
       condition: "staged_copy_kept";
@@ -95,7 +98,7 @@ export type StoragePolicyAlert =
       count: number;
       files: ReadonlyArray<{
         key: string;
-        public: "missing" | "differs" | "unlocked" | "unverified" | "unexpected";
+        public: "missing" | "differs" | "unlocked" | "unverified" | "unaddressable" | "unexpected";
       }>;
     }
   | { condition: "staged_copy_moved_back"; datasetId: string }
@@ -117,6 +120,8 @@ const KEPT_WORDS = {
   differs: "The public file has other content",
   unlocked: "The public file does not carry the archival lock",
   unverified: "Nothing Amazon states shows that the public file is the right one",
+  unaddressable:
+    "No request can name this file, because its git-annex key has . or .. in place of a folder. It may be a data file of the dataset: do not remove it",
   unexpected: "NEMAR stores no file under such a name, so nothing was asked or done about it",
 } as const;
 
@@ -214,10 +219,13 @@ function describe(alert: StoragePolicyAlert): {
         ],
       };
     case "promotion_late_kept": {
-      const named = (which: "differs" | "missing" | "unexpected") =>
+      const named = (which: "differs" | "missing" | "unaddressable" | "unexpected") =>
         alert.files.filter((file) => file.public === which).map((file) => file.key);
       const [differs, missing] = [named("differs"), named("missing")];
-      const unexpected = named("unexpected");
+      const misnamed = (["unaddressable", "unexpected"] as const).flatMap((why) => {
+        const keys = named(why);
+        return keys.length === 0 ? [] : [`${KEPT_WORDS[why]}: ${keys.join(", ")}.`];
+      });
       return {
         subject: `[NEMAR] ALERT: staged files of ${alert.datasetId} need a decision after its publication`,
         headline: `${alert.count} staged file(s) of ${alert.datasetId} do not agree with its public files`,
@@ -232,9 +240,7 @@ function describe(alert: StoragePolicyAlert): {
             : [
                 `The public file is missing: ${missing.join(", ")}. If it was deleted on purpose, delete the staged one too; if not, the staged one landed too late to be published, and has to be copied to the public place.`,
               ]),
-          ...(unexpected.length === 0
-            ? []
-            : [`${KEPT_WORDS.unexpected}: ${unexpected.join(", ")}.`]),
+          ...misnamed,
           ...(alert.count > alert.files.length
             ? [`${alert.count - alert.files.length} more are not named here.`]
             : []),
@@ -248,12 +254,12 @@ function describe(alert: StoragePolicyAlert): {
         subject: `[NEMAR] ALERT: staged files of ${alert.datasetId} are kept after its grace period`,
         headline: `${alert.count} staged file(s) of ${alert.datasetId} have no public file that answers for them`,
         lines: [
-          ...(["missing", "differs", "unlocked", "unverified", "unexpected"] as const).flatMap(
-            (why) => {
-              const keys = alert.files.filter((f) => f.public === why).map((f) => f.key);
-              return keys.length === 0 ? [] : [`${KEPT_WORDS[why]}: ${keys.join(", ")}.`];
-            },
-          ),
+          ...(
+            ["missing", "differs", "unlocked", "unverified", "unaddressable", "unexpected"] as const
+          ).flatMap((why) => {
+            const keys = alert.files.filter((f) => f.public === why).map((f) => f.key);
+            return keys.length === 0 ? [] : [`${KEPT_WORDS[why]}: ${keys.join(", ")}.`];
+          }),
           ...(alert.count > alert.files.length
             ? [`${alert.count - alert.files.length} more are not named here.`]
             : []),
