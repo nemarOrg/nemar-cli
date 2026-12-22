@@ -13,7 +13,9 @@
  *  - a carve-out write that fails after the repository exists rolls the
  *    create back (repository deleted, permission and row removed) and never
  *    hands out an upload URL;
- *  - the control: a write that succeeds lands the carve-out, compacted.
+ *  - the control: a write that succeeds lands the carve-out, compacted;
+ *  - making a dataset public is refused, with nothing changed, when the policy
+ *    has no room to take it back.
  *
  * Real engine: bun:sqlite behind realD1, real auth middleware, real Hono
  * dispatch. S3 is the local stand-in reached through S3_ENDPOINT_URL (fenced to
@@ -41,6 +43,7 @@ import {
   withExactDerivativeCarveOuts,
 } from "../src/services/bucket-policy";
 import { hashApiKey } from "../src/services/token";
+import { applyDatasetVisibility } from "../src/services/visibility";
 import type { Bindings, Variables } from "../src/types/bindings";
 import { CAPTURE_EMAIL, type SentMail, sendsTo, withMailCapture } from "./helpers/cloudflare-email";
 import { freshDb, realD1 } from "./helpers/d1";
@@ -58,6 +61,10 @@ let s3: S3ManifestStandin;
 let github: Server;
 let githubLog: { method: string; path: string }[];
 let githubDeleteStatus: number;
+/** What the stand-in repository is; the visibility writes change it. */
+let repoPrivate: boolean;
+/** Run when GitHub is told to change a repository's visibility. */
+let onRepoVisibility: (toPrivate: boolean) => void;
 let userId: number;
 
 function startGithubStandin(): Server {
@@ -85,6 +92,16 @@ function startGithubStandin(): Server {
         return new Response(githubDeleteStatus === 204 ? null : "forbidden", {
           status: githubDeleteStatus,
         });
+      }
+      if (/^\/repos\/nemarDatasets\/[^/]+$/.test(url.pathname)) {
+        if (req.method === "PATCH") {
+          const change = (await req.json()) as { private?: boolean };
+          if (typeof change.private === "boolean") {
+            repoPrivate = change.private;
+            onRepoVisibility(change.private);
+          }
+        }
+        return Response.json({ private: repoPrivate, default_branch: "main" });
       }
       return Response.json({}, { status: 201 });
     },
@@ -211,6 +228,8 @@ beforeEach(async () => {
   s3 = startS3ManifestStandin();
   githubLog = [];
   githubDeleteStatus = 204;
+  repoPrivate = true;
+  onRepoVisibility = () => {};
   notify = false;
   github = startGithubStandin();
   (globalThis as { NEMAR_GITHUB_API_URL?: string }).NEMAR_GITHUB_API_URL =
@@ -500,7 +519,11 @@ describe("a make-private refused at the cap fails closed and alerts (#2497)", ()
     expect(policyByteSize(removePrivateDataset(policy, BUCKET, id))).toBeLessThanOrEqual(
       MAX_BUCKET_POLICY_BYTES,
     );
-    s3.setBucketPolicy(policy);
+    // The policy grows after the check that the publication could be taken back.
+    s3.setBucketPolicy(buildPublicAccessPolicy(BUCKET, [id]));
+    onRepoVisibility = (toPrivate) => {
+      if (!toPrivate) s3.setBucketPolicy(policy);
+    };
     db.run(
       "CREATE TRIGGER fail_publish BEFORE UPDATE OF visibility ON datasets BEGIN SELECT RAISE(ABORT, 'injected'); END",
     );
@@ -540,6 +563,211 @@ describe("a make-private refused at the cap fails closed and alerts (#2497)", ()
         "[NEMAR] ALERT: bucket policy full, dataset creation refused",
       ]);
     });
+  });
+});
+
+describe("a publication that could not be taken back is refused (#3318)", () => {
+  const ID = "nm000280";
+  const STATIC_ENTRY = prefixArn(BUCKET, "prepublish");
+
+  /**
+   * A policy from before the `prepublish/*` entry, with an entry for `ID` and exactly `free` bytes left. The
+   * last bytes are an entry of no dataset, which every rewrite keeps as it is.
+   */
+  function oldPolicyWithFree(free: number): BucketPolicy {
+    const build = (k: number, tail: number): BucketPolicy => {
+      const built = buildPublicAccessPolicy(BUCKET, [
+        ID,
+        ...Array.from({ length: k }, (_, i) => `on${String(i * 10).padStart(6, "0")}`),
+      ]);
+      const stmt = built.Statement[0] as { NotResource: string[] };
+      stmt.NotResource = stmt.NotResource.filter((arn) => arn !== STATIC_ENTRY);
+      stmt.NotResource.push(prefixArn(BUCKET, `filler-${"z".repeat(tail)}`));
+      return built;
+    };
+    const target = MAX_BUCKET_POLICY_BYTES - free;
+    let k = 1;
+    while (policyByteSize(build(k + 1, 0)) <= target) k++;
+    const built = build(k, target - policyByteSize(build(k, 0)));
+    expect(policyByteSize(built)).toBe(target);
+    expect(isDatasetPrivate(built, BUCKET, ID)).toBe(true);
+    return built;
+  }
+
+  function seed(tier: string): void {
+    db.query(
+      `INSERT INTO datasets (dataset_id, name, owner_user_id, github_repo, is_sandbox, visibility, status, license_tier)
+       VALUES (?, 'Undo Fixture', ?, ?, 0, 'private', 'active', ?)`,
+    ).run(ID, userId, `nemarDatasets/${ID}`, tier);
+  }
+
+  const failDatabase = () =>
+    db.run(
+      "CREATE TRIGGER fail_publish BEFORE UPDATE OF visibility ON datasets BEGIN SELECT RAISE(ABORT, 'injected'); END",
+    );
+  const visibility = () =>
+    db.query("SELECT visibility FROM datasets WHERE dataset_id = ?").get(ID) as object;
+  const visibilityWrites = () =>
+    githubLog.filter((r) => r.method === "PATCH" && r.path === `/repos/nemarDatasets/${ID}`);
+  const policyWrites = () => s3.log.filter((r) => r.method === "PUT").length;
+
+  interface Outcome {
+    ok: boolean;
+    /** Whether the answer says that everything was put back. */
+    undone: boolean;
+    answer: unknown;
+  }
+  /** Both paths that write the policy before the row: the direct publish, and what a restore runs. */
+  const PATHS: Array<[string, () => Promise<Outcome>]> = [
+    [
+      "direct publish",
+      async () => {
+        const res = await app.request(
+          `/datasets/${ID}/publish`,
+          {
+            method: "POST",
+            headers: { Authorization: `Bearer ${ADMIN_KEY}`, "X-CLI-Version": "99.0.0" },
+          },
+          env(),
+        );
+        const body = (await res.json()) as Record<string, unknown>;
+        return {
+          ok: res.status === 200,
+          undone: body.github_reverted === true && body.s3_reverted === true,
+          answer: { status: res.status, ...body },
+        };
+      },
+    ],
+    [
+      "visibility service",
+      async () => {
+        const result = await applyDatasetVisibility(env(), ID, "public");
+        return {
+          ok: result.ok,
+          undone: !result.ok && result.stage === "db" && result.githubReverted && result.s3Reverted,
+          answer: result,
+        };
+      },
+    ],
+  ];
+  const REFUSED: Record<string, Record<string, unknown>> = {
+    "direct publish": { status: 409, code: "bucket_policy_full", dataset_id: ID },
+    "visibility service": { ok: false, stage: "s3", githubReverted: true },
+  };
+
+  /** The least room each tier can be published with. */
+  const ROOM: Array<[number, string]> = [
+    [34, "attribution"],
+    [45, "unknown"],
+  ];
+
+  async function expectRefusedUntouched(publish: () => Promise<Outcome>): Promise<Outcome> {
+    const before = s3.getBucketPolicy();
+    const outcome = await publish();
+    expect(outcome.ok).toBe(false);
+    expect(visibilityWrites()).toEqual([]);
+    expect(repoPrivate).toBe(true);
+    expect(policyWrites()).toBe(0);
+    expect(s3.getBucketPolicy()).toEqual(before);
+    expect(visibility()).toEqual({ visibility: "private" });
+    expect(db.query("SELECT * FROM direct_publications").all()).toEqual([]);
+    return outcome;
+  }
+
+  describe.each(PATHS)("%s", (path, publish) => {
+    // The publication itself takes an entry out and adds the 34 bytes of `prepublish/*`, so it needs 2.
+    test.each([
+      [2, "attribution"],
+      [33, "attribution"],
+      [33, "unknown"],
+    ])(
+      "%i bytes free, tier %s: it fits, its undo does not, and nothing is changed",
+      async (free, tier) => {
+        seed(tier);
+        const live = oldPolicyWithFree(free);
+        if (tier === "attribution") {
+          expect(policyByteSize(removePrivateDataset(live, BUCKET, ID))).toBeLessThanOrEqual(
+            MAX_BUCKET_POLICY_BYTES,
+          );
+        }
+        s3.setBucketPolicy(live);
+        await withAdminMail(async (calls) => {
+          const { answer } = await expectRefusedUntouched(publish);
+          expect(answer).toMatchObject(REFUSED[path] as object);
+          expect(JSON.stringify(answer)).toContain(
+            `${MAX_BUCKET_POLICY_BYTES + 34 - free} of 20480`,
+          );
+          expect(adminSubjects(calls)).toEqual([
+            "[NEMAR] ALERT: bucket policy full, dataset creation refused",
+          ]);
+        });
+      },
+    );
+
+    // One whose derivatives stay private gets the closed derivative entry in place of its own, 11 bytes
+    // more: there the publication, not its undo, is the larger write.
+    test.each(ROOM)("%i bytes free, tier %s: published", async (free, tier) => {
+      seed(tier);
+      s3.setBucketPolicy(oldPolicyWithFree(free));
+      const { ok, answer } = await publish();
+      expect(ok, JSON.stringify(answer)).toBe(true);
+      expect(visibility()).toEqual({ visibility: "public" });
+      expect(repoPrivate).toBe(false);
+      expect(isDatasetPrivate(s3.getBucketPolicy() as BucketPolicy, BUCKET, ID)).toBe(false);
+    });
+
+    test.each(ROOM)(
+      "%i bytes free, tier %s, and the database fails: all of it is undone",
+      async (free, tier) => {
+        seed(tier);
+        s3.setBucketPolicy(oldPolicyWithFree(free));
+        failDatabase();
+        const { undone, answer } = await publish();
+        expect(undone, JSON.stringify(answer)).toBe(true);
+        expect(visibilityWrites()).toHaveLength(2);
+        expect(repoPrivate).toBe(true);
+        expect(visibility()).toEqual({ visibility: "private" });
+        const after = s3.getBucketPolicy() as BucketPolicy;
+        expect(isDatasetPrivate(after, BUCKET, ID)).toBe(true);
+        expect(policyByteSize(after)).toBe(MAX_BUCKET_POLICY_BYTES - free + 34);
+      },
+    );
+
+    test("the policy already leaves it out: nothing will be written, so nothing is asked", async () => {
+      seed("attribution");
+      s3.setBucketPolicy(removePrivateDataset(oldPolicyWithFree(2), BUCKET, ID));
+      const { ok, answer } = await publish();
+      expect(ok, JSON.stringify(answer)).toBe(true);
+      expect(policyWrites()).toBe(0);
+      expect(visibility()).toEqual({ visibility: "public" });
+    });
+  });
+
+  test("taking a dataset offline is not asked it: with its entry there already, a full policy is no matter", async () => {
+    seed("attribution");
+    db.query("UPDATE datasets SET visibility = 'public' WHERE dataset_id = ?").run(ID);
+    s3.setBucketPolicy(oldPolicyWithFree(2));
+    const result = await applyDatasetVisibility(env(), ID, "private");
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    expect(visibility()).toEqual({ visibility: "private" });
+    expect(policyWrites()).toBe(0);
+  });
+
+  test("a policy that cannot be read refuses the direct publish, and nothing is changed", async () => {
+    seed("attribution");
+    s3.setBucketPolicy(buildPublicAccessPolicy(BUCKET, [ID]));
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) =>
+      new URL(input instanceof Request ? input.url : String(input)).searchParams.has("policy")
+        ? new Response(null, { status: 500 })
+        : real(input, init)) as typeof fetch;
+    try {
+      const publish = PATHS[0]?.[1] as () => Promise<Outcome>;
+      const { answer } = await expectRefusedUntouched(publish);
+      expect(answer).toMatchObject({ status: 500, details: expect.stringContaining("HTTP 500") });
+    } finally {
+      globalThis.fetch = real;
+    }
   });
 });
 

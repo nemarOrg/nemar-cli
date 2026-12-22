@@ -96,7 +96,13 @@ import {
   reviewEnabled,
 } from "../../services/publication-review-view";
 import { mirrorReconcileRemovals, resolveRepoCollaborators } from "../../services/repo-spec";
-import { markDatasetPrivate, markDatasetPublic } from "../../services/s3";
+import {
+  BucketPolicyFullError,
+  assertPublicationCanBeUndone,
+  markDatasetPrivate,
+  markDatasetPublic,
+  s3OptionsFromEnv,
+} from "../../services/s3";
 import { alertIfPolicyFull, policyWriteContext } from "../../services/storage-policy-alert";
 import { storageRootOf } from "../../services/storage-root.js";
 import { checkSubmissionGate } from "../../services/submission-gate";
@@ -1615,6 +1621,28 @@ export function registerPublicationRoutes(datasetRoutes: DatasetsRouter): void {
     const claim = await claimDirectPublication(db, datasetId);
     if (claim === null) return c.json(refuseMoveBegun(datasetId), 409);
     try {
+      // Step 0: Step 3 puts the bucket policy back when the database fails, so ask, before anything is
+      // changed, whether that would fit.
+      try {
+        await assertPublicationCanBeUndone(s3OptionsFromEnv(c.env), datasetId, db);
+      } catch (undoError) {
+        await alertIfPolicyFull(c.env, undoError);
+        const details = undoError instanceof Error ? undoError.message : String(undoError);
+        console.error(`Direct publish of ${datasetId} refused before any change:`, details);
+        const full = undoError instanceof BucketPolicyFullError;
+        return c.json(
+          {
+            error: full
+              ? "The S3 bucket policy is too full to take this publication back if it failed. Nothing was changed."
+              : "Could not check the S3 bucket policy. Nothing was changed.",
+            ...(full ? { code: "bucket_policy_full" } : {}),
+            details,
+            dataset_id: datasetId,
+          },
+          full ? 409 : 500,
+        );
+      }
+
       // Step 1: Update GitHub repository visibility.
       //
       // This route REFUSES an anonymous deposit outright, 35 lines up (#1408:

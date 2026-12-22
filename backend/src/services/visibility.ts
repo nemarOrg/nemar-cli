@@ -46,7 +46,13 @@ import { refuseMoveBegun, refuseUnpromoted } from "./prepublish.js";
 import { type GateDefer, type GatePurgeOutcome, purgePublicGate } from "./public-gate.js";
 import { MAY_TURN_PUBLIC_SQL } from "./public-root-entry.js";
 import { mirrorReconcileRemovals, resolveRepoCollaborators } from "./repo-spec.js";
-import { hasPublicRead, markDatasetPrivate, markDatasetPublic, s3OptionsFromEnv } from "./s3.js";
+import {
+  assertPublicationCanBeUndone,
+  hasPublicRead,
+  markDatasetPrivate,
+  markDatasetPublic,
+  s3OptionsFromEnv,
+} from "./s3.js";
 import {
   alertIfPolicyFull,
   notifyIfPolicyNearCap,
@@ -214,6 +220,21 @@ async function changeVisibility(
       error: `Failed to read the S3 policy: ${msg}`,
       githubReverted: true,
     };
+  }
+
+  // A failure of the database below puts the policy back, so ask now whether that would fit.
+  if (visibility === "public" && priorS3Private) {
+    try {
+      await assertPublicationCanBeUndone(s3OptionsFromEnv(env), datasetId, db);
+    } catch (undoError) {
+      await alertIfPolicyFull(env, undoError);
+      return {
+        ok: false,
+        stage: "s3",
+        error: undoError instanceof Error ? undoError.message : String(undoError),
+        githubReverted: true,
+      };
+    }
   }
 
   let githubChanged = false;

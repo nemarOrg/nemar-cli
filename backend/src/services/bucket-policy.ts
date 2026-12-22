@@ -914,6 +914,31 @@ export function preflightPublicPolicySize(
   };
 }
 
+/** What taking a publication back would come to, priced before it is made. */
+export interface PublicationUndoPlan {
+  /** True when the policy after the undo fits, or making the dataset public writes none to take back. */
+  ok: boolean;
+  /** Size of the policy after the undo (the live policy's when no write is needed). */
+  bytes: number;
+}
+
+/**
+ * Price the undo of making `datasetId` public: the policy that the publication would write, with the dataset
+ * made private again. It can be larger than the live policy, because every write adds the static entries that
+ * an older policy lacks. So a publication can fit while its undo does not, and its files would stay public.
+ */
+export function planPublicationUndo(
+  policy: BucketPolicy | null,
+  bucket: string,
+  datasetId: string,
+  derivativeIds: readonly string[],
+): PublicationUndoPlan {
+  const publish = planVisibilityTransition(policy, bucket, datasetId, false, derivativeIds);
+  if (publish.noWriteNeeded) return { ok: true, bytes: publish.currentBytes };
+  const { bytes } = planVisibilityTransition(publish.next, bucket, datasetId, true, derivativeIds);
+  return { ok: bytes <= MAX_BUCKET_POLICY_BYTES, bytes };
+}
+
 /**
  * What every policy writer of s3.ts is given: the Worker's environment (its
  * D1, from which the derivative carve-outs are rebuilt at every write) and the

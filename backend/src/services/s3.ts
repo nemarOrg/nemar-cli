@@ -52,6 +52,7 @@ import {
   listDerivativeCarveOuts,
   listPrivateDatasets,
   planEntryDrop,
+  planPublicationUndo,
   planVisibilityTransition,
   policyByteSize,
   preflightPublicPolicySize,
@@ -2406,6 +2407,32 @@ export async function preflightDatasetPublicPolicy(
     listDerivativeCarveOutCandidates(db, datasetId),
   ]);
   return preflightPublicPolicySize(current, options.bucket, datasetId, derivativeIds);
+}
+
+/**
+ * Throw a {@link BucketPolicyFullError} unless making `datasetId` public could be taken back: the policy
+ * after the publication, with the dataset private again, has to fit. Reads only. For the paths that write
+ * the policy before the database and put it back when the database fails; asked before anything is changed,
+ * so a refusal leaves everything as it was. A policy that cannot be read throws too.
+ */
+export async function assertPublicationCanBeUndone(
+  options: PresignedUrlOptions,
+  datasetId: string,
+  db: D1Database,
+): Promise<void> {
+  if (!isValidDatasetId(datasetId)) {
+    throw new Error(`Invalid dataset ID for bucket policy: "${datasetId}"`);
+  }
+  const [current, derivativeIds] = await Promise.all([
+    getBucketPolicy(options),
+    listDerivativeCarveOutCandidates(db),
+  ]);
+  const undo = planPublicationUndo(current, options.bucket, datasetId, derivativeIds);
+  if (undo.ok) return;
+  throw new BucketPolicyFullError(
+    `Bucket policy full: making ${datasetId} public could not be undone if a later step failed, because making it private again would write ${undo.bytes} of ${MAX_BUCKET_POLICY_BYTES} bytes; free space in the bucket policy first (#3318, ADR 0145)`,
+    undo.bytes,
+  );
 }
 
 /**
