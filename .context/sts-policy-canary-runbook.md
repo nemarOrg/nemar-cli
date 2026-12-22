@@ -907,7 +907,7 @@ When it says something else:
 | What it says | What to do |
 | --- | --- |
 | a refusal before anything began | it names the reason, and the file if there is one. A file of the wrong size: its depositor runs `nemar dataset push`. A name no request can carry, or no checksum: section 9, with `<id>/` in place of `prepublish/<id>/`. A folder it does not know: find out what wrote it, and move or delete it by hand |
-| `the bucket policy does not keep its public place private` | the dataset can be read by anyone now. That comes first, with an administrator's key: `curl -X PATCH https://api.nemar.org/admin/datasets/<id>/visibility -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' -d '{"visibility":"private"}'` writes the entry. Then find out since when it was open |
+| `the bucket policy does not keep its public place private` | the dataset can be read by anyone now. That comes first: see the end of this section |
 | `run the same command again` | do that; it goes on where it stopped |
 | `this does not pass by itself`, with files | they are at the old place and the new one does not answer for them. `missing`: the new place has none; copy it there, or delete the old one if it was deleted on purpose. `differs`: compare the two as in section 10, and delete or copy. `locked`: only published data is locked, so bring it to the owner. `unaddressable` or `unexpected`: section 9. Nothing else goes on until each is settled |
 | `another call is working on it` | wait; a call that was cut off is forgotten after 15 minutes |
@@ -923,6 +923,21 @@ It needs room in the policy for the entry, and says so if there is none.
 The mail "the old storage of ... was open for a time" means that something was stored at `<id>/` after the entry had gone, or that the entry was lost.
 The place is private again; find out what wrote there, and run the command above to go on.
 **The mail "files of the unpublished dataset ... may be readable by anyone" means that the entry could not be written**: act on it at once.
+
+**A private dataset without its entry**, which the first command finds: nothing in NEMAR writes the entry of an old dataset by itself.
+Add it with an administrator's credentials, and keep `policy-before.json`:
+
+```bash
+aws s3api get-bucket-policy --bucket nemar --query Policy --output text > /path/to/scratch/policy-before.json
+jq -c '(.Statement[] | select(.Sid == "PublicReadExceptPrivate") | .NotResource) += ["arn:aws:s3:::nemar/<id>/*"]' \
+  /path/to/scratch/policy-before.json > /path/to/scratch/policy-after.json
+wc -c < /path/to/scratch/policy-after.json
+aws s3api put-bucket-policy --bucket nemar --policy file:///path/to/scratch/policy-after.json
+aws s3api get-bucket-policy --bucket nemar --query Policy --output text | grep -c '/<id>/\*'
+```
+
+Expected: a number not above `20480`, then `1`.
+Then find out since when the dataset was open, and tell the owner.
 
 ## 17. Whole decades
 

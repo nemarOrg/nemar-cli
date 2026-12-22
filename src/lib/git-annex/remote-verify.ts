@@ -666,8 +666,8 @@ async function takeOriginsPlace(
  *
  * `listed` is where the server says the objects are, when it was asked. Without it, a clone that records
  * the staged place takes origin's git-annex branch, which is all a person who is not signed in has. A clone
- * that records the public place asks nobody and answers `enable`, as does one with no such remote, unless
- * what it has fetched of origin's branch names the staged place: then it takes that.
+ * that records the public place asks nobody and answers `enable`, as does one with no such remote: a dataset
+ * that moved to `prepublish/` is private, and nobody is told of a private one without being signed in.
  *
  * `enabled`: leave it as it is, git-annex knows the remote. `problem`: neither; the sentence says why.
  */
@@ -687,23 +687,7 @@ export async function beforeEnablingRemote(
     const problem = await placeProblemAfterFetch(path, name, listed);
     return problem === null ? { next: "enable" } : { problem };
   }
-  if (!isStagedObjectsPrefix(prefix)) {
-    const uuid = uuids[0] as string;
-    const prefixAt = async (ref: string) =>
-      remoteLogFields(await remoteLogAt(path, ref).catch(() => ""), uuid)
-        ?.get("fileprefix")
-        ?.replace(/\/$/, "");
-    const origins = await prefixAt("refs/remotes/origin/git-annex");
-    const bucket = recorded.get("bucket");
-    if (!bucket || !origins || otherObjectsPrefix(origins) !== prefix) return { next: "enable" };
-    const region = recorded.get("datacenter") ?? NEMAR_REGION;
-    const problem = await placeProblemAfterFetch(path, name, { bucket, prefix: origins, region });
-    // It fetched, so origin's branch may say something newer by now. Refused only while the two still differ.
-    const differ =
-      (await prefixAt("refs/heads/git-annex")) !==
-      (await prefixAt("refs/remotes/origin/git-annex"));
-    return problem !== null && differ ? { problem } : { next: "enable" };
-  }
+  if (!isStagedObjectsPrefix(prefix)) return { next: "enable" };
   const id = await getDatasetIdFromRemote(path);
   const bucket = recorded.get("bucket");
   if (id && bucket) {

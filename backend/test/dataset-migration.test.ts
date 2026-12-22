@@ -22,11 +22,17 @@ import { deleteDatasetCascade } from "../src/services/deletion";
 import { lookAtMovedDatasets, runMovedDatasetsLook } from "../src/services/migration-entry";
 import { OldFilesStay, deleteOldFiles } from "../src/services/old-files";
 import { promoteForApproval } from "../src/services/promotion";
-import { markDatasetPrivate, markDatasetPublic, s3OptionsFromEnv } from "../src/services/s3";
+import {
+  dropMovedEntries,
+  markDatasetPrivate,
+  markDatasetPublic,
+  s3OptionsFromEnv,
+} from "../src/services/s3";
 import { listObjectsAfter } from "../src/services/s3-object-copy";
 import { cleanStagedCopies } from "../src/services/staged-cleanup";
 import { atMostAtOnce } from "../src/services/staged-copy";
 import { policyWriteContext } from "../src/services/storage-policy-alert";
+import { applyDatasetVisibility } from "../src/services/visibility";
 import { sendsTo, withMailCapture } from "./helpers/cloudflare-email";
 import { type Answer, type MovingWorld, startMovingWorld } from "./helpers/moving-dataset";
 import { ADMIN_MAIL, BUCKET, DAY, UUID, sha256Key, text } from "./helpers/promoted-dataset";
@@ -586,10 +592,15 @@ describe("while its files are being moved", () => {
       expect(
         w.db.query("SELECT status, current_step FROM publication_requests").get() as object,
       ).toEqual({ status: "requested", current_step: null });
-      const flip = await w.call("PATCH", `/admin/datasets/${ID}/visibility`, {
-        visibility: "public",
+      const direct = await w.call("POST", `/datasets/${ID}/publish`, {});
+      expect(direct, JSON.stringify(direct.body)).toMatchObject({
+        status: 409,
+        body: { code: "migration_running" },
       });
-      expect(flip.status).toBeGreaterThanOrEqual(400);
+      expect(await applyDatasetVisibility(w.env(), ID, "public")).toMatchObject({
+        ok: false,
+        stage: "not_promotable",
+      });
       expect(w.where(ID)).toEqual({ storage_location: location, visibility: "private" });
       expect(writes()).toBe(count);
       expect(w.hasEntry(ID)).toBe(true);
@@ -740,6 +751,21 @@ describe("stopped, and run again", () => {
     await finish();
     expectMoved();
     expect(w.moveRecord(ID).stopped_reason).toBeNull();
+  });
+
+  test("a copy that is there already and is not right is made again, in every folder", async () => {
+    legacy();
+    await reach("migrating");
+    // As long as the right one, and there before the copying: only a comparison tells them apart.
+    const worm = "objects/WORM-s9-m17--sub-01/eeg/notes.txt";
+    for (const path of [DATA, worm, "version/v0.1.0.json"]) {
+      put(`${NEW}${path}`, text("#".repeat((before.get(path) as string).length)));
+    }
+    w.later(ID, 3);
+    expect(state((await w.through(ID)).last)).toBe("waiting");
+    expect(contents(NEW)).toEqual(before);
+    await finish();
+    expectMoved();
   });
 
   test("a file whose bytes are not its key's: named, repaired, and it goes on", async () => {
@@ -946,6 +972,12 @@ describe("the entry in the bucket policy", () => {
       // Whoever asks for this one's to go is refused, until its old place is known to be empty.
       if (point !== "emptied") {
         await expect(markDatasetPublic(options, ID, ctx)).rejects.toThrow("stays");
+        const drop = dropMovedEntries(options, ctx, [ID], {
+          mayGrow: true,
+          dryRun: false,
+          beforeWrite: async () => {},
+        });
+        await expect(drop).rejects.toThrow("stays");
         expect(w.hasEntry(ID)).toBe(true);
       }
       others();

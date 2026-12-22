@@ -261,13 +261,12 @@ describe.skipIf(!HAVE_GIT_ANNEX)("a private dataset moves", () => {
     await expectData(repo, NEW);
   });
 
-  test("signed out, a clone that has fetched the move is not enabled at the old place", async () => {
+  test("signed out, an old clone gets nothing and records nothing", async () => {
     const repo = cloneFromBefore("used", "signed-out");
-    await git(repo, "fetch", "-q", "origin", "git-annex");
-    await git(repo, "config", "--unset", "remote.nemar-s3.annex-uuid");
-    await nemar(repo, ["dataset", "get"], { NEMAR_CONFIG_DIR: local.signedOut() });
-    await git(repo, "annex", "merge");
-    expect((await record(repo)).prefix).toBe(NEW);
+    const was = await git(repo, "show", "git-annex:remote.log");
+    const got = await nemar(repo, ["dataset", "get"], { NEMAR_CONFIG_DIR: local.signedOut() });
+    expect(got.exitCode, got.output).not.toBe(0);
+    expect(await git(repo, "show", "git-annex:remote.log")).toBe(was);
   });
 
   test.each(["used", "cloned"] as const)(
