@@ -53,6 +53,8 @@ let limits: Record<string, number>;
 let background: Promise<unknown>[];
 let strangers: string[];
 let dispatched: number;
+/** GitHub answers 500 about the git-annex branch. */
+let annexBranchAway: boolean;
 const realFetch = globalThis.fetch;
 const realError = console.error;
 
@@ -116,10 +118,14 @@ beforeEach(async () => {
   background = [];
   strangers = [];
   dispatched = 0;
+  annexBranchAway = false;
   limits = { singleCopyMaxBytes: 6 * MIB, partBytes: 5 * MIB };
   github = Bun.serve({
     port: 0,
     async fetch(req) {
+      if (annexBranchAway && new URL(req.url).pathname.includes("git-annex")) {
+        return Response.json({ message: "stand-in" }, { status: 500 });
+      }
       const known = mainRefAnswer(req) ?? (await git.answer(req));
       if (known) return known;
       const path = new URL(req.url).pathname;
@@ -297,6 +303,18 @@ async function approveThrough(max = 50): Promise<{ last: Answer; calls: number }
   throw new Error("the promotion did not end");
 }
 
+/** Approve until `there` says so of an answer that is not the last: the first calls only check the files. */
+async function approveUntil(there: (answer: Answer) => boolean): Promise<Answer> {
+  let token: string | undefined;
+  for (let calls = 1; calls <= 50; calls++) {
+    const answer = await approve({ s3_promote_continuation_token: token });
+    expect(answer.body.hasMore, JSON.stringify(answer.body)).toBe(true);
+    if (there(answer)) return answer;
+    token = answer.body.s3_promote_continuation_token;
+  }
+  throw new Error("it never was");
+}
+
 /** The run went past the promotion, and stopped at the first step the stand-in GitHub does not know. */
 function expectPromoted(answer: Answer): void {
   expect(answer.body.step, JSON.stringify(answer.body)).toBe("tag_protect");
@@ -326,6 +344,25 @@ function expectAllCopied(): void {
   expect(s3.log.filter((e) => e.op === "DeleteObject" && e.key.startsWith("prepublish/"))).toEqual(
     [],
   );
+}
+
+/** Refused with the row, the request and the bucket as they were. */
+async function refused(code: string, status = 409): Promise<Answer> {
+  const answer = await approve();
+  expect(answer.status, JSON.stringify(answer.body)).toBe(status);
+  expect(answer.body.code).toBe(code);
+  expect(row().storage_location).toBe("prepublish");
+  expect(s3.opCount("CopyObject")).toBe(0);
+  expect(request().current_step).toBeNull();
+  expect(request().last_error).toBe(answer.body.error as string);
+  return answer;
+}
+/** An administrator may still say no, and the depositor may send files again. */
+async function expectDeniable(): Promise<void> {
+  db.run("UPDATE publication_requests SET updated_at = datetime('now', '-1 hour')");
+  const denied = await call("POST", `/admin/publish/${ID}/deny`, { reason: "a stated reason" });
+  expect(denied.status, JSON.stringify(denied.body)).toBe(200);
+  expect(row().storage_location).toBe("prepublish");
 }
 
 describe("a full promotion", () => {
@@ -408,8 +445,10 @@ describe("a full promotion", () => {
     stage(`${FROM}version/v1.0.0.json`, text("{}"));
     s3.setPageSize(5);
     limits = { ...limits, requests: 8, inFlight: 2 };
-    const first = await approve();
-    expect(first.status).toBe(200);
+    const first = await approveUntil(
+      (a) =>
+        a.body.s3_promote_pass === 1 && (a.body.s3_promote_done as { objects: number }).objects > 0,
+    );
     expect(first.body).toMatchObject({
       step: "s3_promote",
       hasMore: true,
@@ -535,6 +574,8 @@ describe("stopped, and approved again", () => {
           status: 403,
           code: "AccessDenied",
           key: annexMarkerKey(FROM),
+          // The first read is the check before the row changes.
+          after: 1,
           times: 1,
         }),
       "marker",
@@ -573,46 +614,22 @@ describe("stopped, and approved again", () => {
     ],
     [
       "the last pass",
-      () => {
-        github.stop(true);
-      },
+      () =>
+        s3.beforeOp("CopyObject", () => {
+          annexBranchAway = true;
+        }),
       "git-annex",
     ],
   ];
   test.each(cuts)("after %s", async (_name, cut, phase) => {
     for (let i = 0; i < 4; i++) stageData(text(`file ${i}`));
     stage(`${FROM}version/v1.0.0.json`, text("{}"));
-    const { port } = github;
     cut();
     const stopped = await approve();
-    if (phase === "git-annex") {
-      // The gate asks GitHub first, so the whole of it was away: nothing was begun.
-      expect(row().storage_location).toBe("prepublish");
-      github = Bun.serve({
-        port,
-        fetch: async (req) =>
-          mainRefAnswer(req) ??
-          (new URL(req.url).pathname.includes("git-annex") ||
-          new URL(req.url).pathname === `/repos/nemarDatasets/${ID}`
-            ? Response.json({ message: "stand-in" }, { status: 500 })
-            : ((await git.answer(req)) ?? new Response(null, { status: 400 }))),
-      });
-      const away = await approve();
-      expect(away.body).toMatchObject({ code: "promotion_stopped", promotion: { phase } });
-      github.stop(true);
-      github = Bun.serve({
-        port,
-        fetch: async (req) =>
-          mainRefAnswer(req) ??
-          (await git.answer(req)) ??
-          (new URL(req.url).pathname === `/repos/nemarDatasets/${ID}`
-            ? Response.json({ private: true })
-            : Response.json({ message: "stand-in" }, { status: 400 })),
-      });
-    } else {
-      expect(stopped.status, JSON.stringify(stopped.body)).toBe(500);
-      expect(stopped.body).toMatchObject({ code: "promotion_stopped", promotion: { phase } });
-    }
+    expect(stopped.status, JSON.stringify(stopped.body)).toBe(500);
+    expect(stopped.body).toMatchObject({ code: "promotion_stopped", promotion: { phase } });
+    expect(stopped.body.error).toContain("approving again with --resume goes on from here");
+    annexBranchAway = false;
     expect(row()).toMatchObject({ storage_location: "promoting", visibility: "private" });
     expect(request()).toMatchObject({ status: "approving", current_step: "s3_promote" });
 
@@ -638,22 +655,48 @@ describe("stopped, and approved again", () => {
     expect(recordedLog()).toBe(log);
   });
 
-  test("status and the answer's own field name the file; the words that end in a public log do not", async () => {
-    const data = text("what the key promises");
-    const key = stageData(text("something else entirely"), sha256Key(data));
+  test("a staged file whose bytes are not its key's: named, repaired in place, and the same approval goes on", async () => {
+    const right = text("what the key promises");
+    const key = stageData(text("something else, longer").slice(0, right.length), sha256Key(right));
+    stageData(text("another"));
     const wrong = `${FROM}objects/${key}`;
+    expect((at(wrong) as { data: Uint8Array }).data).toHaveLength(right.length);
     const stopped = await approve();
     expect(stopped.status).toBe(409);
     expect(stopped.body.promotion).toEqual({ phase: "objects", key: wrong });
     const status = await call("GET", `/datasets/${ID}/publish/status`);
     expect(status.body.promotion).toMatchObject({ state: "stopped", phase: "objects", key: wrong });
     expect(status.body.current_step).toBe("s3_promote");
+    // The words that end in a public log do not name it.
     const { promotion: _named, ...rest } = stopped.body;
     for (const said of [JSON.stringify(rest), String(status.body.last_error)]) {
       expect(said).not.toContain(key);
       expect(said).not.toContain("SHA256E");
     }
+    // It says that a person comes first, and not that approving again would do.
+    expect(stopped.body.error).toContain("does not pass by itself");
+    expect(stopped.body.error).toContain("section 9");
+    expect(stopped.body.error).not.toContain("goes on from here");
     expect(at(`${TO}objects/${key}`)).toBeUndefined();
+    expect((await approve()).body.promotion).toEqual({ phase: "objects", key: wrong });
+
+    // The runbook's repair: the right bytes over the staged ones.
+    stage(wrong, right);
+    expectPromoted((await approveThrough()).last);
+    expectAllCopied();
+    expect(bytesAt(`${TO}objects/${key}`)).toBe("what the key promises");
+  });
+
+  test("a git-annex branch that changed after the check stops it, and a repaired one goes on", async () => {
+    stageData(text("one"));
+    s3.beforeOp("CopyObject", () => origin(remoteLine() + remoteLine().replace("1111", "2222")));
+    const stopped = await approve();
+    expect(stopped.status, JSON.stringify(stopped.body)).toBe(409);
+    expect(stopped.body).toMatchObject({ promotion: { phase: "git-annex" } });
+    expect(stopped.body.error).toContain("does not pass by itself");
+    expect(row().storage_location).toBe("promoting");
+    origin(remoteLine());
+    expectPromoted(await approve());
   });
 });
 
@@ -717,14 +760,6 @@ describe("a copy that is not right is refused", () => {
     expectAllCopied();
   });
 
-  test("a staged file that is not as long as its key says is not copied at all", async () => {
-    const key = stageData(text("short"), sha256Key(text("the whole of it")));
-    const stopped = await approve();
-    expect(stopped.status).toBe(409);
-    expect(stopped.body.error).toContain("its key says 15");
-    expect(s3.versions(BUCKET, `${TO}objects/${key}`)).toEqual([]);
-  });
-
   test("200 with an error in the body is a failure, for each kind of copy", async () => {
     const big = new Uint8Array(11 * MIB).fill(5);
     const key = stageData(big);
@@ -750,22 +785,6 @@ describe("a copy that is not right is refused", () => {
     expectPromoted((await approveThrough()).last);
     expectAllCopied();
     expect([at(`${TO}objects/${key}`), at(`${TO}objects/${small}`)]).not.toContain(undefined);
-  });
-
-  test("a file with no checksum to compare is refused before it is copied, never taken on its size", async () => {
-    const key = "WORM-s3-m1--old.txt";
-    stage(`${FROM}objects/${key}`, text("old"), { noChecksum: true });
-    const stopped = await approve();
-    expect(stopped.status).toBe(409);
-    expect(stopped.body.error).toContain("no checksum");
-    expect(stopped.body.promotion?.key).toBe(`${FROM}objects/${key}`);
-    expect(s3.versions(BUCKET, `${TO}objects/${key}`)).toEqual([]);
-    // The key's own digest is enough where there is one.
-    s3.putDeleteMarker(BUCKET, `${FROM}objects/${key}`);
-    const hashed = text("older");
-    stage(`${FROM}objects/${sha256Key(hashed)}`, hashed, { noChecksum: true });
-    stage(`${FROM}objects/${md5Key(hashed)}`, hashed, { noChecksum: true });
-    expectPromoted((await approveThrough()).last);
   });
 });
 
@@ -809,6 +828,68 @@ describe("a source that moves", () => {
   });
 });
 
+describe("what is at the public root already", () => {
+  const VERSION = "version/v1.0.0.json";
+  const regenerated = '{"made":"by the publication"}';
+  /** Another approval has ended the promotion, and its publication has made the file anew. */
+  const overtaken = () => {
+    db.run("UPDATE datasets SET storage_location = 'public'");
+    s3.putObject(BUCKET, `${TO}${VERSION}`, text(regenerated));
+  };
+  beforeEach(() => {
+    stage(`${FROM}${VERSION}`, text('{"staged":true}'));
+  });
+
+  test("a file made after it was listed as missing is not written over", async () => {
+    // The marker, then this one.
+    s3.beforeOp("CopyObject", overtaken, 2);
+    const { last } = await approveThrough();
+    expect(last.body.step, JSON.stringify(last.body)).not.toBe("s3_promote");
+    expect(s3.calls("CopyObject").some((c) => c.status === 412)).toBe(true);
+    expect(bytesAt(`${TO}${VERSION}`)).toBe(regenerated);
+  });
+
+  test("a file made after the one to replace was listed is not written over", async () => {
+    // What a run that was cut off left there, then the copy that would replace it.
+    s3.beforeOp("CopyObject", () => s3.putObject(BUCKET, `${TO}${VERSION}`, text("half of it")));
+    s3.beforeOp("CopyObject", overtaken, 2);
+    await approveThrough();
+    expect(bytesAt(`${TO}${VERSION}`)).toBe(regenerated);
+  });
+
+  test("a file that differs is replaced while the promotion runs, and not once it is over", async () => {
+    s3.beforeOp("CopyObject", () => s3.putObject(BUCKET, `${TO}${VERSION}`, text("half of it")));
+    expectPromoted((await approveThrough()).last);
+    expect(bytesAt(`${TO}${VERSION}`)).toBe('{"staged":true}');
+
+    db.run("UPDATE datasets SET storage_location = 'promoting', visibility = 'private'");
+    // Ended by another between this run's listing of the source and its question.
+    s3.beforeOp("ListObjectsV2", overtaken, s3.opCount("ListObjectsV2") + 8);
+    await approveThrough();
+    expect(bytesAt(`${TO}${VERSION}`)).toBe(regenerated);
+  });
+
+  test("a file made between the copy and its check is neither judged nor deleted", async () => {
+    // The marker's copy, then this file's; the next HEAD is the check of it.
+    s3.beforeOp(
+      "CopyObject",
+      () => s3.beforeOp("HeadObject", overtaken, s3.opCount("HeadObject") + 1),
+      2,
+    );
+    await approveThrough();
+    expect(bytesAt(`${TO}${VERSION}`)).toBe(regenerated);
+    expect(s3.opCount("DeleteObject")).toBe(0);
+  });
+
+  test("a bad copy is taken back only while it is still the one there", async () => {
+    s3.corruptNextCopy("bytes", `${TO}${VERSION}`);
+    s3.beforeOp("DeleteObject", () => s3.putObject(BUCKET, `${TO}${VERSION}`, text(regenerated)));
+    const stopped = await approve();
+    expect(stopped.body.promotion?.phase).toBe("version");
+    expect(bytesAt(`${TO}${VERSION}`)).toBe(regenerated);
+  });
+});
+
 describe("a copy in parts", () => {
   const data = () => new Uint8Array(21 * MIB).fill(4);
 
@@ -839,7 +920,7 @@ describe("a copy in parts", () => {
   test("an upload S3 no longer knows is started again", async () => {
     stageData(data());
     limits = { ...limits, inFlight: 1, requests: 1 };
-    await approve();
+    await approveUntil(() => record()?.multipart !== null && record()?.multipart !== undefined);
     expect(JSON.parse(record().multipart as string).upload_id).toBeTruthy();
     s3.forgetUploads();
     expectPromoted((await approveThrough()).last);
@@ -850,13 +931,10 @@ describe("a copy in parts", () => {
   test("an answer lost after the last request finds the object instead of copying it again", async () => {
     const key = stageData(data());
     limits = { ...limits, inFlight: 1, requests: 1 };
-    let token: string | undefined;
-    for (let i = 0; i < 4; i++) {
-      token = (await approve({ s3_promote_continuation_token: token })).body
-        .s3_promote_continuation_token;
-    }
+    const parts = () => Object.keys(JSON.parse(record()?.multipart ?? '{"parts":{}}').parts).length;
+    const four = await approveUntil(() => parts() === 4);
     const kept = record().multipart;
-    await approve({ s3_promote_continuation_token: token });
+    await approve({ s3_promote_continuation_token: four.body.s3_promote_continuation_token });
     // As if the Worker had been cut off right after S3 assembled the object.
     db.query("UPDATE dataset_promotions SET multipart = ?").run(kept);
     const copy = at(`${TO}objects/${key}`);
@@ -868,18 +946,6 @@ describe("a copy in parts", () => {
 });
 
 describe("before anything is changed", () => {
-  /** Refused with the row, the request and the bucket as they were, and still deniable. */
-  async function refused(code: string, status = 409): Promise<Answer> {
-    const answer = await approve();
-    expect(answer.status, JSON.stringify(answer.body)).toBe(status);
-    expect(answer.body.code).toBe(code);
-    expect(row().storage_location).toBe("prepublish");
-    expect(s3.opCount("CopyObject")).toBe(0);
-    expect(request().current_step).toBeNull();
-    expect(request().last_error).toBe(answer.body.error as string);
-    return answer;
-  }
-
   test("prepublish/ open to strangers: refused, and the administrators are told", async () => {
     const open = JSON.parse(s3.bucketPolicy() as string) as BucketPolicy;
     for (const s of open.Statement) {
@@ -894,10 +960,7 @@ describe("before anything is changed", () => {
         "[NEMAR] ALERT: the storage of unpublished data is not private",
       ]);
     });
-    // Nothing of it is under way: an administrator may still say no.
-    db.run("UPDATE publication_requests SET updated_at = datetime('now', '-1 hour')");
-    const denied = await call("POST", `/admin/publish/${ID}/deny`, { reason: "a stated reason" });
-    expect(denied.status, JSON.stringify(denied.body)).toBe(200);
+    await expectDeniable();
   });
 
   test("public storage that holds something else: refused, and the file is named", async () => {
@@ -916,17 +979,91 @@ describe("before anything is changed", () => {
     expectAllCopied();
   });
 
-  test("another remote's marker at the destination stops it before any file", async () => {
+  test("another remote's marker at the destination: refused, and it is left there", async () => {
     stageData(text("one"));
-    s3.putObject(BUCKET, annexMarkerKey(TO), text(UUID.replace("1", "2")));
-    const stopped = await approve();
-    expect(stopped.status).toBe(409);
-    expect(stopped.body).toMatchObject({
-      code: "promotion_stopped",
-      promotion: { phase: "marker" },
+    const theirs = UUID.replace("1", "2");
+    s3.putObject(BUCKET, annexMarkerKey(TO), text(theirs));
+    const answer = await refused("promotion_destination_not_empty");
+    expect(answer.body.promotion?.key).toBe(annexMarkerKey(TO));
+    expect(bytesAt(annexMarkerKey(TO))).toBe(theirs);
+    await expectDeniable();
+  });
+
+  test("a staged file that is not as long as its key says", async () => {
+    stageData(text("one"));
+    const key = stageData(text("short"), sha256Key(text("the whole of it")));
+    const answer = await refused("promotion_file_not_right");
+    expect(answer.body.error).toContain("its key says 15");
+    expect(answer.body.error).not.toContain("SHA256E");
+    expect(answer.body.promotion?.key).toBe(`${FROM}objects/${key}`);
+    await expectDeniable();
+  });
+
+  test("a chunk is held against its own share of the file", async () => {
+    stageData(text("xyz"), "SHA256E-s12-S10-C2--".concat("ab".repeat(32), ".edf"));
+    expect((await refused("promotion_file_not_right")).body.error).toContain("its key says 2");
+  });
+
+  test.each([
+    ["a key with no digest", () => ({ key: "WORM-s3-m1--old.txt", data: text("old") })],
+    [
+      "one that is copied in parts",
+      () => {
+        const data = new Uint8Array(7 * MIB).fill(1);
+        return { key: sha256Key(data), data };
+      },
+    ],
+  ])("a file with no checksum to compare, %s", async (_name, make) => {
+    const { key, data } = make();
+    stage(`${FROM}objects/${key}`, data, { noChecksum: true });
+    const answer = await refused("promotion_file_not_right");
+    expect(answer.body.error).toContain("no checksum");
+    expect(answer.body.promotion?.key).toBe(`${FROM}objects/${key}`);
+    // With one it is taken, as is a file whose key's own digest is enough.
+    stage(`${FROM}objects/${key}`, data);
+    const hashed = text("older");
+    stage(`${FROM}objects/${sha256Key(hashed)}`, hashed, { noChecksum: true });
+    stage(`${FROM}objects/${md5Key(hashed)}`, hashed, { noChecksum: true });
+    expectPromoted((await approveThrough()).last);
+    expectAllCopied();
+  });
+
+  test("a large dataset is checked in several calls, and nothing is begun before the last file is", async () => {
+    for (let i = 0; i < 12; i++)
+      stageData(text(`file ${i}`), `WORM-s${`file ${i}`.length}-m1--${i}`);
+    // Sorts after all of them.
+    const bad = "WORM-s9-m1--z";
+    stage(`${FROM}objects/${bad}`, text("too short"), { noChecksum: true });
+    limits = { ...limits, requests: 1, inFlight: 2 };
+    let token: string | undefined;
+    const seen: number[] = [];
+    let answer = await approve();
+    for (; answer.body.hasMore; answer = await approve({ s3_promote_continuation_token: token })) {
+      expect(answer.body).toMatchObject({ step: "s3_promote", s3_promote_pass: 0 });
+      seen.push((answer.body.s3_promote_done as { objects: number }).objects);
+      expect(row().storage_location).toBe("prepublish");
+      expect(request().current_step).toBeNull();
+      token = answer.body.s3_promote_continuation_token;
+    }
+    expect(seen).toEqual([2, 4, 6, 8, 10, 12]);
+    expect(answer.body).toMatchObject({
+      code: "promotion_file_not_right",
+      promotion: { key: `${FROM}objects/${bad}` },
     });
+    // Each file was asked about once.
+    const asked = s3.calls("HeadObject").filter((c) => c.key.startsWith(`${FROM}objects/WORM`));
+    expect(asked).toHaveLength(13);
     expect(s3.opCount("CopyObject")).toBe(0);
-    expect(bytesAt(annexMarkerKey(TO))).toBe(UUID.replace("1", "2"));
+    await expectDeniable();
+  });
+
+  test("a continuation of another dataset's check skips nothing", async () => {
+    stage(`${FROM}objects/WORM-s3-m1--old.txt`, text("old"), { noChecksum: true });
+    const foreign = btoa(
+      JSON.stringify({ checking: "nm000111", cursor: { after: "zzz", objects: 9, bytes: 9 } }),
+    );
+    const answer = await approve({ s3_promote_continuation_token: foreign });
+    expect(answer.body.code).toBe("promotion_file_not_right");
   });
 
   test("a staged folder nobody knows: refused, not left behind", async () => {
@@ -940,7 +1077,9 @@ describe("before anything is changed", () => {
     s3.inject("ListObjectsV2", { status: 403, code: "AccessDenied" });
     await refused("promotion_not_checked", 503);
     s3.clearFaults();
-    s3.inject("ListObjectsV2", { status: 403, code: "AccessDenied", after: 3 });
+    s3.beforeOp("CopyObject", () =>
+      s3.inject("ListObjectsV2", { status: 403, code: "AccessDenied" }),
+    );
     const stopped = await approve();
     expect(stopped.status).toBe(500);
     expect(row().storage_location).toBe("promoting");
@@ -1062,16 +1201,18 @@ describe("the git-annex branch", () => {
     ],
     ["no such remote, though there are files", () => "", "names no remote"],
     ["no branch, though there are files", () => null, "no git-annex branch"],
-  ])("refused, and the row stays promoting: %s", async (_name, log, says) => {
+  ])("refused before anything is changed: %s", async (_name, log, says) => {
     stageData(text("one"));
     origin(log());
     const before = log() === null ? null : recordedLog();
-    const stopped = await approve();
-    expect(stopped.status, JSON.stringify(stopped.body)).toBe(409);
-    expect(stopped.body.error).toContain(says);
-    expect(stopped.body.promotion?.phase).toBe("git-annex");
-    expect(row().storage_location).toBe("promoting");
+    const answer = await refused("promotion_git_annex");
+    expect(answer.body.error).toContain(says);
     if (before !== null) expect(recordedLog()).toBe(before);
+    await expectDeniable();
+    // Corrected, the depositor's next request goes through.
+    origin(remoteLine());
+    db.run("UPDATE publication_requests SET status = 'requested', denied_at = NULL");
+    expectPromoted((await approveThrough()).last);
   });
 });
 
@@ -1161,6 +1302,159 @@ describe("the look afterwards", () => {
     s3.log.length = 0;
     expect(await checkLatePromotions(env())).toMatchObject({ checked: 0 });
     expect(s3.log).toEqual([]);
+  });
+
+  const VERSION = "version/v1.0.0.json";
+  const DAYS_AGO = "2026-01-01T00:00:00.000Z";
+  const age = (key: string) => {
+    (at(key) as { lastModified: string }).lastModified = DAYS_AGO;
+  };
+
+  test.each([
+    ["another size", '{"made":"by the publication"}'],
+    ["the same size", "[]"],
+  ])(
+    "a public file the publication made anew, with %s, is never written over",
+    async (_n, made) => {
+      await promoted(200);
+      age(`${FROM}${VERSION}`);
+      s3.putObject(BUCKET, `${TO}${VERSION}`, text(made));
+      s3.log.length = 0;
+      expect(await checkLatePromotions(env())).toMatchObject({ checked: 1, copied: 0, kept: 0 });
+      expect(bytesAt(`${TO}${VERSION}`)).toBe(made);
+      expect(record().late_checked_at).toBeTruthy();
+      expect(s3.log.filter((e) => e.op === "CopyObject")).toEqual([]);
+    },
+  );
+
+  test("a public file deleted on purpose is not brought back, and one that arrived late is copied", async () => {
+    await promoted(200);
+    age(`${FROM}${VERSION}`);
+    s3.putDeleteMarker(BUCKET, `${TO}${VERSION}`);
+    stage(`${FROM}qa/late.html`, text("<p>late"));
+    expect(await checkLatePromotions(env())).toMatchObject({ checked: 1, copied: 1, kept: 0 });
+    expect(at(`${TO}${VERSION}`)?.deleteMarker ?? true).toBe(true);
+    expect(bytesAt(`${TO}qa/late.html`)).toBe("<p>late");
+    expect(record().late_checked_at).toBeTruthy();
+  });
+
+  test.each([
+    ["another size", '{"arrived":"late"}'],
+    ["the same size", "[]"],
+  ])(
+    "a late staged file of %s: the public one stays, and it is told once until it is settled",
+    async (_n, late) => {
+      await promoted(200);
+      stage(`${FROM}${VERSION}`, text(late));
+      const look = (outcome: object) => async (calls: Parameters<typeof sendsTo>[0]) => {
+        expect(await checkLatePromotions(env())).toMatchObject({ failed: 0, ...outcome });
+        expect(bytesAt(`${TO}${VERSION}`)).toBe("{}");
+        return sendsTo(calls, ADMIN_MAIL).map((m) => m.subject);
+      };
+      const newDay = () =>
+        db.run("UPDATE audit_log SET timestamp = datetime(timestamp, '-2 days')");
+      const subject = `[NEMAR] ALERT: late files of ${ID} differ from the published ones`;
+
+      await withMailCapture(async (calls) => {
+        expect(await look({ checked: 0, kept: 1 })(calls)).toEqual([subject]);
+      });
+      // The staged copy may not be deleted, and the record says why.
+      expect(record()).toMatchObject({ late_checked_at: null, late_cursor: null });
+      expect(JSON.parse(record().late_kept as string)).toMatchObject({
+        count: 1,
+        files: [{ key: `${FROM}${VERSION}` }],
+        told: true,
+      });
+      // The next days it is looked at again, and nobody is mailed again.
+      newDay();
+      await withMailCapture(async (calls) => {
+        expect(await look({ checked: 0, kept: 1 })(calls)).toEqual([]);
+      });
+      // Another file is news.
+      stage(`${FROM}${VERSION}`, text(`${late} `));
+      await withMailCapture(async (calls) => {
+        expect(await look({ checked: 0, kept: 1 })(calls)).toEqual([subject]);
+      });
+      // Settled in the bucket: the staged one is deleted, and the look finishes.
+      s3.putDeleteMarker(BUCKET, `${FROM}${VERSION}`);
+      await withMailCapture(async (calls) => {
+        expect(await look({ checked: 1, kept: 0 })(calls)).toEqual([]);
+      });
+      expect(record()).toMatchObject({ late_kept: null });
+      expect(record().late_checked_at).toBeTruthy();
+    },
+  );
+
+  test("settled the other way: the public file made the same", async () => {
+    await promoted(200);
+    stage(`${FROM}${VERSION}`, text("[1]"));
+    expect(await checkLatePromotions(env())).toMatchObject({ kept: 1 });
+    s3.putObject(BUCKET, `${TO}${VERSION}`, text("[1]"));
+    expect(await checkLatePromotions(env())).toMatchObject({ checked: 1, kept: 0 });
+    expect(record().late_checked_at).toBeTruthy();
+  });
+
+  test("a mail that was not delivered is tried again", async () => {
+    await promoted(200);
+    stage(`${FROM}${VERSION}`, text("[1]"));
+    // No recipient the test Worker may mail.
+    expect(await checkLatePromotions(env({ DEV_ADMIN_NOTIFICATIONS: "" }))).toMatchObject({
+      kept: 1,
+    });
+    expect(JSON.parse(record().late_kept as string).told).toBe(false);
+    await withMailCapture(async (calls) => {
+      await checkLatePromotions(env());
+      expect(sendsTo(calls, ADMIN_MAIL)).toHaveLength(1);
+    });
+  });
+
+  test("a kept file found in one run is not forgotten by the run that ends the look", async () => {
+    await promoted(200);
+    stage(`${FROM}${VERSION}`, text("[1]"));
+    stage(`${FROM}zarr/a`, text("a"));
+    stage(`${FROM}zarr/b`, text("b"));
+    s3.setPageSize(1);
+    // One page a run: the look takes several, and the kept file is in the middle of each pass.
+    const real = Date.now;
+    let runs = 0;
+    try {
+      for (; runs < 30; runs++) {
+        // The clock jumps past the run's time after its first few requests.
+        let asked = 0;
+        Date.now = () => real() + (++asked > 6 ? 200_000 : 0);
+        const { unfinished } = await checkLatePromotions(env());
+        if (unfinished === 0) break;
+        expect(record().late_checked_at).toBeNull();
+      }
+    } finally {
+      Date.now = real;
+    }
+    expect(runs).toBeGreaterThan(1);
+    expect(JSON.parse(record().late_kept as string).count).toBe(1);
+    expect(record().late_checked_at).toBeNull();
+  });
+
+  test("datasets that wait for a person do not take the turn of the others", async () => {
+    const add = (id: string, hours: number) => {
+      db.query(
+        `INSERT INTO datasets (dataset_id, name, owner_user_id, visibility, storage_location)
+         SELECT ?1, ?1, owner_user_id, 'public', 'public' FROM datasets WHERE dataset_id = ?2`,
+      ).run(id, ID);
+      db.query(
+        `INSERT INTO dataset_promotions (dataset_id, run_id, started_at, finished_at)
+         VALUES (?1, 'r', datetime('now', ?2), datetime('now', ?2))`,
+      ).run(id, `-${hours} hours`);
+    };
+    // As many as a run takes, all waiting, and one that finished after them.
+    for (let i = 0; i < 10; i++) {
+      const id = `nm0987${40 + i}`;
+      add(id, 5);
+      stage(`prepublish/${id}/${VERSION}`, text("[1]"));
+      s3.putObject(BUCKET, `${id}/${VERSION}`, text("{}"));
+    }
+    add("nm098750", 3);
+    expect(await checkLatePromotions(env())).toMatchObject({ kept: 10, checked: 0 });
+    expect(await checkLatePromotions(env())).toMatchObject({ kept: 9, checked: 1 });
   });
 
   test("files settled before are not asked about again", async () => {
