@@ -153,6 +153,7 @@ import { logoutTickLogLine, runOidcLogoutRetryTick } from "./services/oidc-logou
 import { sweepStuckPullRequestChecks } from "./services/pr-check-sweep";
 import { sweepUntaggedMerges } from "./services/pr-merge-tag-sweep";
 import { sweepStalePrReviews } from "./services/pr-review";
+import { runPromotionLateCheck } from "./services/promotion";
 import type { GateDefer } from "./services/public-gate";
 import { resumeCappedDenials, sendAutoDenyDigest } from "./services/publication-auto-deny";
 import { sweepPublicationReviews } from "./services/publication-review";
@@ -2291,6 +2292,31 @@ const workerHandlers = recordHandlerFailures({
             err instanceof Error ? (err.stack ?? err.message) : err,
           ),
         ),
+      );
+
+      // #3322 (ADR "Unpublished data lives under one `prepublish/` prefix and is promoted at
+      // publication"): one look at the staged storage of each dataset promoted more than two hours
+      // ago, for a file an upload session from before the promotion wrote after it was listed. It
+      // copies what it finds to the dataset's public storage and never deletes. It WRITES to the
+      // bucket and mails the administrators when it cannot: PRODUCTION-ONLY, deliberately NOT in
+      // DEV_CRON_ALLOWLIST, and it refuses outside production on its own. At most 10 datasets, two
+      // minutes and 1,000 requests to S3 a run, and about 31 D1 statements. It rejects, and so
+      // beats `failed`, when a dataset could not be checked; that one is tried again the next day.
+      ctx.waitUntil(
+        beat("promotion-late-check", () => runPromotionLateCheck(env))
+          .then((r) => {
+            if (r.checked + r.unfinished > 0) {
+              console.log(
+                `[promotion] late check: checked ${r.checked}, copied for ${r.copied}, unfinished ${r.unfinished}`,
+              );
+            }
+          })
+          .catch((err) =>
+            console.error(
+              "[promotion] late check failed:",
+              err instanceof Error ? (err.stack ?? err.message) : err,
+            ),
+          ),
       );
     }
     // #804: refresh per-dataset citation counts from the citations dashboard

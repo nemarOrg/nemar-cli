@@ -123,8 +123,11 @@
  *                                          `services/collaborator-reconcile.ts`)
  *   GitHub removals owed                   105: one select, two writes for each of 50 records and four bulk
  *                                          statements (computed, `services/github-removals-owed.ts`)
+ *   promotion late check                   31: one select and three statements for each of 10 datasets, more
+ *                                          only for a late object of several parts; at most 1,000 requests
+ *                                          to S3 (computed, `services/promotion.ts`)
  *
- * Sum of the stated worst cases (computed, not measured): 673 + 300 + 125 + 108 + 105 = 1,311, before
+ * Sum of the stated worst cases (computed, not measured): 673 + 300 + 125 + 108 + 105 + 31 = 1,342, before
  * the extra tries, against D1_QUERIES_PER_INVOCATION (1,000). As on the
  * 30-minute tick, the stated bounds do not show the daily tick inside the D1 allowance; the measured
  * 740 calls is the evidence that it has fitted, and the untagged-merge sweep's share is new to it.
@@ -153,6 +156,12 @@
  * in workerd) under the isolate's 128 MB; every manifest read and list page has a 30 s timeout
  * (SCHEDULED_VERSION_READ_TIMEOUT_MS). After its candidates it runs one summary backfill pass, at most
  * AVAILABILITY_SUMMARY_PASS_D1_MAX (101) D1 queries. The candidates' own D1 statements are unstated.
+ *
+ * A PUBLICATION'S PROMOTION. One `/approve` call of a staged dataset copies for about 20 seconds or 2,000
+ * requests to S3 (`COPY_LIMITS` in `services/promotion-copy.ts`, a fifth of SUBREQUESTS_PER_INVOCATION,
+ * because the approval's gates and the steps after it run in the same invocation), and then answers for the
+ * CLI to call again. Its D1 statements are the approval's own and about ten more, plus one for every six parts
+ * of an object over 5 GiB, against D1_QUERIES_PER_INVOCATION (1,000).
  *
  * The table counts each statement once. The D1 guard (`lib/d1-guard.ts`) retries a read refused by a
  * transient condition, and every retry is one more D1 query against D1_QUERIES_PER_INVOCATION: a
