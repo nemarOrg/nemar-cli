@@ -29,7 +29,8 @@ import {
   policyByteSize,
 } from "../src/services/bucket-policy";
 import { checkLatePromotions, runPromotionLateCheck } from "../src/services/promotion";
-import { FIRST_CURSOR } from "../src/services/promotion-copy";
+import { COPY_LIMITS, FIRST_CURSOR } from "../src/services/promotion-copy";
+import { SINGLE_COPY_MAX_BYTES } from "../src/services/s3-object-copy";
 import { hashApiKey } from "../src/services/token";
 import type { Bindings } from "../src/types/bindings";
 import { CAPTURE_EMAIL, sendsTo, withMailCapture } from "./helpers/cloudflare-email";
@@ -908,6 +909,14 @@ describe("what is at the public root already", () => {
 });
 
 describe("a copy in parts", () => {
+  test("in production, one request copies no more than S3 answers for within a minute", () => {
+    // 4.8 GiB in one request took 89.6 s on nemar-dev.
+    const measuredBytesPerSecond = (4.8 * 1024 ** 3) / 89.6;
+    expect(COPY_LIMITS.singleCopyMaxBytes / measuredBytesPerSecond).toBeLessThan(60);
+    expect(COPY_LIMITS.partBytes).toBeLessThanOrEqual(COPY_LIMITS.singleCopyMaxBytes);
+    expect(COPY_LIMITS.singleCopyMaxBytes).toBeLessThanOrEqual(SINGLE_COPY_MAX_BYTES);
+  });
+
   const data = () => new Uint8Array(21 * MIB).fill(4);
 
   test("cut off between parts, it goes on from the parts that are done", async () => {

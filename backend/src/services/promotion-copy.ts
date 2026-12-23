@@ -51,7 +51,6 @@ import {
   type Replaces,
   S3CopyError,
   type S3Io,
-  SINGLE_COPY_MAX_BYTES,
   completeMultipartCopy,
   copyObject,
   copyPart,
@@ -92,18 +91,22 @@ export interface CopyLimits {
   requests: number;
   /** Requests under way at once: a Worker may hold six connections. */
   inFlight: number;
-  /** The largest object copied in one request. */
+  /** The largest object copied in one request; S3 takes at most SINGLE_COPY_MAX_BYTES. */
   singleCopyMaxBytes: number;
   /** The size of a part of a larger one. */
   partBytes: number;
 }
 
-/** A fifth of an invocation's requests: the publication's other steps run in the same one. */
+/**
+ * Requests are a fifth of an invocation's: the publication's other steps run in the same one.
+ * S3 answers a copy only when it is done. One request for 4.8 GiB took 89.6 s (measured on 2026-12-22), and
+ * the CLI and the network have to wait for it, so a copy over 2 GiB is made in parts.
+ */
 export const COPY_LIMITS: CopyLimits = {
   callMs: 20_000,
   requests: SUBREQUESTS_PER_INVOCATION / 5,
   inFlight: 6,
-  singleCopyMaxBytes: SINGLE_COPY_MAX_BYTES,
+  singleCopyMaxBytes: 2 * 1024 ** 3,
   partBytes: 512 * 1024 ** 2,
 };
 

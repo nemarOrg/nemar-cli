@@ -167,7 +167,7 @@
  * requests to S3 (`COPY_LIMITS` in `services/promotion-copy.ts`, a fifth of SUBREQUESTS_PER_INVOCATION,
  * because the approval's gates and the steps after it run in the same invocation), and then answers for the
  * CLI to call again. Its D1 statements are the approval's own and about ten more, plus one for every six parts
- * of an object over 5 GiB, against D1_QUERIES_PER_INVOCATION (1,000).
+ * of an object over 2 GiB, against D1_QUERIES_PER_INVOCATION (1,000).
  *
  * The table counts each statement once. The D1 guard (`lib/d1-guard.ts`) retries a read refused by a
  * transient condition, and every retry is one more D1 query against D1_QUERIES_PER_INVOCATION: a

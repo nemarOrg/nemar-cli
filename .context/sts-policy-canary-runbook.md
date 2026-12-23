@@ -452,7 +452,7 @@ With the credentials of the dev Worker's own user, as in section 4, because what
 
 ```bash
 infisical run --env=<dev> --path=<backend folder> -- \
-  bun run scripts/promotion-canary.ts --bucket nemar-dev --dataset xx099801 --large-gib 4.8 --execute
+  bun run scripts/promotion-canary.ts --bucket nemar-dev --dataset xx099801 --large-gib 2 --execute
 ```
 
 Unlike the session canary this one is started with every secret of that folder in its environment; it reads the two AWS variables, passes on only those, and prints none.
@@ -465,7 +465,7 @@ Expected: thirteen lines that end in `ok`, one line with the time of the large c
 | 2 | the reason names the step. HTTP 403 on a copy or a lock: the Worker's user lacks a permission the plan measured on 2026-12-21; read its policy again |
 | 3, 4 | Amazon does not state the SHA-256 or the MD5 the verification reads: do not turn the switch on; every such file would be refused |
 | 5 | Amazon gave a plain upload no CRC64NVME: files whose key holds no digest would be refused. Report it before the switch goes on |
-| 6 | the checksum of a copy in parts is not the whole file's: no file over 5 GiB could be published. Do not turn the switch on |
+| 6 | the checksum of a copy in parts is not the whole file's: no file over 2 GiB could be published. Do not turn the switch on |
 | 7 | published version files would lose their content type or metadata: do not turn the switch on |
 | 8 | something deleted a staged file: do not turn the switch on |
 | 9 | a corrupted copy is not refused: do not turn the switch on |
@@ -475,8 +475,9 @@ Expected: thirteen lines that end in `ok`, one line with the time of the large c
 | 13 | git-annex does not take the new place, or a stranger cannot read it there: do not turn the switch on |
 
 The time of the large copy is a measurement, not a check.
-A single request copies up to 5 GiB, and the CLI, the Worker and the network between them have to wait for it.
-If 4.8 GiB takes longer than about 60 seconds, lower `singleCopyMaxBytes` in `COPY_LIMITS` (`backend/src/services/promotion-copy.ts`), so that such files are copied in parts, before the switch goes on.
+A single request copies up to 2 GiB, and the CLI, the Worker and the network between them have to wait for it; a larger file is copied in parts.
+It was 5 GiB until 4.8 GiB took 89.6 seconds on `nemar-dev` on 2026-12-22.
+Time it with `--large-gib 2`; if that takes longer than about 60 seconds, lower `singleCopyMaxBytes` in `COPY_LIMITS` (`backend/src/services/promotion-copy.ts`), so that such files are copied in parts, before the switch goes on.
 
 ### 3. One publication on staging
 

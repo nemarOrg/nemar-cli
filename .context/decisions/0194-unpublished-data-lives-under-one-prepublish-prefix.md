@@ -107,7 +107,7 @@ Compaction has bought time twice and cannot fix this, because the policy still g
   The Worker may not read the tags an archive carries, and the publication's own version tag builds the zip.
   The row's archive state is cleared when it becomes `public`, and an archive job that fails in between is neither counted nor started again.
 - **An object that S3 states no comparable checksum for is refused**, by name, before it is copied.
-  That is a data file whose key holds no digest S3 can answer for (or one over 5 GiB, whose copy is made in parts) and whose staged object carries no full-object CRC64NVME.
+  That is a data file whose key holds no digest S3 can answer for (or one over 2 GiB, whose copy is made in parts; 5 GiB until 0.10.81) and whose staged object carries no full-object CRC64NVME.
   S3 adds that checksum to everything sent without another one, as git-annex sends it, so this needs a client that chose another.
 - **Our lock on a copy says that it was verified**, because only a verified version is locked; that is how a run that was cut off knows what is done.
   A copy of any other folder is compared with its source on every run.
