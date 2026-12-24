@@ -77,7 +77,8 @@ async function approve() {
 test("the CLI follows a publication in lanes to its end", async () => {
   for (let i = 0; i < 20; i++) w.stageData(text(`file number ${i}`));
   for (let i = 0; i < 6; i++) w.stageData(text("four"), `WORM-s4-m${i}--file${i}.edf`);
-  w.limits.lanes.waitMs = 20;
+  // An approval that waits for nothing: however fast the lanes are, it takes several.
+  w.limits.lanes.waitMs = 0;
   const running = w.queue.run(() => w.env(), 2);
   const { step, progress } = await approve();
   await running.stop();
@@ -204,7 +205,10 @@ test("publish status prints how far the copying is, and what to do when nobody w
   const config = mkdtempSync(join(tmpdir(), "nemar-lanes-cli-"));
   writeFileSync(
     join(config, "config.json"),
-    JSON.stringify({ activeAccount: "lanes", accounts: { lanes: { apiKey: ADMIN_KEY } } }),
+    JSON.stringify({
+      activeAccount: "lanes",
+      accounts: { lanes: { apiKey: ADMIN_KEY, apiUrl: process.env[API_URL_OVERRIDE_ENV] } },
+    }),
   );
   const print = async () => {
     const child = Bun.spawn(
