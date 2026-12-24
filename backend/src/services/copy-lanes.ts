@@ -309,13 +309,29 @@ async function takeTurn(env: Bindings, ref: LaneRef, budget: CallBudget): Promis
     changed: lane.changed,
     retries: lane.retries,
   });
+  const made = lane.lane === PLAN_LANE ? planOf(lane.cursor).closed + 1 : 0;
+  const fail = async (stop: LaneStop): Promise<Turn> => {
+    let how = "failed";
+    try {
+      const { stopped, tries } = await hold.release({ failed: stop });
+      if (!stop.retry || tries >= LANE_TRIES) {
+        how = "stopped";
+        return { kind: "stopped" };
+      }
+      const pause = TURN_PAUSE_SECONDS * 2 ** (tries - 1);
+      const delaySeconds = Math.ceil(about(Math.min(pause, TURN_LONGEST_PAUSE_SECONDS)));
+      return { kind: "again", stopped, made, delaySeconds };
+    } finally {
+      console.error(
+        `${TAG} ${lane.dataset_id}: ${lane.stage} lane ${lane.lane}, pass ${lane.pass}, ${how} at ${stop.phase}: ${stop.reason}`,
+      );
+    }
+  };
   if (lane.tries >= LANE_TRIES) {
     const reason = `its copying was cut off or failed ${lane.tries} times in a row`;
-    await hold.release({ failed: true, stop: stopFor(lane, new Error(reason)) });
-    return { kind: "stopped" };
+    return fail(stopFor(lane, new Error(reason)));
   }
 
-  const made = lane.lane === PLAN_LANE ? planOf(lane.cursor).closed + 1 : 0;
   const { source, destination } = promotionRoots(lane.dataset_id);
   const run = new CopyRun(
     s3OptionsFromEnv(env),
@@ -350,17 +366,8 @@ async function takeTurn(env: Bindings, ref: LaneRef, budget: CallBudget): Promis
     clearInterval(beat);
     const lost = err instanceof LaneLost || (err instanceof Error && err.cause instanceof LaneLost);
     if (lost) return { kind: "not-taken" };
-    const stop = stopFor(lane, err);
-    const final = !stop.retry || hold.failures >= LANE_TRIES;
-    console.error(
-      `${TAG} ${lane.dataset_id}: ${lane.stage} lane ${lane.lane}, pass ${lane.pass}, ${final ? "stopped" : "failed"} at ${stop.phase}: ${stop.reason}`,
-    );
     try {
-      const { stopped } = await hold.release({ failed: true, stop: final ? stop : undefined });
-      if (final) return { kind: "stopped" };
-      const pause = TURN_PAUSE_SECONDS * 2 ** (hold.failures - 1);
-      const delaySeconds = Math.ceil(about(Math.min(pause, TURN_LONGEST_PAUSE_SECONDS)));
-      return { kind: "again", stopped, made, delaySeconds };
+      return await fail(stopFor(lane, err));
     } catch (gone) {
       if (gone instanceof LaneLost) return { kind: "not-taken" };
       throw gone;

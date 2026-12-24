@@ -9,7 +9,7 @@
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { LANE_IN_FLIGHT, LANE_MESSAGE_RETRIES } from "../src/services/copy-lanes";
-import { MAX_STOPS } from "../src/services/copy-lanes-record";
+import { LANE_TRIES, MAX_STOPS } from "../src/services/copy-lanes-record";
 import { MAX_PASSES } from "../src/services/promotion-copy";
 import { interceptingD1, wrapD1 } from "./helpers/d1";
 import type { Waiting } from "./helpers/driven-queue";
@@ -169,6 +169,52 @@ describe("a stop that never passes", () => {
     w.s3.clearFaults();
     expectPublished(await w.publish());
   });
+
+  test.each([LANE_TRIES - 1, LANE_TRIES])(
+    "does not count a lane's %d failures from before the run was let go on, which a call still has in hand",
+    async (tries) => {
+      const keys = fill(6).sort();
+      const token = await toLanes();
+      w.db.run("UPDATE copy_lanes SET tries = ? WHERE lane > 0", [tries]);
+      w.s3.inject("CopyObject", { status: 403, code: "AccessDenied" });
+      // Lane 1 is at the end of its turn, and has not said so yet.
+      let release = () => {};
+      const goes = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let ending = false;
+      w.d1 = (d1) =>
+        interceptingD1(
+          d1,
+          () => {},
+          (statements) => {
+            if (!statements.some(({ sql }) => sql.includes("SET lease = NULL"))) return;
+            ending = true;
+            return goes;
+          },
+        );
+      const slow = w.queue.deliver(messageFor("objects"), w.env());
+      while (!ending) await Bun.sleep(1);
+      w.d1 = null;
+      // Another one stops the run, which is told, and let go on.
+      const other = w.lanes().find((l) => l.folder === "objects" && l.after_key !== null)?.lane;
+      const i = w.queue.waiting.findIndex((m) => bodyOf(m).lane === other);
+      await w.queue.deliver(w.queue.waiting.splice(i, 1)[0] as Waiting, w.env());
+      expect((await w.approve({ s3_promote_continuation_token: token })).status).toBe(500);
+      expect((await w.approve({ s3_promote_continuation_token: token })).body.hasMore).toBe(true);
+      w.queue.waiting.length = 0;
+      release();
+      expect(await slow).toBe("acked");
+      // A failure like any other: the first of a new row, and the lane is on the queue again.
+      expect(w.run()).toMatchObject({ stopped_at: null, stops: 1 });
+      expect(w.lanes().find((l) => l.lane === 1)).toMatchObject({ tries: 1, lease: null });
+      expect(w.queue.waiting.map((m) => bodyOf(m).lane)).toEqual([1]);
+      expect(at(`${TO}objects/${keys[0]}`)).toBeUndefined();
+      w.s3.clearFaults();
+      w.timePasses();
+      expectPublished(await w.publish());
+    },
+  );
 
   test("files that still change in the last pass there may be: that one stop is enough", async () => {
     fill(4);

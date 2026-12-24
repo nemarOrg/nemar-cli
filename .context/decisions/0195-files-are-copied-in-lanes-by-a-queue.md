@@ -72,7 +72,7 @@ The table and the queue are not only for publications: `copy_runs.kind` says wha
 - Four queues have to exist before a deploy that names them (`backend/wrangler-sccn.toml`).
 - A message that ends in the dead-letter queue is not looked at by anything: the run waits for the next approval, which sends its lanes again.
   It is told by the log line `[copy-lanes] message given up` and the reason `queue-give-up` of ADR 0151,
-  and `publish status` says when nobody has worked on a run for some minutes.
+  and `publish status` says when nobody has worked on the copy for some minutes; of the look before it and the lock step it says nothing.
 - A lane has five files or parts under way and not six:
   a Worker may hold six connections, and it is not established whether a D1 query waits behind them.
 - A turn makes 2,500 requests at most, so that its D1 queries stay under the 1,000 of one invocation (`backend/src/lib/invocation-budget.ts`).

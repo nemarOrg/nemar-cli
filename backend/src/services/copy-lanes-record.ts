@@ -321,11 +321,6 @@ export class LaneHold {
     return this.parts || this.at.after !== this.from;
   }
 
-  /** Turns in a row that will have failed when this one does. */
-  get failures(): number {
-    return (this.moved ? 0 : this.lane.tries) + 1;
-  }
-
   /** The first binds of a statement that sets {@link PROGRESS_SQL} of this lane. */
   private binds(at: LaneProgress = this.at) {
     const { run_id, lane, lease } = this.lane;
@@ -423,8 +418,10 @@ export class LaneHold {
   }
 
   /**
-   * End the turn: record how far it got and let the lane go. With `stop` the run stops too, once: of several the
-   * one with the lowest key is kept.
+   * End the turn: record how far it got and let the lane go. `failed` stops the run too when it does not pass by
+   * itself, or when it was the last of {@link LANE_TRIES} in a row, once: of several the one with the lowest key is
+   * kept. `tries` is how many have failed in a row by now. They are counted in the row, and not from what this call
+   * read when it took the lane: the run may have been let go on since, and then the lane has all of them anew.
    *
    * A turn that got anywhere ends the row of stops without progress. Not in the look before a promotion: that begins
    * again with the first file after a stop, so the way to where it stopped is no progress.
@@ -433,22 +430,23 @@ export class LaneHold {
    * a call that lets the run go on again sends every lane that is free, and this one is.
    */
   async release(
-    how: "done" | "more" | { failed: true; stop?: LaneStop },
-  ): Promise<{ stopped: boolean }> {
-    const failed = typeof how === "object";
-    const stop = failed ? how.stop : undefined;
+    how: "done" | "more" | { failed: LaneStop },
+  ): Promise<{ stopped: boolean; tries: number }> {
+    const stop = typeof how === "object" ? how.failed : undefined;
+    const failed = stop ? 1 : 0;
+    const moved = this.moved ? 1 : 0;
     // It may have copied a file and failed after that: then its pass is not one that found nothing to copy.
-    if (failed) this.at.changed += 1;
+    this.at.changed += failed;
     const { run_id, lane, lease } = this.lane;
     const mine =
       "EXISTS (SELECT 1 FROM copy_lanes l WHERE l.run_id = ?1 AND l.lane = ?2 AND l.lease = ?3)";
-    const [, , letGo, state] = await this.db.batch<{ stopped: number }>([
+    const [, , letGo, state] = await this.db.batch<{ stopped: number; tries: number }>([
       this.db
         .prepare(
           `UPDATE copy_runs SET stops = 0
             WHERE ?4 = 1 AND run_id = ?1 AND stage <> 'check' AND stops > 0 AND ${mine}`,
         )
-        .bind(run_id, lane, lease, this.moved ? 1 : 0),
+        .bind(run_id, lane, lease, moved),
       this.db
         .prepare(
           `UPDATE copy_runs AS r SET stopped_at = datetime('now'), stopped_phase = ?4, stopped_key = ?5,
@@ -456,6 +454,8 @@ export class LaneHold {
                   stops = r.stops + (r.stopped_at IS NULL)
             WHERE ?9 = 1 AND r.run_id = ?1 AND r.done_at IS NULL
               AND ${mine}
+              AND (?7 = 0 OR (SELECT l.tries * (?10 = 0) + 1 FROM copy_lanes l
+                               WHERE l.run_id = ?1 AND l.lane = ?2) >= ${LANE_TRIES})
               AND (r.stopped_at IS NULL OR (?5 IS NOT NULL AND (r.stopped_key IS NULL OR r.stopped_key > ?5)))`,
         )
         .bind(
@@ -467,23 +467,28 @@ export class LaneHold {
           stop?.reason ?? null,
           stop?.retry ? 1 : 0,
           stop?.needs ?? null,
-          stop ? 1 : 0,
+          failed,
+          moved,
         ),
       this.db
         .prepare(
           `UPDATE copy_lanes SET lease = NULL, lease_until = NULL, ${PROGRESS_SQL},
-                  tries = ?9, done_at = CASE WHEN ?10 = 1 THEN datetime('now') END
+                  tries = CASE WHEN ?9 = 1 THEN tries * (?11 = 0) + 1 ELSE 0 END,
+                  done_at = CASE WHEN ?10 = 1 THEN datetime('now') END
             WHERE ${HELD_SQL}`,
         )
-        .bind(...this.binds(), failed ? this.failures : 0, how === "done" ? 1 : 0),
+        .bind(...this.binds(), failed, how === "done" ? 1 : 0, moved),
       this.db
         .prepare(
-          "SELECT COUNT(*) = 0 AS stopped FROM copy_runs WHERE run_id = ? AND stopped_at IS NULL",
+          `SELECT COUNT(*) = 0 AS stopped,
+                  (SELECT tries FROM copy_lanes WHERE run_id = ?1 AND lane = ?2) AS tries
+             FROM copy_runs WHERE run_id = ?1 AND stopped_at IS NULL`,
         )
-        .bind(run_id),
+        .bind(run_id, lane),
     ]);
     if ((letGo?.meta.changes ?? 0) === 0) throw new LaneLost();
-    return { stopped: state?.results[0]?.stopped === 1 };
+    const after = state?.results[0];
+    return { stopped: after?.stopped === 1, tries: after?.tries ?? 0 };
   }
 }
 
