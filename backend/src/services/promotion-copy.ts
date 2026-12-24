@@ -288,6 +288,9 @@ export interface OldPlace {
 
 export const PROMOTION: MoveKind = { locks: true, which: "staged", place: "public storage" };
 
+/** Nothing under `prepublish/` is ever locked, and nothing of an unpublished dataset is. */
+export const MOVE: MoveKind = { locks: false, which: "stored", place: "the new storage" };
+
 /** What the copying needs. One per call. */
 export class CopyRun extends BoundedRun {
   constructor(
@@ -309,11 +312,27 @@ export class CopyRun extends BoundedRun {
   same(source: ListedObject, etag: string): void {
     this.compared.push({ name: source.key.slice(this.source.length), etag });
   }
-  /** Record them, before anything says how far the run got. */
-  async rememberCompared(): Promise<void> {
-    const files = this.compared;
-    this.compared = [];
-    if (this.old !== null && files.length > 0) await this.old.copies.remember(files);
+  private remembering: Promise<void> = Promise.resolve();
+  /**
+   * Record them, before anything says how far the run got. When it returns, every one of before it was called is
+   * recorded: a call under way is waited for, and what it could not record is recorded by the next.
+   */
+  rememberCompared(): Promise<void> {
+    const mine = this.remembering
+      .catch(() => {})
+      .then(async () => {
+        const files = this.compared;
+        this.compared = [];
+        if (this.old === null || files.length === 0) return;
+        try {
+          await this.old.copies.remember(files);
+        } catch (err) {
+          this.compared.push(...files);
+          throw err;
+        }
+      });
+    this.remembering = mine;
+    return mine;
   }
   /** Whether what is at the destination arrived at `<id>/` unseen, and may not be replaced. */
   async arrivedUnseen(source: ListedObject, present: ListedObject): Promise<boolean> {

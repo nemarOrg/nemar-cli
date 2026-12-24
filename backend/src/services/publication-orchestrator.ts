@@ -2288,7 +2288,13 @@ async function stepS3Lock(c: ApproveStepContext): Promise<RespondOutcome | undef
         c.s3LockFinalBatchCount = lanes.batch;
         await updateProgress("s3_lock");
         try {
-          await c.db.batch(forgetRunStatements(c.db, datasetId, { stage: "lock", now: "public" }));
+          await c.db.batch(
+            forgetRunStatements(c.db, datasetId, {
+              kind: "promotion",
+              stage: "lock",
+              now: "public",
+            }),
+          );
         } catch (err) {
           // The step is recorded as done, so nobody asks for these rows; the next run of the dataset replaces them.
           console.warn(`[publish] ${datasetId}: could not remove the rows of its lock step:`, err);

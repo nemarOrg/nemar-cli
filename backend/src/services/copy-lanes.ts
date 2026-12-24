@@ -16,12 +16,21 @@
  *
  * A message that comes twice, late or for a run that is over does no harm: it finds the lane done, held, or gone.
  *
+ * THE MOVE OF A PRIVATE DATASET (`dataset-migration.ts`) copies its files in the same way, as a run of another
+ * kind: {@link runOf} is what differs. The command that an administrator repeats is to it what an approval is to a
+ * publication, and "approval" below means either.
+ *
  * WHAT A PASS PROVES IS UNCHANGED. The run of a copy is over when every lane of one pass has found nothing to copy.
  *
  * Words that are logged or answered never hold a key; a {@link LaneStop} has it as a field.
  */
 
-import { annexMarkerKey, objectsPrefix, promotionRoots } from "../../../shared/storage-location.js";
+import {
+  annexMarkerKey,
+  migrationRoots,
+  objectsPrefix,
+  promotionRoots,
+} from "../../../shared/storage-location.js";
 import { SUBREQUESTS_PER_INVOCATION } from "../lib/invocation-budget.js";
 import { recordQueueMessageFailure } from "../middleware/server-errors.js";
 import type { Bindings } from "../types/bindings.js";
@@ -38,10 +47,12 @@ import {
   type LaneStop,
   MAX_STOPS,
   PLAN_LANE,
+  type RunKind,
   beginRun,
+  callOffMove,
   claimResend,
   endPass,
-  forgetRun,
+  forgetUnwanted,
   freeLanes,
   goOn,
   laneState,
@@ -53,11 +64,15 @@ import {
   takeLane,
 } from "./copy-lanes-record.js";
 import { testS3EndpointOverride } from "./environment.js";
+import { copiesOf } from "./migration-record.js";
+import { PrepublishNotPrivateError, assertPrepublishPrivate } from "./prepublish.js";
 import {
   COPY_LIMITS,
   type CopyLimits,
   CopyRun,
+  MOVE,
   PROMOTED_FOLDERS,
+  PROMOTION,
   type PromotedFolder,
   PromotionStop,
   checkRange,
@@ -297,17 +312,87 @@ function stopFor(lane: Lane, err: unknown): LaneStop {
   };
 }
 
-/** Take a lane for one turn and work on it as long as `budget` allows. */
-async function takeTurn(env: Bindings, ref: LaneRef, budget: CallBudget): Promise<Turn> {
+/**
+ * The copying of a lane's turn, by what its run is for: which way the files go, what a copy has to show, and what the
+ * dataset's row says for as long as a file at the destination may be replaced.
+ */
+function runOf(
+  env: Bindings,
+  { kind, dataset_id, run_id }: Lane,
+  hold: LaneHold,
+  limits: CopyLimits,
+): CopyRun {
+  const move = kind === "move";
+  const { source, destination } = move ? migrationRoots(dataset_id) : promotionRoots(dataset_id);
+  const location = move ? "migrating" : "promoting";
+  return new CopyRun(
+    s3OptionsFromEnv(env),
+    source,
+    destination,
+    hold.ledger(),
+    limits,
+    async () => {
+      const row = await env.DB.prepare(
+        "SELECT storage_location, visibility FROM datasets WHERE dataset_id = ?",
+      )
+        .bind(dataset_id)
+        .first<{ storage_location: string; visibility: string }>();
+      return row?.storage_location === location && (!move || row.visibility === "private");
+    },
+    move ? MOVE : PROMOTION,
+    move
+      ? {
+          copies: copiesOf(env.DB, dataset_id, run_id),
+          back: false,
+          kept: { count: 0, files: [] },
+        }
+      : null,
+  );
+}
+
+/**
+ * Private files are about to be written under `prepublish/`, by a call that nobody waits for and that may come long
+ * after the command that began the run: so it is proven private anew, as each call of the command does it.
+ */
+async function provePrivate(run: CopyRun): Promise<void> {
+  try {
+    await assertPrepublishPrivate(run.options);
+  } catch (err) {
+    if (!(err instanceof PrepublishNotPrivateError)) throw err;
+    throw new PromotionStop("objects", null, err.message, !err.exposed, err);
+  }
+}
+
+/**
+ * Take a lane for one turn and work on it as long as `budget` allows. `proven` when this call has just shown that the
+ * destination of a move is private.
+ */
+async function takeTurn(
+  env: Bindings,
+  ref: LaneRef,
+  budget: CallBudget,
+  proven: boolean,
+): Promise<Turn> {
   const { copy, lanes: limits } = limitsOf(env);
   const lane = await takeLane(env.DB, ref);
   if (lane === null) return { kind: "not-taken" };
-  const hold = new LaneHold(env.DB, lane, {
-    after: lane.cursor ?? lane.after_key,
-    objects: lane.objects,
-    bytes: lane.bytes,
-    changed: lane.changed,
-    retries: lane.retries,
+  const isMove = lane.kind === "move";
+  const hold = new LaneHold(
+    env.DB,
+    lane,
+    {
+      after: lane.cursor ?? lane.after_key,
+      objects: lane.objects,
+      bytes: lane.bytes,
+      changed: lane.changed,
+      retries: lane.retries,
+    },
+    isMove ? () => run.rememberCompared() : null,
+  );
+  const run = runOf(env, lane, hold, {
+    ...copy,
+    callMs: Math.max(0, budget.until - Date.now()),
+    requests: budget.requests,
   });
   if (lane.tries >= LANE_TRIES) {
     const reason = `its copying was cut off or failed ${lane.tries} times in a row`;
@@ -316,20 +401,6 @@ async function takeTurn(env: Bindings, ref: LaneRef, budget: CallBudget): Promis
   }
 
   const made = lane.lane === PLAN_LANE ? planOf(lane.cursor).closed + 1 : 0;
-  const { source, destination } = promotionRoots(lane.dataset_id);
-  const run = new CopyRun(
-    s3OptionsFromEnv(env),
-    source,
-    destination,
-    hold.ledger(),
-    { ...copy, callMs: Math.max(0, budget.until - Date.now()), requests: budget.requests },
-    async () => {
-      const row = await env.DB.prepare("SELECT storage_location FROM datasets WHERE dataset_id = ?")
-        .bind(lane.dataset_id)
-        .first<{ storage_location: string }>();
-      return row?.storage_location === "promoting";
-    },
-  );
   run.io.beforeWrite = () => hold.still();
   run.io.patience = patience(hold.at, limits.retryMs);
 
@@ -341,7 +412,17 @@ async function takeTurn(env: Bindings, ref: LaneRef, budget: CallBudget): Promis
         console.warn(`${TAG} ${lane.dataset_id}: a beat failed:`, err);
     });
   }, limits.beatMs);
+  // A lane that is lost: whoever calls a move off waits until each has ended, and by now nothing is under way here.
+  const lostIt = async (): Promise<Turn> => {
+    if (isMove) {
+      await hold.letGo().catch((err) => {
+        console.warn(`${TAG} ${lane.dataset_id}: a lost lane keeps its lease until it ends:`, err);
+      });
+    }
+    return { kind: "not-taken" };
+  };
   try {
+    if (isMove && !proven) await provePrivate(run);
     const done = await work(run, hold, limits);
     clearInterval(beat);
     const kind = done ? "done" : "more";
@@ -349,7 +430,7 @@ async function takeTurn(env: Bindings, ref: LaneRef, budget: CallBudget): Promis
   } catch (err) {
     clearInterval(beat);
     const lost = err instanceof LaneLost || (err instanceof Error && err.cause instanceof LaneLost);
-    if (lost) return { kind: "not-taken" };
+    if (lost) return lostIt();
     const stop = stopFor(lane, err);
     const final = !stop.retry || hold.failures >= LANE_TRIES;
     console.error(
@@ -362,7 +443,7 @@ async function takeTurn(env: Bindings, ref: LaneRef, budget: CallBudget): Promis
       const delaySeconds = Math.ceil(about(Math.min(pause, TURN_LONGEST_PAUSE_SECONDS)));
       return { kind: "again", stopped, made, delaySeconds };
     } catch (gone) {
-      if (gone instanceof LaneLost) return { kind: "not-taken" };
+      if (gone instanceof LaneLost) return lostIt();
       throw gone;
     }
   } finally {
@@ -426,7 +507,7 @@ async function endPassOf(env: Bindings, run: LaneRun): Promise<"ended" | "next" 
   const how = await endPass(env.DB, run);
   if (how !== null) {
     console.log(
-      `${TAG} ${run.dataset_id}: ${run.stage} pass ${run.pass} over: ${run.objects} files, ${run.bytes} bytes, ${run.changed} copied or changed, ${run.seconds} s, ${run.lanes} lanes, ${run.retries} retries${how === "ended" ? "; the last one" : ""}`,
+      `${TAG} ${run.dataset_id}: ${run.kind === "move" ? "move " : ""}${run.stage} pass ${run.pass} over: ${run.objects} files, ${run.bytes} bytes, ${run.changed} copied or changed, ${run.seconds} s, ${run.lanes} lanes, ${run.retries} retries${how === "ended" ? "; the last one" : ""}`,
     );
   }
   return how;
@@ -452,8 +533,8 @@ async function carryOn(
   }
   if (run?.run_id !== runId) return null;
   if (run.wanted === 0) {
-    // Denied, withdrawn or published by another way: nobody will ask for the result.
-    await forgetRun(env.DB, run);
+    // Denied, withdrawn, taken back, or published by another way: nobody will ask for the result.
+    await forgetUnwanted(env.DB, run);
     return null;
   }
   const going = run.done_at === null && run.stopped_at === null;
@@ -499,10 +580,8 @@ export async function handleCopyLaneMessage(
   };
   try {
     const { lanes: limits } = limitsOf(env);
-    const turn = await takeTurn(env, ref, {
-      until: Date.now() + limits.turnMs,
-      requests: limits.turnRequests,
-    });
+    const budget = { until: Date.now() + limits.turnMs, requests: limits.turnRequests };
+    const turn = await takeTurn(env, ref, budget, false);
     if (ref.lane === PLAN_LANE) {
       // The lanes a listing has made are sent after each turn of it, and not when it ends. All of them when a turn
       // may have ended without that: this message was delivered before, or it finds the listing done.
@@ -546,6 +625,8 @@ export async function handleCopyLaneMessage(
 export interface StageCall {
   env: Bindings;
   datasetId: string;
+  /** For a move, this call has proven that `prepublish/` is private. */
+  kind: RunKind;
   stage: LaneStage;
   /** The run's id, for a stage whose run has a record of its own; without it a new one is made up. */
   runId?: string;
@@ -615,7 +696,7 @@ async function workHere(
     }
     for (const lane of lanes) {
       if (spent(budget)) return false;
-      const turn = await takeTurn(env, lane, budget);
+      const turn = await takeTurn(env, lane, budget, true);
       if (turn.kind === "more" || turn.kind === "again") return true;
       if (turn.kind !== "done" || turn.stopped) return false;
     }
@@ -623,11 +704,11 @@ async function workHere(
 }
 
 /**
- * Go on with one stage of a dataset's publication, and say how it stands: begin its run or join the one that is
- * under way, see to it that somebody works on every lane, and wait a little for news.
+ * Go on with one stage of a dataset's publication, or with the copying of its move, and say how it stands: begin its
+ * run or join the one that is under way, see to it that somebody works on every lane, and wait a little for news.
  */
 export async function driveStage(call: StageCall): Promise<StageOutcome> {
-  const { env, datasetId, stage, budget } = call;
+  const { env, datasetId, kind, stage, budget } = call;
   const { lanes: limits } = limitsOf(env);
   const db = env.DB;
   const read = () => readRun(db, datasetId);
@@ -635,6 +716,7 @@ export async function driveStage(call: StageCall): Promise<StageOutcome> {
   let run = await read();
   const joins = (r: LaneRun | null): r is LaneRun =>
     r !== null &&
+    r.kind === kind &&
     r.stage === stage &&
     r.stale === 0 &&
     r.request_id === call.requestId &&
@@ -660,7 +742,7 @@ export async function driveStage(call: StageCall): Promise<StageOutcome> {
     // A check that found something begins again: what it stopped at has been sent again since, or something else.
     const runId = call.runId ?? crypto.randomUUID();
     const stops = joins(run) && !anew ? run.stops : 0;
-    const next = { datasetId, runId, stage, requestId: call.requestId, stops };
+    const next = { datasetId, runId, kind, stage, requestId: call.requestId, stops };
     await beginRun(db, next, run?.run_id ?? null);
   }
   run = await read();
@@ -677,7 +759,7 @@ export async function driveStage(call: StageCall): Promise<StageOutcome> {
     let gaveBack = false;
     if (run.planned === 0 && !spent(budget)) {
       const plan = { dataset_id: datasetId, run_id: runId, pass: run.pass, lane: PLAN_LANE };
-      const turn = await takeTurn(env, plan, budget);
+      const turn = await takeTurn(env, plan, budget, true);
       gaveBack = turn.kind !== "not-taken";
       run = await read();
     }
@@ -692,18 +774,35 @@ export async function driveStage(call: StageCall): Promise<StageOutcome> {
     run = await read();
     if (run?.run_id !== runId) return { kind: "gone" };
     if (run.wanted === 0) {
-      await forgetRun(db, run);
-      return { kind: "gone" };
+      // While lanes of a move that was called off are still at work, no other run of it is begun.
+      if ((await forgetUnwanted(db, run)) || Date.now() >= until) return { kind: "gone" };
+    } else {
+      const why = stopOf(run);
+      if (why !== null) return tell(run, why);
+      if (run.done_at !== null) {
+        return { kind: "done", runId, pass: run.pass, done: amounts(run).done };
+      }
+      // Every lane is done, and the call that did the last one was cut off before it could say so.
+      if (run.undone === 0) await carryOn(env, datasetId, runId);
+      else if (run.quiet === 1 && (await claimResend(db, run))) await sendLanes(env, run);
+      if (Date.now() >= until) return { kind: "more", runId, pass: run.pass, ...amounts(run) };
     }
-    const why = stopOf(run);
-    if (why !== null) return tell(run, why);
-    if (run.done_at !== null) {
-      return { kind: "done", runId, pass: run.pass, done: amounts(run).done };
-    }
-    // Every lane is done, and the call that did the last one was cut off before it could say so.
-    if (run.undone === 0) await carryOn(env, datasetId, runId);
-    else if (run.quiet === 1 && (await claimResend(db, run))) await sendLanes(env, run);
-    if (Date.now() >= until) return { kind: "more", runId, pass: run.pass, ...amounts(run) };
+    await new Promise((resolve) => setTimeout(resolve, limits.pollMs));
+  }
+}
+
+/**
+ * End the copying of a dataset's move, because it is to be taken back: call its run off, and wait a little until no
+ * lane is at work. How many still are; when it is none the run is forgotten. A lane finds out at its next beat, or
+ * with its next record, and writes nothing after that; one whose call is dead counts until its lease has run out.
+ */
+export async function endMoveLanes(env: Bindings, datasetId: string): Promise<number> {
+  const { lanes: limits } = limitsOf(env);
+  await callOffMove(env.DB, datasetId);
+  for (const until = Date.now() + limits.waitMs; ; ) {
+    const run = await readRun(env.DB, datasetId);
+    if (run === null || run.kind !== "move" || (await forgetUnwanted(env.DB, run))) return 0;
+    if (Date.now() >= until) return run.held;
     await new Promise((resolve) => setTimeout(resolve, limits.pollMs));
   }
 }

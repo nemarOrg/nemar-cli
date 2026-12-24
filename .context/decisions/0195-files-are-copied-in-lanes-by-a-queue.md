@@ -1,9 +1,9 @@
-# ADR 0195: A publication's files are copied in lanes, by the consumer of a queue
+# ADR 0195: Files are copied in lanes, by the consumer of a queue
 
 **Status:** proposed
 **Date:** 2026-12-24
 **Owner:** Seyed Yahya Shirazi
-**Amends:** ADR 0194 ("How a publication promotes": who copies the files, and when; what is proven of each file is unchanged)
+**Amends:** ADR 0194 ("How a publication promotes" and "How an existing private dataset is moved": who copies the files, and when; what is proven of each file is unchanged)
 
 ## Context
 
@@ -60,7 +60,30 @@ Forty datasets at once each kept that speed: the limit is one line of work per d
     A person who approves again has all three anew.
 11. **Without the queue's binding everything runs as before**, and a dataset that is no more than one lane's work is copied in the approval's own call.
 
-The table and the queue are not only for publications: `copy_runs.kind` says what a run is for, and the move of private datasets (ADR 0194, phase 5b) is to become a second kind.
+### The move of a private dataset
+
+The step that copies `<id>/` to `prepublish/<id>/` (ADR 0194, phase 5b) is a second kind of run, `move`, in the same tables and on the same queue.
+The three private datasets that are left are 6.6, 36.8 and 50.4 TB, and at the speed of one call the largest takes 30 hours.
+The command `nemar admin storage migrate` is to it what the approval is to a publication: it begins the run, waits up to ten seconds, reports in the fields of before, and does the end.
+
+12. **What a copy proves is the move's own.**
+    Nothing is locked, each file is compared with its source on every pass, what cannot be compared is refused, and each write is conditional.
+    Which old bytes have been at the new place (`dataset_migration_copies`) is recorded by the lane that copied or compared them, always before its row says that it is past them.
+13. **A lane works only while the row is `migrating`, the dataset private, and the record of the move the one the run was made for.**
+    So a run of a move and one of a publication cannot be taken for each other.
+    The command proves `prepublish/` private and holds the entry of `<id>/` before the first lane is sent, as before.
+    Each turn on the queue proves `prepublish/` private once more, because it can come long after the command:
+    without lanes no file was copied more than one call after that proof.
+14. **A rollback ends the lanes first.**
+    It calls the run off, after which no lane is taken or renewed, and changes nothing else until none is held.
+    A lane finds out at its next beat and then lets go; one whose call is dead counts until its lease has run out, two minutes at the most.
+    Until then the command answers that there is more to do.
+    A single copy that S3 is still making can end after that, under `prepublish/`, which is private.
+15. **The command's own lease on the move is two minutes long while the lanes copy**, and fifteen again for the end.
+    A command that was cut off does not stop the lanes, and the next one joins them.
+16. **Whoever runs the command is told once of what stopped the lanes**, also when nobody was waiting then; run again, it goes on.
+    Nothing asks again by itself after a stop, so there is no limit of stops.
+17. **Not in lanes:** the first check, the look for late files, the delete at the old place, and the way back.
 
 ## Consequences
 
@@ -89,5 +112,6 @@ The table and the queue are not only for publications: `copy_runs.kind` says wha
 
 - #3343; `.context/plans/prepublish/fast-copy.md` (the plan and the measurements).
 - `backend/test/copy-lanes.test.ts`, `backend/test/copy-lanes-approval.test.ts` and `backend/test/copy-lanes-endings.test.ts`: a call cut off before each of its writes, messages doubled and out of order, two calls that end a pass at the same moment, and a stop that never passes.
+- `backend/test/copy-lanes-move.test.ts` and `test/storage-migrate-lanes-cli.test.ts`: the move of a private dataset, with a check after every request that no stranger could read a file of it.
 - Not measured yet: the speed on Amazon and on Cloudflare's queue.
   The canary of the plan (100,000 small files and several of 4 to 5 GiB) comes before the release.

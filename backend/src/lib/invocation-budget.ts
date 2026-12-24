@@ -178,7 +178,8 @@
  * HEAD of both), and five when it has the same (a HEAD of both before the copy too). So the worst case is
  * 2,500 / 3 + 5 = 839 for the files and at most 40 besides, in a turn of 15 minutes: about 880 of
  * D1_QUERIES_PER_INVOCATION (1,000). An object over 5 GiB costs one query for every five parts and four besides, but
- * there is time for only a few of those in a turn.
+ * there is time for only a few of those in a turn. A turn of a private dataset's move also records the files it has
+ * copied or compared, one query for each 500, each time it says how far it is.
  *
  * The table counts each statement once. The D1 guard (`lib/d1-guard.ts`) retries a read refused by a
  * transient condition, and every retry is one more D1 query against D1_QUERIES_PER_INVOCATION: a

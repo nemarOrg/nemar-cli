@@ -399,7 +399,11 @@ async function beginPromotion(db: D1Database, datasetId: string): Promise<void> 
       .bind(datasetId),
     db.prepare(BEGIN_RECORD_SQL).bind(datasetId, 0),
     // The look at its files has been used; the copying begins a run of its own.
-    ...forgetRunStatements(db, datasetId, { stage: "check", now: "promoting" }),
+    ...forgetRunStatements(db, datasetId, {
+      kind: "promotion",
+      stage: "check",
+      now: "promoting",
+    }),
   ]);
 }
 
@@ -466,7 +470,7 @@ async function finishPromotion(
           WHERE dataset_id = ? AND finished_at IS NULL AND changes() > 0`,
       )
       .bind(datasetId),
-    ...forgetRunStatements(db, datasetId, { stage: "copy", now: "public" }),
+    ...forgetRunStatements(db, datasetId, { kind: "promotion", stage: "copy", now: "public" }),
   ]);
   if ((changed?.meta.changes ?? 0) > 0) return true;
   return (await readPlace(db, datasetId))?.location === "public";
@@ -600,6 +604,7 @@ async function checkInLanes(
   const checked = await driveStage({
     env,
     datasetId,
+    kind: "promotion",
     stage: "check",
     requestId,
     follows: from?.run ?? null,
@@ -724,6 +729,7 @@ export async function promoteForApproval(args: PromotionArgs): Promise<Promotion
       const moved = await driveStage({
         env,
         datasetId,
+        kind: "promotion",
         stage: "copy",
         runId,
         requestId: null,
@@ -861,6 +867,7 @@ export async function lockAfterPromotion({
   const call: StageCall = {
     env,
     datasetId,
+    kind: "promotion",
     stage: "lock",
     requestId,
     follows,

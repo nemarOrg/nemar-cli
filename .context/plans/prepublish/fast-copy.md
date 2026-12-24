@@ -65,3 +65,26 @@ Targeted tests and the quick gates only.
 
 - The four queues have to exist before a deploy that names them.
 - A canary on `nemar-dev` with 100,000 small files and several of 4 to 5 GiB, cut off and resumed, both within the goal (extend `scripts/promotion-canary.ts`; the lead runs it).
+
+## Part B in detail (lead, 2026-12-24)
+
+What it is for: the three private datasets that are left are 6.6, 36.8 and 50.4 TB, nearly all of it in files over 5 GiB.
+One call at a time copies about 470 MB a second, so the largest takes 30 hours; 32 lanes make it about an hour.
+Only the step that copies is slow for them, so only that step goes into lanes.
+
+1. **`copyThere` runs in lanes**, as a run of kind `move` in the tables and on the queue of Part A.
+   The call that `nemar admin storage migrate` repeats plans, sends, waits up to 10 s and reports, with the answers of today (`state: "more"`, step `copy`), so CLI 0.10.80 works.
+2. **What a copy proves is the move's own, unchanged:** nothing is locked, every copy is compared with its source on every pass, a source that carries a lock or that S3 states nothing comparable for is refused, writes at the destination are conditional, and each settled file is remembered in `dataset_migration_copies`.
+3. **Order, unchanged:** the policy entry held and `prepublish/` proven private before the first lane is sent; the marker; the lanes; the uncovered check; the git-annex branch; the row to `prepublish`.
+   A lane runs only while the row is `migrating` and the move's record is the one it was made for.
+   A rollback asked for during the copy ends the run at the lanes' next turn, before anything is taken back.
+4. **The move's lease** guards the calls of the command, a lane's lease guards the lane.
+   A command that is cut off does not stop the lanes, and the next command joins the run.
+   A call that ends normally gives the move's lease back, as today; one that is cut off must not make the operator wait 15 minutes for a run that goes on without it.
+5. **A finished run goes stale** as a publication's does: one more pass when it ended more than 10 minutes ago.
+6. **`clear`:** the recorded place on GitHub is read once a call and not for every 50 files.
+   It is read again when a call begins, before its first delete; a call lasts about twenty seconds.
+   Nothing else of `clear` changes, and it stays in one lane.
+7. **Not in lanes:** the first check, the look for late files, the way back.
+
+Tests, besides those of Part A for the engine: a move in lanes end to end with an object over the single-copy size in two lanes at once; a private file is never readable at a place the policy leaves open; a rollback asked for during the copy; a cut-off command; a changed and a corrupted file in one lane; `clear` asks GitHub once a call, and still stops when the branch names the old place at the start of the next call; no queue binding; CLI 0.10.80.

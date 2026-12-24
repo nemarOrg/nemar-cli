@@ -9,7 +9,13 @@
 
 import type { StorageLocation } from "../../../shared/storage-location.js";
 import { OPEN_REQUEST_STATUSES_SQL } from "./approval-dispatch.js";
-import { MAX_PASSES, type MultipartCopy, type MultipartLedger } from "./promotion-copy.js";
+import {
+  MAX_PASSES,
+  MOVE,
+  type MultipartCopy,
+  type MultipartLedger,
+  PROMOTION,
+} from "./promotion-copy.js";
 
 /**
  * How long a lane is held by a call that says nothing more. A call renews it while it works, also while it waits
@@ -46,15 +52,21 @@ export const PLAN_LANE = 0;
 
 export type LaneStage = "check" | "copy" | "lock";
 
+/** What a run is for: a publication, or the move of a private dataset to `prepublish/`. */
+export type RunKind = "promotion" | "move";
+
 /**
  * Over a `copy_runs r`: what it is for is still wanted. The row of the dataset is where the stage needs it, and the
- * publication request a check is for has not been denied or withdrawn.
+ * publication request a check is for has not been denied or withdrawn. A move's run is the one that its record names,
+ * and nobody has asked to take the move back.
  */
 const WANTED_SQL = `EXISTS (SELECT 1 FROM datasets d WHERE d.dataset_id = r.dataset_id AND CASE r.kind || ' ' || r.stage
     WHEN 'promotion check' THEN d.storage_location = 'prepublish' AND EXISTS (SELECT 1 FROM publication_requests q
       WHERE q.id = r.request_id AND q.status IN ${OPEN_REQUEST_STATUSES_SQL})
     WHEN 'promotion copy' THEN d.storage_location = 'promoting'
     WHEN 'promotion lock' THEN d.storage_location = 'public'
+    WHEN 'move copy' THEN r.called_off_at IS NULL AND d.storage_location = 'migrating' AND d.visibility = 'private'
+      AND EXISTS (SELECT 1 FROM dataset_migrations m WHERE m.dataset_id = r.dataset_id AND m.run_id = r.run_id)
     ELSE 0 END)`;
 
 /** Over an unfinished `copy_runs` with run `?1`: every lane of it is done. */
@@ -71,6 +83,8 @@ export interface Lane {
   run_id: string;
   lane: number;
   dataset_id: string;
+  /** Its run's. */
+  kind: RunKind;
   stage: LaneStage;
   pass: number;
   folder: string;
@@ -103,6 +117,7 @@ export interface LaneStop {
 export interface LaneRun {
   dataset_id: string;
   run_id: string;
+  kind: RunKind;
   stage: LaneStage;
   request_id: number | null;
   pass: number;
@@ -188,6 +203,7 @@ export async function beginRun(
   run: {
     datasetId: string;
     runId: string;
+    kind: RunKind;
     stage: LaneStage;
     requestId: number | null;
     stops: number;
@@ -198,14 +214,23 @@ export async function beginRun(
     db
       .prepare(
         `INSERT INTO copy_runs (dataset_id, run_id, kind, stage, request_id, started_at, pass_started_at, stops)
-         VALUES (?1, ?2, 'promotion', ?3, ?4, datetime('now'), datetime('now'), ?6)
+         VALUES (?1, ?2, ?7, ?3, ?4, datetime('now'), datetime('now'), ?6)
          ON CONFLICT (dataset_id) DO UPDATE SET run_id = excluded.run_id, kind = excluded.kind,
            stage = excluded.stage, request_id = excluded.request_id, pass = 1,
            started_at = excluded.started_at, pass_started_at = excluded.pass_started_at,
-           sent_at = NULL, done_at = NULL, stops = excluded.stops, ${NOT_STOPPED_SQL}
+           sent_at = NULL, done_at = NULL, called_off_at = NULL, stops = excluded.stops,
+           ${NOT_STOPPED_SQL}
           WHERE copy_runs.run_id = ?5 AND copy_runs.run_id <> excluded.run_id`,
       )
-      .bind(run.datasetId, run.runId, run.stage, run.requestId, replacing ?? "", run.stops),
+      .bind(
+        run.datasetId,
+        run.runId,
+        run.stage,
+        run.requestId,
+        replacing ?? "",
+        run.stops,
+        run.kind,
+      ),
     db
       .prepare(
         `DELETE FROM copy_lanes WHERE dataset_id = ?1
@@ -223,16 +248,17 @@ export async function beginRun(
 
 /**
  * The statements that forget a dataset's run: the last ones of a batch that deletes the dataset, or of one that uses
- * the run's result. For the second, `used` says of which stage, and what the dataset's row says after it.
+ * the run's result. For the second, `used` says of which kind and stage, and what the dataset's row says after it.
  */
 export function forgetRunStatements(
   db: D1Database,
   datasetId: string,
-  used?: { stage: LaneStage; now: StorageLocation },
+  used?: { kind: RunKind; stage: LaneStage; now: StorageLocation },
 ): D1PreparedStatement[] {
   const when = used
     ? `EXISTS (SELECT 1 FROM copy_runs r JOIN datasets d ON d.dataset_id = r.dataset_id
-        WHERE r.dataset_id = ?1 AND r.stage = '${used.stage}' AND d.storage_location = '${used.now}')`
+        WHERE r.dataset_id = ?1 AND r.kind = '${used.kind}' AND r.stage = '${used.stage}'
+          AND d.storage_location = '${used.now}')`
     : "1";
   return ["copy_lanes", "copy_runs"].map((table) =>
     db.prepare(`DELETE FROM ${table} WHERE dataset_id = ?1 AND ${when}`).bind(datasetId),
@@ -246,6 +272,27 @@ export async function forgetRun(db: D1Database, run: Pick<LaneRun, "run_id">): P
       db.prepare(`DELETE FROM ${table} WHERE run_id = ?`).bind(run.run_id),
     ),
   );
+}
+
+/**
+ * Forget a run that is not wanted any more. Not that of a move while a lane of it is held: whoever takes the move
+ * back waits for that one, and has to see it. False then.
+ */
+export async function forgetUnwanted(db: D1Database, run: LaneRun): Promise<boolean> {
+  if (run.kind === "move" && run.held > 0) return false;
+  await forgetRun(db, run);
+  return true;
+}
+
+/** Call off the run of a dataset's move, if there is one: no lane of it is taken or renewed after this. */
+export async function callOffMove(db: D1Database, datasetId: string): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE copy_runs SET called_off_at = datetime('now')
+        WHERE dataset_id = ? AND kind = 'move' AND called_off_at IS NULL`,
+    )
+    .bind(datasetId)
+    .run();
 }
 
 // --- One lane, by the call that holds it ------------------------------------------------------------
@@ -285,7 +332,7 @@ export async function takeLane(db: D1Database, ref: LaneRef): Promise<Lane | nul
           AND (lease IS NULL OR lease_until <= datetime('now'))
           AND ${RUNNING_SQL}
           AND NOT EXISTS (SELECT 1 FROM copy_runs r WHERE r.run_id = ?1 AND r.stopped_at IS NOT NULL)
-        RETURNING *`,
+        RETURNING *, (SELECT r.kind FROM copy_runs r WHERE r.run_id = ?1) AS kind`,
     )
     .bind(ref.run_id, ref.lane, ref.pass, crypto.randomUUID())
     .first<Lane>();
@@ -312,6 +359,8 @@ export class LaneHold {
     readonly lane: Lane,
     /** Moved along by the work; read here whenever the row is written. */
     readonly at: LaneProgress,
+    /** Records what was done to the files, for a run that keeps that: before its row says how far the lane is. */
+    private readonly first: (() => Promise<void>) | null = null,
   ) {
     this.from = at.after;
   }
@@ -336,12 +385,15 @@ export class LaneHold {
   /** Renew the lease and record how far the work is, if the lane is still this call's; {@link LaneLost} if not. */
   async check(): Promise<void> {
     const now = Date.now();
+    // As it is now: what is settled while `first` is waited for is not recorded by it.
+    const binds = this.binds();
+    if (this.first) await this.first();
     await this.own(
       this.db
         .prepare(
           `UPDATE copy_lanes SET lease_until = ${LEASE_SQL}, ${PROGRESS_SQL} WHERE ${HELD_SQL} AND ${RUNNING_SQL}`,
         )
-        .bind(...this.binds()),
+        .bind(...binds),
     );
     this.sureSince = now;
   }
@@ -435,6 +487,7 @@ export class LaneHold {
   async release(
     how: "done" | "more" | { failed: true; stop?: LaneStop },
   ): Promise<{ stopped: boolean }> {
+    if (this.first) await this.first();
     const failed = typeof how === "object";
     const stop = failed ? how.stop : undefined;
     // It may have copied a file and failed after that: then its pass is not one that found nothing to copy.
@@ -484,6 +537,19 @@ export class LaneHold {
     ]);
     if ((letGo?.meta.changes ?? 0) === 0) throw new LaneLost();
     return { stopped: state?.results[0]?.stopped === 1 };
+  }
+
+  /**
+   * Let go of a lane that is lost, if it is not another call's by now, when the last write of this one has ended.
+   * What it copied and did not record counts as it does for a call that was cut off.
+   */
+  async letGo(): Promise<void> {
+    await this.db
+      .prepare(
+        `UPDATE copy_lanes SET lease = NULL, lease_until = NULL, changed = changed + 1 WHERE ${HELD_SQL}`,
+      )
+      .bind(this.lane.run_id, this.lane.lane, this.lane.lease)
+      .run();
   }
 }
 
@@ -553,20 +619,25 @@ export async function endPass(db: D1Database, run: LaneRun): Promise<"ended" | "
     db
       .prepare(`UPDATE copy_runs SET done_at = datetime('now') WHERE ${open} AND NOT (${copied})`)
       .bind(run.run_id, run.pass),
-    db
-      .prepare(
-        `UPDATE dataset_promotions SET copy_seconds =
+    ...(run.kind === "promotion"
+      ? [
+          db
+            .prepare(
+              `UPDATE dataset_promotions SET copy_seconds =
                 (SELECT strftime('%s', r.done_at) - strftime('%s', r.started_at) FROM copy_runs r WHERE r.run_id = ?1)
           WHERE run_id = ?1 AND copy_seconds IS NULL AND changes() > 0`,
-      )
-      .bind(run.run_id),
+            )
+            .bind(run.run_id),
+        ]
+      : []),
   ]);
   if ((ended?.meta.changes ?? 0) > 0) return "ended";
   if (run.pass >= MAX_PASSES) {
+    const { which } = run.kind === "move" ? MOVE : PROMOTION;
     await db
       .prepare(
         `UPDATE copy_runs SET stopped_at = datetime('now'), stopped_phase = 'objects', stopped_retry = 1,
-                stopped_reason = 'the staged files keep changing', stops = ${MAX_STOPS}
+                stopped_reason = 'the ${which} files keep changing', stops = ${MAX_STOPS}
           WHERE ${open} AND ${copied}`,
       )
       .bind(run.run_id, run.pass)
