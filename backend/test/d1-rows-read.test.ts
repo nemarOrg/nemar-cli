@@ -12,11 +12,12 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { IMPORTER_HOLD_PREFIX, importerHeld } from "../src/services/import-auto-ack";
 import { runImportRecovery } from "../src/services/import-recovery";
 import { sweepHeldImports } from "../src/services/import-release";
-import { copiesOf, forgetCopies, readCandidate } from "../src/services/migration-record";
+import { beginMove, copiesOf, forgetCopies, readCandidate } from "../src/services/migration-record";
 import {
   PUBLISH_METRICS_MIRRORS_SQL,
   PUBLISH_METRICS_SOURCE_ROWS_SQL,
 } from "../src/services/publish-metrics";
+import { unpublishDataset } from "../src/services/unpublish";
 import type { Bindings } from "../src/types/bindings";
 import { freshDb, interceptingD1, realD1 } from "./helpers/d1";
 
@@ -160,6 +161,18 @@ describe("requests of one dataset with one status", () => {
     expect(rows).toMatchObject(expected as object[]);
     expect(rows).toHaveLength(expected.length);
   });
+
+  test("the live requests of a dataset that is unpublished", async () => {
+    const sql = await sentBy("unpublished_at IS NULL", (d1) =>
+      unpublishDataset(production(d1), "on000001", "a reason"),
+    );
+    expect(planOf(sql)).toEqual([
+      "SEARCH publication_requests USING INDEX idx_pub_req_dataset (dataset_id=?)",
+    ]);
+    const before = sql.replace("+status", "status");
+    expect(planOf(before).join()).toContain("idx_pub_req_status");
+    expect(db.query(sql).all("on000001")).toEqual(db.query(before).all("on000001"));
+  });
 });
 
 describe("the copies a move has named", () => {
@@ -202,6 +215,19 @@ describe("the copies a move has named", () => {
       { dataset_id: "on000002", n: 2 },
     ]);
     if (changed) expect(forgotten?.meta.changes).toBe(2);
+    expect(planOf(sent)).toContain("SEARCH dataset_migration_copies USING PRIMARY KEY (run_id=?)");
+  });
+
+  test("are found by the run when a move begins again after it was taken back", async () => {
+    let sent = "";
+    const watched = interceptingD1(
+      realD1(db),
+      () => {},
+      (batch) => {
+        sent = batch.find(({ sql }) => sql.includes("rolled_back_at IS NOT NULL"))?.sql ?? "";
+      },
+    );
+    await beginMove(watched, { userId: 900 }, "on000002", null);
     expect(planOf(sent)).toContain("SEARCH dataset_migration_copies USING PRIMARY KEY (run_id=?)");
   });
 });
