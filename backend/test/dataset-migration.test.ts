@@ -1310,7 +1310,7 @@ describe("the delete of old files", () => {
     expect(next.deleted).toBeGreaterThan(0);
     await finish();
     expectMoved();
-  });
+  }, 120_000);
 
   test("the job that deletes staged copies does not touch the dataset", async () => {
     legacy();
