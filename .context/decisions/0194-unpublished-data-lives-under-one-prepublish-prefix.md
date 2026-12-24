@@ -3,6 +3,7 @@
 **Status:** accepted
 **Date:** 2026-12-21
 **Owner:** Seyed Yahya Shirazi
+**Amended by:** [ADR 0195](0195-files-are-copied-in-lanes-by-a-queue.md) (a publication's files are copied by the consumer of a queue, many ranges of keys at a time, and not by the approval's own calls)
 **Supersedes:** the growth model of ADR 0145 (one bucket-policy entry per private dataset); its compaction stays for the exception list
 
 Direction set by the owner on 2026-12-19 and 2026-12-21; accepted on 2026-12-22, when the owner merged the epic into `dev` (#3334).
@@ -80,14 +81,16 @@ Compaction has bought time twice and cannot fix this, because the policy still g
 ## How a publication promotes (phase 4)
 
 - `s3_promote` is the approval's first step that changes something, after the gates and before `s3_public_read`.
-  It runs in calls of about twenty seconds that the CLI repeats, so a large dataset takes hours and may be stopped at any point; the same approval goes on.
+  The files are copied in lanes by the consumer of a queue, and the approval's calls, which the CLI repeats, wait and report (ADR 0195).
+  So the copying goes on when the terminal is closed, and the same approval ends the promotion.
+  Without the queue the approval copies them itself, in calls of about twenty seconds.
 - **The row is the lock.**
   It goes to `promoting` before the first copy and to `public` after the last check, each in one conditional update.
   Meanwhile nothing is written to the staged storage (409 `promotion_running`), and every reader goes on reading it.
 - **Everything that can be known is asked before the row changes**, because from then on the request cannot be denied and nothing can be uploaded.
   The prefix is proven private, the destination holds nothing but what an earlier run copied (another git-annex marker included), the staged storage holds no folder a promotion does not know, the policy has room where an entry is needed, and origin's git-annex branch is one the new place can be recorded on.
   Then every data file is looked at: it has the size its key declares, and S3 states a checksum its copy can be compared with.
-  A large dataset takes several calls for that, and each leaves the row `prepublish` and the request deniable.
+  A large dataset takes several calls for that, or is looked at in lanes (ADR 0195); either way the row stays `prepublish` and the request deniable, and a denial ends the look.
 - **A staged file under a name nobody stores a file under is refused**, by name, before the row changes and in every folder.
   S3 takes a name as it is written, and a request's path is resolved first, so a name with `.` or `..` in place of a folder is never put into a request: not for a copy, a lock, a delete or a look.
   Under `objects/` a name has to be a git-annex key, a chunk of one, or the marker.
