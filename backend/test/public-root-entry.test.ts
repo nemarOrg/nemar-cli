@@ -113,6 +113,11 @@ const COMPARED: Record<string, Array<[comparison: string, moving: string]>> = {
   "backend/src/services/archive-retry.ts": [
     ["IN ('public', 'prepublish')", "left out: its archive job would refuse to write"],
   ],
+  "backend/src/services/copy-lanes-record.ts": [
+    ["= 'prepublish'", "no look before a promotion: its lanes end, and their run is forgotten"],
+    ["= 'promoting'", "no copying of a promotion goes on"],
+    ["= 'public'", "no lock step after a promotion goes on"],
+  ],
   "backend/src/services/dataset-migration.ts": [
     ["= 'migrating'", "the copy is done: to prepublish, by the call that holds it"],
     ["= 'prepublish'", "of the decade: neither waits for its entry alone"],
