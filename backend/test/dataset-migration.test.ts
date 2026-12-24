@@ -1482,6 +1482,7 @@ describe("moved, and then published", () => {
       repoName: ID,
       pat: "standin",
       approverId: 1,
+      requestId: 0,
       continuation: undefined,
       onStart,
     });

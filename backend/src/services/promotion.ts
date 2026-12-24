@@ -16,7 +16,9 @@
  *     several calls when the dataset is large.
  *  2. The row to `promoting`.
  *  3. The entry that keeps `<id>/nemar-derivatives/` private, for a dataset whose license asks for it.
- *  4. The git-annex marker, then the files, until a pass over the source finds nothing new.
+ *  4. The git-annex marker, then the files, until a pass over the source finds nothing new. With a queue bound
+ *     that is done in lanes, many at a time, by calls of their own (`copy-lanes.ts`, ADR 0195), as is the look at
+ *     every file in step 1; without one, by the approval's own calls. What is done to a file is the same code.
  *  5. The new place on origin's git-annex branch, before the row says so: a client that reads the row finds
  *     the branch agreeing with it.
  *  6. The row to `public`.
@@ -51,6 +53,14 @@ import {
   MAX_BUCKET_POLICY_BYTES,
   isDerivativeCarveOutTier,
 } from "./bucket-policy.js";
+import { forgetRun, forgetRunStatements, readRun } from "./copy-lanes-record.js";
+import {
+  type CallBudget,
+  type StageCall,
+  type StageOutcome,
+  callBudget,
+  driveStage,
+} from "./copy-lanes.js";
 import { isNonProductionEnv, testS3EndpointOverride } from "./environment.js";
 import {
   PrepublishNotPrivateError,
@@ -108,6 +118,7 @@ interface Continuation {
 interface CheckContinuation {
   checking: string;
   cursor: CheckCursor;
+  run?: string;
 }
 
 const count = z.number().int().nonnegative();
@@ -127,6 +138,8 @@ const continuationSchema = z.object({
 export const checkContinuationSchema = z.object({
   checking: z.string(),
   cursor: z.object({ after: z.string().nullable(), objects: count, bytes: count }),
+  /** The run of the check, when it is done in lanes. */
+  run: z.string().optional(),
 });
 
 export const encodeContinuation = (value: Continuation | CheckContinuation): string =>
@@ -179,6 +192,8 @@ export interface PromotionArgs {
   pat: string;
   /** Who the promotion is recorded as approved by. */
   approverId: number;
+  /** The publication request that is approved: when it is denied, the look at its files ends. */
+  requestId: number;
   continuation: string | undefined;
   /** Called when nothing stands in the way, before the first change. */
   onStart: () => Promise<void>;
@@ -383,6 +398,8 @@ async function beginPromotion(db: D1Database, datasetId: string): Promise<void> 
       )
       .bind(datasetId),
     db.prepare(BEGIN_RECORD_SQL).bind(datasetId, 0),
+    // The look at its files has been used; the copying begins a run of its own.
+    ...forgetRunStatements(db, datasetId, { stage: "check", now: "promoting" }),
   ]);
 }
 
@@ -444,10 +461,12 @@ async function finishPromotion(
       .prepare(
         `UPDATE dataset_promotions
             SET finished_at = datetime('now'), multipart = NULL,
+                copy_seconds = COALESCE(copy_seconds, strftime('%s', 'now') - strftime('%s', started_at)),
                 stopped_at = NULL, stopped_phase = NULL, stopped_key = NULL, stopped_reason = NULL
           WHERE dataset_id = ? AND finished_at IS NULL AND changes() > 0`,
       )
       .bind(datasetId),
+    ...forgetRunStatements(db, datasetId, { stage: "copy", now: "public" }),
   ]);
   if ((changed?.meta.changes ?? 0) > 0) return true;
   return (await readPlace(db, datasetId))?.location === "public";
@@ -489,9 +508,16 @@ export interface PromotionStatus {
   phase: string | null;
   key: string | null;
   reason: string | null;
+  /** How far it is, when its files are copied in lanes: the pass, what is done, and of how much once that is known. */
+  pass: number | null;
+  done: { objects: number; bytes: number } | null;
+  total: { objects: number; bytes: number } | null;
 }
 
-/** The promotion of a dataset that is being moved, or null for any other. */
+/**
+ * The promotion of a dataset that is being moved, or null for any other. The lanes may have stopped, or gone on,
+ * since an approval last said how it stands, so what their run says comes first.
+ */
 export async function promotionStatus(
   db: D1Database,
   datasetId: string,
@@ -505,11 +531,18 @@ export async function promotionStatus(
     .bind(datasetId)
     .first<PromotionRow>();
   if (row === null) return null;
+  const run = await readRun(db, datasetId);
+  const lanes = run?.run_id === row.run_id ? run : null;
+  const stopped = lanes !== null && lanes.done_at === null ? lanes : row;
   return {
-    state: row.stopped_phase === null ? "running" : "stopped",
-    phase: row.stopped_phase,
-    key: row.stopped_key,
-    reason: row.stopped_reason,
+    state: stopped.stopped_phase === null ? "running" : "stopped",
+    phase: stopped.stopped_phase,
+    key: stopped.stopped_key,
+    reason: stopped.stopped_reason,
+    pass: lanes?.pass ?? null,
+    done: lanes && { objects: lanes.objects, bytes: lanes.bytes },
+    total:
+      lanes?.planned === 1 ? { objects: lanes.planned_objects, bytes: lanes.planned_bytes } : null,
   };
 }
 
@@ -523,6 +556,46 @@ const PHASE_WORDS: Record<string, string> = {
   "git-annex": "recording the new place on its git-annex branch",
   finish: "recording that it is done",
 };
+
+/** The error that a run of lanes was stopped by, as the approval's own copying would have thrown it. */
+const stopOfLanes = ({ stop }: Extract<StageOutcome, { kind: "stopped" }>): PromotionStop =>
+  new PromotionStop(
+    stop.phase as PromotionStop["phase"],
+    stop.key,
+    stop.reason,
+    stop.retry,
+    undefined,
+    stop.needs as PromotionStop["needs"],
+  );
+
+/** {@link checkStagedFiles} in lanes: the same answers, and the run's id for the continuation. */
+async function checkInLanes(
+  { env, datasetId, requestId }: PromotionArgs,
+  from: CheckContinuation | null,
+  budget: CallBudget,
+): Promise<{ done: boolean; cursor: CheckCursor; run?: string }> {
+  const checked = await driveStage({
+    env,
+    datasetId,
+    stage: "check",
+    requestId,
+    follows: from?.run ?? null,
+    budget,
+  });
+  // Denied or withdrawn meanwhile: the next call finds no request, and says so.
+  if (checked.kind === "gone") {
+    return { done: false, cursor: { after: null, objects: 0, bytes: 0 } };
+  }
+  if (checked.kind === "stopped") {
+    // One that may pass by itself says nothing about a file.
+    throw checked.stop.retry ? new Error(checked.stop.reason) : stopOfLanes(checked);
+  }
+  return {
+    done: checked.kind === "done",
+    cursor: { after: null, ...checked.done },
+    run: checked.runId,
+  };
+}
 
 /**
  * One call's worth of the promotion of a dataset under approval. `public` is done at once, with one read of
@@ -538,20 +611,29 @@ export async function promoteForApproval(args: PromotionArgs): Promise<Promotion
   if (moving) return { kind: "refused", status: 409, key: null, ...moving };
 
   const run = copyRun(env, datasetId);
+  // Null without the queue: then this call does the work of the lanes itself, and the next one goes on.
+  const lanes = env.COPY_LANES ? callBudget(env) : null;
   if (place.location === "prepublish") {
     try {
       const problem = await problemBeforeStart(args, place.licenseTier, run);
       if (problem) return problem;
       const from = decoded(args.continuation, checkContinuationSchema);
-      const { done, cursor } = await checkStagedFiles(
-        run,
-        from?.checking === datasetId ? from.cursor : { after: null, objects: 0, bytes: 0 },
-      );
+      const mine = from?.checking === datasetId ? from : null;
+      const {
+        done,
+        cursor,
+        run: checkRun,
+      } = lanes
+        ? await checkInLanes(args, mine, lanes)
+        : {
+            ...(await checkStagedFiles(run, mine?.cursor ?? { after: null, objects: 0, bytes: 0 })),
+            run: undefined,
+          };
       if (!done) {
         // Not begun: the row and the request stay as they are, and it can be denied.
         return {
           kind: "more",
-          continuation: encodeContinuation({ checking: datasetId, cursor }),
+          continuation: encodeContinuation({ checking: datasetId, cursor, run: checkRun }),
           pass: 0,
           done: { objects: cursor.objects, bytes: cursor.bytes },
           total: null,
@@ -606,28 +688,60 @@ export async function promoteForApproval(args: PromotionArgs): Promise<Promotion
 
     phase = "counting";
     const runId = await promotionRunId(db, datasetId);
-    const from = decodeContinuation(args.continuation, runId) ?? {
-      run: runId,
-      cursor: FIRST_CURSOR,
-      total: await countStagedFiles(run),
-    };
-
-    phase = "objects";
-    const { done, cursor } = await copyStagedFiles(run, from.cursor);
-    await recordStop(db, datasetId, null);
-    if (!done) {
-      return {
-        kind: "more",
-        continuation: encodeContinuation({ ...from, cursor }),
-        pass: cursor.pass,
-        done: { objects: cursor.objects, bytes: cursor.bytes },
-        total: from.total,
+    const given = decodeContinuation(args.continuation, runId);
+    let copied: { objects: number; pass: number };
+    if (lanes) {
+      phase = "objects";
+      const moved = await driveStage({
+        env,
+        datasetId,
+        stage: "copy",
+        runId,
+        requestId: null,
+        follows: given === null ? null : runId,
+        budget: lanes,
+      });
+      if (moved.kind === "gone") {
+        // Another approval has ended the promotion.
+        if ((await readPlace(db, datasetId))?.location === "public") return { kind: "done" };
+        throw new Error("the dataset's row is not being promoted any more");
+      }
+      if (moved.kind === "stopped") throw stopOfLanes(moved);
+      await recordStop(db, datasetId, null);
+      if (moved.kind === "more") {
+        const { pass, done, total } = moved;
+        // The cursor is for a Worker without the queue, which would begin its passes from the first file.
+        const continuation = encodeContinuation({ run: runId, cursor: FIRST_CURSOR, total });
+        return { kind: "more", continuation, pass, done, total };
+      }
+      copied = { objects: moved.done.objects, pass: moved.pass };
+    } else {
+      const from = given ?? {
+        run: runId,
+        cursor: FIRST_CURSOR,
+        total: await countStagedFiles(run),
       };
+
+      phase = "objects";
+      const { done, cursor } = await copyStagedFiles(run, from.cursor);
+      await recordStop(db, datasetId, null);
+      if (!done) {
+        return {
+          kind: "more",
+          continuation: encodeContinuation({ ...from, cursor }),
+          pass: cursor.pass,
+          done: { objects: cursor.objects, bytes: cursor.bytes },
+          total: from.total,
+        };
+      }
+      copied = cursor;
     }
 
     phase = "git-annex";
     const uncovered = await uncoveredAtSource(env, run.source);
     if (uncovered !== null) {
+      // Whoever puts it in its place may put it among the files: they are all looked at again then.
+      if (lanes) await forgetRun(db, { run_id: runId });
       throw new PromotionStop(
         "objects",
         uncovered,
@@ -642,7 +756,7 @@ export async function promoteForApproval(args: PromotionArgs): Promise<Promotion
     if (!(await finishPromotion(db, datasetId, args.approverId))) {
       throw new Error("the dataset's row is not being promoted any more");
     }
-    console.log(`${TAG} ${datasetId}: promoted, ${cursor.objects} objects, ${cursor.pass} passes`);
+    console.log(`${TAG} ${datasetId}: promoted, ${copied.objects} objects, ${copied.pass} passes`);
     return { kind: "done" };
   } catch (err) {
     await alertIfPolicyFull(env, err);
@@ -666,6 +780,65 @@ export async function promoteForApproval(args: PromotionArgs): Promise<Promotion
       error: `Moving ${datasetId} to public storage stopped while ${PHASE_WORDS[at] ?? `copying ${at}/`}: ${reason}. ${next}${stop?.key ? ` The file is named by: nemar dataset publish status ${datasetId}` : ""}`,
     };
   }
+}
+
+// --- The lock step after a promotion -------------------------------------------------------------------
+
+/** How the `s3_lock` step of a publication that promoted its dataset stands, in the numbers the step answers with. */
+export interface LockInLanes {
+  done: boolean;
+  /** Objects locked since the caller's last answer, and in all once they were counted. */
+  batch: number;
+  total: number | undefined;
+  continuation: string;
+  stop: { key: string | null; reason: string } | null;
+}
+
+/** What the lock step's continuation says when it is done in lanes: the run, and how many the caller knows of. */
+const LOCK_TOKEN = /^lanes:([0-9a-f-]{36}):(\d{1,15})$/;
+
+/**
+ * Lock every object of a dataset that this very request has promoted, in lanes; or null for any other dataset, and
+ * without the queue, where the step does it itself. The promotion has locked each data file it verified; this is the
+ * step's own look at everything under `<id>/objects/`, which counts 100 objects a call otherwise.
+ */
+export async function lockAfterPromotion({
+  env,
+  datasetId,
+  requestId,
+  continuation,
+}: Pick<
+  PromotionArgs,
+  "env" | "datasetId" | "requestId" | "continuation"
+>): Promise<LockInLanes | null> {
+  if (!env.COPY_LANES) return null;
+  const promoted = await env.DB.prepare(
+    `SELECT 1 AS yes FROM dataset_promotions p
+       JOIN publication_requests q ON q.dataset_id = p.dataset_id AND q.id = ?2
+      WHERE p.dataset_id = ?1 AND p.finished_at >= datetime(q.requested_at)`,
+  )
+    .bind(datasetId, requestId)
+    .first<{ yes: number }>();
+  if (promoted === null) return null;
+  const [, follows = null, known = "0"] = LOCK_TOKEN.exec(continuation ?? "") ?? [];
+  const call: StageCall = {
+    env,
+    datasetId,
+    stage: "lock",
+    requestId,
+    follows,
+    budget: callBudget(env),
+  };
+  const locked = await driveStage(call);
+  if (locked.kind === "gone") throw new Error("the dataset is not at its public place any more");
+  const total = locked.kind === "done" ? locked.done.objects : locked.total?.objects;
+  return {
+    done: locked.kind === "done",
+    batch: Math.max(0, locked.done.objects - (locked.runId === follows ? Number(known) : 0)),
+    total,
+    continuation: `lanes:${locked.runId}:${locked.done.objects}`,
+    stop: locked.kind === "stopped" ? locked.stop : null,
+  };
 }
 
 // --- The look afterwards ------------------------------------------------------------------------------

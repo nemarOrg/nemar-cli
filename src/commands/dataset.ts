@@ -321,6 +321,7 @@ import {
 } from "../lib/pr-text.js";
 import { checkPrerequisitesForCommand } from "../lib/prerequisites.js";
 import { DownloadProgressTracker } from "../lib/progress.js";
+import { promotionAmounts } from "../lib/promotion-progress.js";
 import { promptForProvenance } from "../lib/provenance.js";
 import {
   ciPendingHeadline,
@@ -5811,6 +5812,10 @@ Examples:
         console.log(
           `\n  ${chalk.cyan("Moving to public storage:")} ${plain(result.promotion.state)}`,
         );
+        const { pass, done, total } = result.promotion;
+        if (pass && done) {
+          console.log(`    Pass ${plain(String(pass))}: ${promotionAmounts(done, total ?? null)}`);
+        }
         if (result.promotion.reason) {
           console.log(
             `    Stopped at ${plain(result.promotion.phase ?? "an unknown step")}: ${plain(result.promotion.reason)}`,

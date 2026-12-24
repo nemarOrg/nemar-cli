@@ -82,6 +82,10 @@ export interface PublishStatusResponse {
     phase: string | null;
     key: string | null;
     reason: string | null;
+    /** How far it is. Absent from a Worker before 0.10.81; null when its files are not copied in lanes. */
+    pass?: number | null;
+    done?: { objects: number; bytes: number } | null;
+    total?: { objects: number; bytes: number } | null;
   };
   updated_at?: string;
   message?: string;
