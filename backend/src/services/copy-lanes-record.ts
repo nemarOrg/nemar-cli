@@ -197,6 +197,9 @@ export const stopOf = (run: LaneRun): LaneStop | null =>
  * Begin a run, with the lane that lists its files, in the place of `replacing` (the run that was read, or null for
  * none). Of two calls that do so at a time one begins it, and the other finds that one's. `stops` is what it takes
  * over from the run in whose place it begins.
+ *
+ * A move's run is begun only by the call that holds the move, by its `lease`: one that was slower than that must not
+ * put lanes to work behind a rollback that has just seen that there are none.
  */
 export async function beginRun(
   db: D1Database,
@@ -207,6 +210,7 @@ export async function beginRun(
     stage: LaneStage;
     requestId: number | null;
     stops: number;
+    lease: string | null;
   },
   replacing: string | null,
 ): Promise<void> {
@@ -214,7 +218,9 @@ export async function beginRun(
     db
       .prepare(
         `INSERT INTO copy_runs (dataset_id, run_id, kind, stage, request_id, started_at, pass_started_at, stops)
-         VALUES (?1, ?2, ?7, ?3, ?4, datetime('now'), datetime('now'), ?6)
+         SELECT ?1, ?2, ?7, ?3, ?4, datetime('now'), datetime('now'), ?6
+          WHERE ?7 <> 'move' OR EXISTS (SELECT 1 FROM dataset_migrations m
+                 WHERE m.dataset_id = ?1 AND m.run_id = ?2 AND m.lease = ?8)
          ON CONFLICT (dataset_id) DO UPDATE SET run_id = excluded.run_id, kind = excluded.kind,
            stage = excluded.stage, request_id = excluded.request_id, pass = 1,
            started_at = excluded.started_at, pass_started_at = excluded.pass_started_at,
@@ -230,6 +236,7 @@ export async function beginRun(
         replacing ?? "",
         run.stops,
         run.kind,
+        run.lease,
       ),
     db
       .prepare(
@@ -275,13 +282,30 @@ export async function forgetRun(db: D1Database, run: Pick<LaneRun, "run_id">): P
 }
 
 /**
- * Forget a run that is not wanted any more. Not that of a move while a lane of it is held: whoever takes the move
- * back waits for that one, and has to see it. False then.
+ * Forget a run that is not wanted any more, and say whether it was. Not that of a move while a lane of it is held:
+ * whoever takes the move back waits for that one, and has to see it. Both are asked by the statement that deletes,
+ * because a move whose copying was begun anew since the caller read it has a run of the same id.
  */
-export async function forgetUnwanted(db: D1Database, run: LaneRun): Promise<boolean> {
-  if (run.kind === "move" && run.held > 0) return false;
-  await forgetRun(db, run);
-  return true;
+export async function forgetUnwanted(
+  db: D1Database,
+  { run_id }: Pick<LaneRun, "run_id">,
+): Promise<boolean> {
+  const [forgotten] = await db.batch([
+    db
+      .prepare(
+        `DELETE FROM copy_runs AS r WHERE r.run_id = ? AND NOT ${WANTED_SQL}
+            AND (r.kind <> 'move' OR NOT EXISTS (SELECT 1 FROM copy_lanes l WHERE l.run_id = r.run_id
+                  AND l.lease IS NOT NULL AND l.lease_until > datetime('now')))`,
+      )
+      .bind(run_id),
+    db
+      .prepare(
+        `DELETE FROM copy_lanes WHERE run_id = ?1
+            AND NOT EXISTS (SELECT 1 FROM copy_runs r WHERE r.run_id = ?1)`,
+      )
+      .bind(run_id),
+  ]);
+  return (forgotten?.meta.changes ?? 0) > 0;
 }
 
 /** Call off the run of a dataset's move, if there is one: no lane of it is taken or renewed after this. */
@@ -368,11 +392,6 @@ export class LaneHold {
   /** Whether this turn has got anywhere: a key further, or a part of a large copy. */
   private get moved(): boolean {
     return this.parts || this.at.after !== this.from;
-  }
-
-  /** Turns in a row that will have failed when this one does. */
-  get failures(): number {
-    return (this.moved ? 0 : this.lane.tries) + 1;
   }
 
   /** The first binds of a statement that sets {@link PROGRESS_SQL} of this lane. */
@@ -475,8 +494,10 @@ export class LaneHold {
   }
 
   /**
-   * End the turn: record how far it got and let the lane go. With `stop` the run stops too, once: of several the
-   * one with the lowest key is kept.
+   * End the turn: record how far it got and let the lane go. `failed` stops the run too when it does not pass by
+   * itself, or when it was the last of {@link LANE_TRIES} in a row, once: of several the one with the lowest key is
+   * kept. `tries` is how many have failed in a row by now. They are counted in the row, and not from what this call
+   * read when it took the lane: the run may have been let go on since, and then the lane has all of them anew.
    *
    * A turn that got anywhere ends the row of stops without progress. Not in the look before a promotion: that begins
    * again with the first file after a stop, so the way to where it stopped is no progress.
@@ -485,23 +506,24 @@ export class LaneHold {
    * a call that lets the run go on again sends every lane that is free, and this one is.
    */
   async release(
-    how: "done" | "more" | { failed: true; stop?: LaneStop },
-  ): Promise<{ stopped: boolean }> {
+    how: "done" | "more" | { failed: LaneStop },
+  ): Promise<{ stopped: boolean; tries: number }> {
     if (this.first) await this.first();
-    const failed = typeof how === "object";
-    const stop = failed ? how.stop : undefined;
+    const stop = typeof how === "object" ? how.failed : undefined;
+    const failed = stop ? 1 : 0;
+    const moved = this.moved ? 1 : 0;
     // It may have copied a file and failed after that: then its pass is not one that found nothing to copy.
-    if (failed) this.at.changed += 1;
+    this.at.changed += failed;
     const { run_id, lane, lease } = this.lane;
     const mine =
       "EXISTS (SELECT 1 FROM copy_lanes l WHERE l.run_id = ?1 AND l.lane = ?2 AND l.lease = ?3)";
-    const [, , letGo, state] = await this.db.batch<{ stopped: number }>([
+    const [, , letGo, state] = await this.db.batch<{ stopped: number; tries: number }>([
       this.db
         .prepare(
           `UPDATE copy_runs SET stops = 0
             WHERE ?4 = 1 AND run_id = ?1 AND stage <> 'check' AND stops > 0 AND ${mine}`,
         )
-        .bind(run_id, lane, lease, this.moved ? 1 : 0),
+        .bind(run_id, lane, lease, moved),
       this.db
         .prepare(
           `UPDATE copy_runs AS r SET stopped_at = datetime('now'), stopped_phase = ?4, stopped_key = ?5,
@@ -509,6 +531,8 @@ export class LaneHold {
                   stops = r.stops + (r.stopped_at IS NULL)
             WHERE ?9 = 1 AND r.run_id = ?1 AND r.done_at IS NULL
               AND ${mine}
+              AND (?7 = 0 OR (SELECT l.tries * (?10 = 0) + 1 FROM copy_lanes l
+                               WHERE l.run_id = ?1 AND l.lane = ?2) >= ${LANE_TRIES})
               AND (r.stopped_at IS NULL OR (?5 IS NOT NULL AND (r.stopped_key IS NULL OR r.stopped_key > ?5)))`,
         )
         .bind(
@@ -520,23 +544,28 @@ export class LaneHold {
           stop?.reason ?? null,
           stop?.retry ? 1 : 0,
           stop?.needs ?? null,
-          stop ? 1 : 0,
+          failed,
+          moved,
         ),
       this.db
         .prepare(
           `UPDATE copy_lanes SET lease = NULL, lease_until = NULL, ${PROGRESS_SQL},
-                  tries = ?9, done_at = CASE WHEN ?10 = 1 THEN datetime('now') END
+                  tries = CASE WHEN ?9 = 1 THEN tries * (?11 = 0) + 1 ELSE 0 END,
+                  done_at = CASE WHEN ?10 = 1 THEN datetime('now') END
             WHERE ${HELD_SQL}`,
         )
-        .bind(...this.binds(), failed ? this.failures : 0, how === "done" ? 1 : 0),
+        .bind(...this.binds(), failed, how === "done" ? 1 : 0, moved),
       this.db
         .prepare(
-          "SELECT COUNT(*) = 0 AS stopped FROM copy_runs WHERE run_id = ? AND stopped_at IS NULL",
+          `SELECT COUNT(*) = 0 AS stopped,
+                  (SELECT tries FROM copy_lanes WHERE run_id = ?1 AND lane = ?2) AS tries
+             FROM copy_runs WHERE run_id = ?1 AND stopped_at IS NULL`,
         )
-        .bind(run_id),
+        .bind(run_id, lane),
     ]);
     if ((letGo?.meta.changes ?? 0) === 0) throw new LaneLost();
-    return { stopped: state?.results[0]?.stopped === 1 };
+    const after = state?.results[0];
+    return { stopped: after?.stopped === 1, tries: after?.tries ?? 0 };
   }
 
   /**

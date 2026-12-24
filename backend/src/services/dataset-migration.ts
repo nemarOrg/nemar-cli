@@ -662,6 +662,7 @@ async function copyInLanes({ call, move, hold }: Work, budget: CallBudget): Prom
     kind: "move",
     stage: "copy",
     runId,
+    lease: hold.lease,
     requestId: null,
     // Whoever runs the command is told once of what stopped the lanes, also when nobody was waiting then.
     follows: runId,

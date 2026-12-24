@@ -82,6 +82,7 @@ import {
 } from "./promotion-copy.js";
 import { type Patience, listObjectsAfter } from "./s3-object-copy.js";
 import { s3OptionsFromEnv } from "./s3.js";
+import { notifyStoragePolicyAlert } from "./storage-policy-alert.js";
 
 /** Stable log tag of everything this module logs. */
 const TAG = "[copy-lanes]";
@@ -352,13 +353,17 @@ function runOf(
 
 /**
  * Private files are about to be written under `prepublish/`, by a call that nobody waits for and that may come long
- * after the command that began the run: so it is proven private anew, as each call of the command does it.
+ * after the command that began the run: so it is proven private anew, as each call of the command does it. When it is
+ * shown to be open the administrators are told, because nobody may be waiting.
  */
-async function provePrivate(run: CopyRun): Promise<void> {
+async function provePrivate(env: Bindings, run: CopyRun): Promise<void> {
   try {
     await assertPrepublishPrivate(run.options);
   } catch (err) {
     if (!(err instanceof PrepublishNotPrivateError)) throw err;
+    if (err.exposed) {
+      await notifyStoragePolicyAlert(env, { condition: "prepublish_exposed", reason: err.reason });
+    }
     throw new PromotionStop("objects", null, err.message, !err.exposed, err);
   }
 }
@@ -394,13 +399,29 @@ async function takeTurn(
     callMs: Math.max(0, budget.until - Date.now()),
     requests: budget.requests,
   });
+  const made = lane.lane === PLAN_LANE ? planOf(lane.cursor).closed + 1 : 0;
+  const fail = async (stop: LaneStop): Promise<Turn> => {
+    let how = "failed";
+    try {
+      const { stopped, tries } = await hold.release({ failed: stop });
+      if (!stop.retry || tries >= LANE_TRIES) {
+        how = "stopped";
+        return { kind: "stopped" };
+      }
+      const pause = TURN_PAUSE_SECONDS * 2 ** (tries - 1);
+      const delaySeconds = Math.ceil(about(Math.min(pause, TURN_LONGEST_PAUSE_SECONDS)));
+      return { kind: "again", stopped, made, delaySeconds };
+    } finally {
+      console.error(
+        `${TAG} ${lane.dataset_id}: ${lane.stage} lane ${lane.lane}, pass ${lane.pass}, ${how} at ${stop.phase}: ${stop.reason}`,
+      );
+    }
+  };
   if (lane.tries >= LANE_TRIES) {
     const reason = `its copying was cut off or failed ${lane.tries} times in a row`;
-    await hold.release({ failed: true, stop: stopFor(lane, new Error(reason)) });
-    return { kind: "stopped" };
+    return fail(stopFor(lane, new Error(reason)));
   }
 
-  const made = lane.lane === PLAN_LANE ? planOf(lane.cursor).closed + 1 : 0;
   run.io.beforeWrite = () => hold.still();
   run.io.patience = patience(hold.at, limits.retryMs);
 
@@ -422,7 +443,7 @@ async function takeTurn(
     return { kind: "not-taken" };
   };
   try {
-    if (isMove && !proven) await provePrivate(run);
+    if (isMove && !proven) await provePrivate(env, run);
     const done = await work(run, hold, limits);
     clearInterval(beat);
     const kind = done ? "done" : "more";
@@ -431,17 +452,8 @@ async function takeTurn(
     clearInterval(beat);
     const lost = err instanceof LaneLost || (err instanceof Error && err.cause instanceof LaneLost);
     if (lost) return lostIt();
-    const stop = stopFor(lane, err);
-    const final = !stop.retry || hold.failures >= LANE_TRIES;
-    console.error(
-      `${TAG} ${lane.dataset_id}: ${lane.stage} lane ${lane.lane}, pass ${lane.pass}, ${final ? "stopped" : "failed"} at ${stop.phase}: ${stop.reason}`,
-    );
     try {
-      const { stopped } = await hold.release({ failed: true, stop: final ? stop : undefined });
-      if (final) return { kind: "stopped" };
-      const pause = TURN_PAUSE_SECONDS * 2 ** (hold.failures - 1);
-      const delaySeconds = Math.ceil(about(Math.min(pause, TURN_LONGEST_PAUSE_SECONDS)));
-      return { kind: "again", stopped, made, delaySeconds };
+      return await fail(stopFor(lane, err));
     } catch (gone) {
       if (gone instanceof LaneLost) return lostIt();
       throw gone;
@@ -630,6 +642,8 @@ export interface StageCall {
   stage: LaneStage;
   /** The run's id, for a stage whose run has a record of its own; without it a new one is made up. */
   runId?: string;
+  /** For a move, the lease by which this call holds it: without it no run is begun. */
+  lease?: string;
   /** The publication request it is for, when only that one's run will do. */
   requestId: number | null;
   /**
@@ -742,7 +756,8 @@ export async function driveStage(call: StageCall): Promise<StageOutcome> {
     // A check that found something begins again: what it stopped at has been sent again since, or something else.
     const runId = call.runId ?? crypto.randomUUID();
     const stops = joins(run) && !anew ? run.stops : 0;
-    const next = { datasetId, runId, kind, stage, requestId: call.requestId, stops };
+    const { requestId, lease = null } = call;
+    const next = { datasetId, runId, kind, stage, requestId, stops, lease };
     await beginRun(db, next, run?.run_id ?? null);
   }
   run = await read();
@@ -802,7 +817,7 @@ export async function endMoveLanes(env: Bindings, datasetId: string): Promise<nu
   for (const until = Date.now() + limits.waitMs; ; ) {
     const run = await readRun(env.DB, datasetId);
     if (run === null || run.kind !== "move" || (await forgetUnwanted(env.DB, run))) return 0;
-    if (Date.now() >= until) return run.held;
+    if (Date.now() >= until) return Math.max(run.held, 1);
     await new Promise((resolve) => setTimeout(resolve, limits.pollMs));
   }
 }

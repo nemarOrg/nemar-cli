@@ -13,10 +13,13 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { type StorageRoot, annexMarkerKey } from "../../shared/storage-location.js";
 import { deleteDatasetCascade } from "../src/services/deletion";
 import { copiesOf } from "../src/services/migration-record";
+import { COPY_LIMITS } from "../src/services/promotion-copy";
+import { partSizeFor } from "../src/services/s3-object-copy";
+import { sendsTo, withMailCapture } from "./helpers/cloudflare-email";
 import { failingD1, interceptingD1 } from "./helpers/d1";
 import type { Waiting } from "./helpers/driven-queue";
 import { type Answer, type MovingWorld, startMovingWorld } from "./helpers/moving-dataset";
-import { BUCKET, sha256Key, text } from "./helpers/promoted-dataset";
+import { ADMIN_MAIL, BUCKET, sha256Key, text } from "./helpers/promoted-dataset";
 
 const ID = "nm098702";
 const MIB = 1024 ** 2;
@@ -154,15 +157,13 @@ describe("a move in lanes", () => {
     // Nothing but the marker is copied by the command, which goes first.
     expect(w.s3.calls("CopyObject").map(({ key }) => key)).toEqual([marker(NEW)]);
 
-    let atOnce = 0;
-    w.d1 = (d1) =>
-      interceptingD1(d1, () => {
-        const unfinished = w.lanes(ID).filter((l) => l.multipart !== null).length;
-        atOnce = Math.max(atOnce, unfinished);
-      });
-    await drain(8);
-    w.d1 = null;
-    expect(atOnce).toBe(2);
+    // Both have their parts, and neither is put together before the other has come that far.
+    w.s3.holdNext("CompleteMultipartUpload", 60_000, 2);
+    const all = drain(8);
+    while (w.s3.holding() < 2) await Bun.sleep(1);
+    expect(w.lanes(ID).filter((l) => l.multipart !== null)).toHaveLength(2);
+    w.s3.releaseHolds();
+    await all;
     expect(passesOver()).toHaveLength(2);
     // The lanes change no row of the dataset: that is the command's.
     expect(w.where(ID).storage_location).toBe("migrating");
@@ -223,6 +224,14 @@ describe("a move in lanes", () => {
   });
 });
 
+test("the largest files are copied in parts that S3 takes, and few enough of them", () => {
+  for (const size of [711e9, 5e12]) {
+    const part = partSizeFor(size, COPY_LIMITS.partBytes);
+    expect(part).toBeLessThanOrEqual(5 * 1024 ** 3);
+    expect(Math.ceil(size / part)).toBeLessThanOrEqual(10_000);
+  }
+});
+
 describe("what a lane may do", () => {
   test("nothing is written while a stranger could read the new place, and it goes on when that is over", async () => {
     await toLanes();
@@ -234,7 +243,13 @@ describe("what a lane may do", () => {
       (policy.Statement[0] as { NotResource: string[] }).NotResource,
     );
     w.s3.setBucketPolicy(open);
-    await drain();
+    await withMailCapture(async (calls) => {
+      await drain();
+      // Once, by however many lanes found it.
+      const mails = sendsTo(calls, ADMIN_MAIL);
+      expect(mails).toHaveLength(1);
+      expect(JSON.stringify(mails)).toContain("prepublish/");
+    });
     // The marker was there before, and is all that a stranger could have read.
     expect(new Set(w.exposed)).toEqual(new Set([marker(NEW)]));
     w.exposed.length = 0;
@@ -398,7 +413,7 @@ test("something in a folder that no move knows: once a person has put it among t
   await drain();
   put(`${OLD}unknown/late.txt`, text("late"));
   const stopped = await w.move(ID);
-  expect(stopped).toMatchObject({ status: 409, body: { key: `${OLD}unknown/late.txt` } });
+  expect(stopped).toMatchObject({ status: 409, body: { key: `${OLD}unknown/` } });
   expect(w.where(ID).storage_location).toBe("migrating");
   w.s3.putDeleteMarker(BUCKET, `${OLD}unknown/late.txt`);
   put(`${OLD}qa/late.txt`, text("late"));
@@ -498,6 +513,8 @@ describe("taken back while it is copied", () => {
     expect(state(await rollback())).toBe("more");
     expect(w.where(ID).storage_location).toBe("migrating");
 
+    // Time for a beat, by which the one at work finds out: it makes no copy after the one that S3 has begun.
+    await Bun.sleep(40);
     const made = w.s3.opCount("CopyObject");
     w.s3.releaseHolds();
     await Promise.all(running);
@@ -511,6 +528,66 @@ describe("taken back while it is copied", () => {
     w.later(ID, 3);
     expect(state(await through())).toBe("waiting");
     expectCopied();
+  });
+
+  test("a command that was slower than its lease begins no lanes behind the rollback", async () => {
+    await begun();
+    let taken: Promise<Answer> | null = null;
+    let open = () => {};
+    const over = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    // The marker is there, and the command is about to begin the run: from here on it stands still, its lease runs
+    // out, and a rollback has seen that no lane is at work when it goes on.
+    let rows = 0;
+    w.d1 = (d1) =>
+      interceptingD1(d1, async (sql) => {
+        if (!sql.startsWith("SELECT r.*") || ++rows > 1) return;
+        w.d1 = null;
+        w.db.run("UPDATE dataset_migrations SET lease_until = datetime('now', '-1 seconds')");
+        // It may not be there even for the moment until the row changes.
+        w.db.run(
+          "CREATE TRIGGER begun BEFORE INSERT ON copy_runs BEGIN SELECT RAISE(ABORT, 'a run was begun'); END",
+        );
+        w.next("GetBucketPolicy", () => open());
+        taken = rollback();
+        await over;
+      });
+    const slow = await w.move(ID);
+    expect(slow).toMatchObject({ status: 409, body: { code: "migration_taken_over" } });
+    expect([w.run(ID), w.lanes(ID)]).toEqual([null, []]);
+    expect(w.queue.sent).toEqual([]);
+    expect(state((await taken) as unknown as Answer)).toBe("done");
+    expectBack();
+    expect(w.live(NEW)).toEqual([marker(NEW)]);
+  });
+
+  test.each<[string, string]>([
+    ["is wanted again", "UPDATE copy_runs SET called_off_at = NULL"],
+    [
+      "has a lane at work",
+      "UPDATE copy_lanes SET lease = 'x', lease_until = datetime('now', '+1 minutes') WHERE lane = 1",
+    ],
+  ])("a run that %s by the time it would be forgotten is not", async (_what, sql) => {
+    await toLanes();
+    w.db.run("UPDATE copy_runs SET called_off_at = datetime('now')");
+    const { length } = w.lanes(ID);
+    let asked = 0;
+    w.d1 = (d1) =>
+      interceptingD1(
+        d1,
+        () => {},
+        (statements) => {
+          if (!statements.some((s) => s.sql.startsWith("DELETE FROM copy_runs"))) return;
+          asked += 1;
+          w.db.run(sql);
+        },
+      );
+    await w.queue.deliver(messageFor("version"), w.bindings());
+    w.d1 = null;
+    expect(asked).toBe(1);
+    expect(w.run(ID)).not.toBeNull();
+    expect(w.lanes(ID)).toHaveLength(length);
   });
 
   test("a lane whose call is dead is waited for until its lease is over", async () => {

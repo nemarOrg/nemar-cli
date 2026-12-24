@@ -68,7 +68,8 @@ The command `nemar admin storage migrate` is to it what the approval is to a pub
 
 12. **What a copy proves is the move's own.**
     Nothing is locked, each file is compared with its source on every pass, what cannot be compared is refused, and each write is conditional.
-    Which old bytes have been at the new place (`dataset_migration_copies`) is recorded by the lane that copied or compared them, always before its row says that it is past them.
+    Which old bytes have been at the new place (`dataset_migration_copies`) is recorded by the lane that copied the file, or that compared one outside `objects/`, always before its row says that it is past it.
+    A data file that is found already right is not recorded, as before: when the call that copied it was cut off before it could record that, and somebody then writes other bytes over the copy, the old file is not deleted by itself, and a person decides.
 13. **A lane works only while the row is `migrating`, the dataset private, and the record of the move the one the run was made for.**
     So a run of a move and one of a publication cannot be taken for each other.
     The command proves `prepublish/` private and holds the entry of `<id>/` before the first lane is sent, as before.
@@ -76,6 +77,7 @@ The command `nemar admin storage migrate` is to it what the approval is to a pub
     without lanes no file was copied more than one call after that proof.
 14. **A rollback ends the lanes first.**
     It calls the run off, after which no lane is taken or renewed, and changes nothing else until none is held.
+    A run is begun only by the call that holds the move, in one statement, so a slow command cannot begin one behind it.
     A lane finds out at its next beat and then lets go; one whose call is dead counts until its lease has run out, two minutes at the most.
     Until then the command answers that there is more to do.
     A single copy that S3 is still making can end after that, under `prepublish/`, which is private.
@@ -95,7 +97,7 @@ The command `nemar admin storage migrate` is to it what the approval is to a pub
 - Four queues have to exist before a deploy that names them (`backend/wrangler-sccn.toml`).
 - A message that ends in the dead-letter queue is not looked at by anything: the run waits for the next approval, which sends its lanes again.
   It is told by the log line `[copy-lanes] message given up` and the reason `queue-give-up` of ADR 0151,
-  and `publish status` says when nobody has worked on a run for some minutes.
+  and `publish status` says when nobody has worked on the copy for some minutes; of the look before it and the lock step it says nothing.
 - A lane has five files or parts under way and not six:
   a Worker may hold six connections, and it is not established whether a D1 query waits behind them.
 - A turn makes 2,500 requests at most, so that its D1 queries stay under the 1,000 of one invocation (`backend/src/lib/invocation-budget.ts`).

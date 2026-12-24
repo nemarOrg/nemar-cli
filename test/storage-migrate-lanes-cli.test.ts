@@ -122,12 +122,16 @@ test("--rollback waits for the lanes to end, and then takes the move back", asyn
   w.later(ID, 3);
   w.limits = { ...w.limits, inFlight: 1, lanes: { ...w.limits.lanes, beatMs: 5 } };
   expect((await w.move(ID)).body.state).toBe("more");
-  w.s3.holdNext("CopyObject", 300);
+  w.s3.holdNext("CopyObject", 60_000);
   const running = w.queue.run(() => w.bindings(), 2);
   while (w.s3.holding() === 0) await Bun.sleep(1);
-  const { output, exit } = await migrate("--rollback");
-  // Not before the copy that was under way had ended.
-  expect(w.s3.holding()).toBe(0);
+  const rollback = migrate("--rollback");
+  while (!w.run(ID)?.called_off_at) await Bun.sleep(1);
+  await Bun.sleep(200);
+  // Not before the copy that is under way has ended.
+  expect(w.where(ID).storage_location).toBe("migrating");
+  w.s3.releaseHolds();
+  const { output, exit } = await rollback;
   await running.stop();
   expect(exit, output).toBe(0);
   expect(output).toContain("Taken back");

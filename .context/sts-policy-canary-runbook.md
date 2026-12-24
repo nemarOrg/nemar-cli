@@ -928,7 +928,8 @@ A dataset without an open publication request needs `--publication-intended "<ho
 
 The second step copies the files.
 They are copied in parts by calls of the Worker's own (ADR 0195), up to 32 at a time, and the command waits and says how far they are.
-One call alone copies about 470 MB a second, so 50 TB took 30 hours before that; with the lanes about an hour is expected, and has not been measured.
+One call alone copies about 470 MB a second, so 50 TB took 30 hours before that; with the lanes one and a half to two hours are expected (about 504 lanes, 32 at a time), and a single file of 711 GB takes about 30 minutes by itself.
+Neither has been measured.
 Closing the terminal does not stop the copying, but the dataset's row changes only when the command is run again: run it again to see how far it is, and to end the step.
 
 | When | What it must answer | What is true then |
