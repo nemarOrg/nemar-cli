@@ -20,6 +20,8 @@ import { adminRoutes } from "../src/routes/admin";
 import { IMPORTER_HOLD_PREFIX } from "../src/services/import-auto-ack";
 import {
   MISS_CAUSES,
+  PUBLISH_METRICS_MIRRORS_SQL,
+  PUBLISH_METRICS_SOURCE_ROWS_SQL,
   type PublishMetrics,
   SNAPSHOT_BACKFILL_MAX,
   computePublishMetrics,
@@ -768,6 +770,23 @@ describe("the backfill of older mirrors, against OpenNeuro's recorded answer", (
     expect(db.query("SELECT source_id FROM openneuro_snapshot_backfill_attempts").all()).toEqual([
       { source_id: "ds500002" },
     ]);
+  });
+});
+
+describe("publication subqueries read the dataset index", () => {
+  // The planner must answer each `publication_requests` subquery through idx_pub_req_dataset, not
+  // the status index, which walks every published request once per mirror (about 900,000 rows a run).
+  function planDetails(sql: string): string[] {
+    const rows = db.query(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[];
+    return rows.map((r) => r.detail);
+  }
+
+  test("publish metrics subqueries read the dataset index", () => {
+    for (const sql of [PUBLISH_METRICS_MIRRORS_SQL, PUBLISH_METRICS_SOURCE_ROWS_SQL]) {
+      const details = planDetails(sql);
+      expect(details.some((d) => d.includes("idx_pub_req_status"))).toBe(false);
+      expect(details.some((d) => d.includes("idx_pub_req_dataset"))).toBe(true);
+    }
   });
 });
 
