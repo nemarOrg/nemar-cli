@@ -68,7 +68,8 @@ export interface S3Io {
 /**
  * S3 says 503 SlowDown when a prefix gets more writes than it has grown to take, which many calls at once can do:
  * they have to wait, each for another time, or they come back together. A request without an answer is not asked
- * more often than without it: one copy of 5 GiB is waited for ten minutes.
+ * more often than without it, and a copy without one only once: it is waited for ten minutes, a call of the queue
+ * lives for fifteen, and whoever has patience comes back to that copy in another call.
  */
 export interface Patience {
   tries: number;
@@ -138,6 +139,7 @@ async function send(
       tries = io.patience?.tries ?? MAX_TRIES;
     } catch (err) {
       problem = `no answer (${err instanceof Error ? err.name : "error"})`;
+      if (init.copy && io.patience) tries = 1;
     }
     if (attempt >= tries) throw new S3CopyError("failed", `${what}: ${problem}`);
     await pauseBeforeRetry(io, attempt);

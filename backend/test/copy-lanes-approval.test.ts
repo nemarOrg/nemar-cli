@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { annexMarkerKey } from "../../shared/storage-location.js";
 import { LANE_TRIES } from "../src/services/copy-lanes-record";
 import { deleteDatasetCascade } from "../src/services/deletion";
-import { yieldingD1 } from "./helpers/d1";
+import { failingD1, yieldingD1 } from "./helpers/d1";
 import type { Waiting } from "./helpers/driven-queue";
 import {
   type Answer,
@@ -77,6 +77,41 @@ async function until(stage: "check" | "copy"): Promise<string> {
 const fillUndigested = (count: number) => {
   for (let i = 0; i < count; i++) w.stageData(text("four"), `WORM-s4-m${i}--file${i}.edf`);
 };
+
+/** The write number `nth` to the rows of a run and its lanes fails, once; `hit` says whether it came to that. */
+function failWrite(when: "before" | "after", nth: number): { hit: boolean } {
+  const state = { hit: false };
+  let writes = 0;
+  w.d1 = (d1) =>
+    failingD1(d1, when, (sql) => {
+      if (!/\b(INSERT|UPDATE|DELETE)\b[^;]*\bcopy_(runs|lanes)\b/.test(sql)) return false;
+      writes += 1;
+      if (writes === nth) state.hit = true;
+      return writes === nth;
+    });
+  return state;
+}
+/** Approve as the CLI does, and again after an error, delivering in between, until `there` says yes. */
+async function untilThere(
+  what: string,
+  token: "s3_promote_continuation_token" | "s3_lock_continuation_token",
+  there: () => boolean,
+): Promise<void> {
+  let given: unknown;
+  for (let calls = 0; calls < 40; calls++) {
+    const { status, body } = await w.approve({ [token]: given });
+    if (there()) {
+      w.d1 = null;
+      return;
+    }
+    // Under way, or an error that is asked again after: never one that a person has to do something about.
+    expect(status === 200 || status >= 500, `${what}: ${JSON.stringify(body)}`).toBe(true);
+    given = body[token] ?? given;
+    await w.queue.drain(w.env());
+    if (calls % 4 === 3) w.timePasses();
+  }
+  throw new Error(`${what}: it did not end`);
+}
 
 describe("an approval", () => {
   test("of a dataset that is one lane's work does it in its own call, with no message", async () => {
@@ -337,8 +372,13 @@ describe("the look before the row changes", () => {
     );
     const { markDatasetScreensClean } = await import("./helpers/identifier-screen");
     markDatasetScreensClean(w.db, ID);
+    const { id } = w.db.query("SELECT MAX(id) AS id FROM publication_requests").get() as {
+      id: number;
+    };
+    // It begins a look of its own at once, and does not first wait for the end of the other one's.
     const answer = await w.approve();
     expect(answer.body.hasMore, JSON.stringify(answer.body)).toBe(true);
+    expect(w.run()).toMatchObject({ stage: "check", request_id: id });
     expect(w.run()?.run_id).not.toBe(first as string);
     expectPublished(await w.publish());
   });
@@ -360,6 +400,45 @@ describe("the look before the row changes", () => {
     });
     expect(w.row().storage_location).toBe("prepublish");
   });
+
+  test.each(["before", "after"] as const)(
+    "a database that fails at any one of its writes, %s it took effect: every file is looked at in the end",
+    async (when) => {
+      fillUndigested(5);
+      const files = w.s3.keys(BUCKET, `${FROM}objects/WORM`);
+      expect(files).toHaveLength(5);
+      const bucket = w.s3.snapshot();
+      // The listing takes several turns too, and no call ends anything by itself.
+      w.limits.requests = 1;
+      w.limits.lanes.files = 2;
+      w.limits.lanes.turnRequests = 2;
+      w.s3.setPageSize(2);
+      let failures = 0;
+      for (let nth = 1; ; nth++) {
+        w.again(bucket);
+        const before = w.s3.log.length;
+        const cut = failWrite(when, nth);
+        await untilThere(
+          `write ${nth}`,
+          "s3_promote_continuation_token",
+          () => w.row().storage_location !== "prepublish",
+        );
+        const seen = new Set(
+          w.s3.log.slice(before).flatMap(({ op, key }) => (op === "HeadObject" ? [key] : [])),
+        );
+        expect(
+          files.filter((key) => !seen.has(key)),
+          `write ${nth}`,
+        ).toEqual([]);
+        expect(w.row(), `write ${nth}`).toMatchObject({ storage_location: "promoting" });
+        if (!cut.hit) break;
+        failures += 1;
+      }
+      expectPublished(await w.publish());
+      expect(failures).toBeGreaterThan(15);
+    },
+    300_000,
+  );
 
   test("a file that is not right, in one lane of many: refused, and looked at anew after it was sent again", async () => {
     fill(8);
@@ -431,12 +510,12 @@ describe("S3 says 503 SlowDown", () => {
   });
 });
 
-test("publish status says the pass and how much is done of how much", async () => {
+test("publish status says the pass, how much is done of how much, and when nobody works on it", async () => {
   fill(6);
   await until("copy");
   await w.queue.deliver(w.queue.waiting.shift() as Waiting, w.env());
-  const { body } = await w.call("GET", `/datasets/${ID}/publish/status`);
-  expect(body.promotion).toEqual({
+  const status = async () => (await w.call("GET", `/datasets/${ID}/publish/status`)).body.promotion;
+  expect(await status()).toEqual({
     state: "running",
     phase: null,
     key: null,
@@ -444,7 +523,10 @@ test("publish status says the pass and how much is done of how much", async () =
     pass: 1,
     done: { objects: 3, bytes: 18 },
     total: { objects: 6, bytes: 36 },
+    quiet: false,
   });
+  w.timePasses();
+  expect(await status()).toMatchObject({ state: "running", quiet: true });
 });
 
 test("a dataset deleted with lanes under way: its rows go, and its messages find nothing", async () => {
@@ -531,6 +613,53 @@ describe("the lock step", () => {
     expect(lockedNow()).toBe(10);
     expect(JSON.parse(w.request().steps_completed as string)).toContain("s3_lock");
   });
+
+  test("with the queue taken away between two calls: a token of the lanes is not sent to S3", async () => {
+    atLockStep(true);
+    const first = await w.approve();
+    const token = first.body.s3_lock_continuation_token;
+    expect(token).toStartWith("lanes:");
+    w.bound = false;
+    const asked: string[] = [];
+    const send = globalThis.fetch;
+    globalThis.fetch = ((input: Request, init?: RequestInit) => {
+      const from = new URL(input.url ?? String(input)).searchParams.get("continuation-token");
+      if (from !== null) asked.push(from);
+      return send(input, init);
+    }) as typeof fetch;
+    const answer = await w.approve({
+      s3_lock_continuation_token: token,
+      s3_lock_total: first.body.s3_lock_total,
+    });
+    globalThis.fetch = send;
+    expect(asked).toEqual([]);
+    expect(answer.body.step, JSON.stringify(answer.body)).not.toBe("s3_lock");
+    expect(JSON.parse(w.request().steps_completed as string)).toContain("s3_lock");
+    expect(lockedNow()).toBe(10);
+  });
+
+  test.each(["before", "after"] as const)(
+    "a database that fails at any one of its writes, %s it took effect: every object is locked in the end",
+    async (when) => {
+      w.limits.requests = 1;
+      w.limits.lanes.turnRequests = 2;
+      const bucket = w.s3.snapshot();
+      let failures = 0;
+      for (let nth = 1; ; nth++) {
+        w.again(bucket);
+        atLockStep(true);
+        const cut = failWrite(when, nth);
+        await untilThere(`write ${nth}`, "s3_lock_continuation_token", () =>
+          JSON.parse(w.request().steps_completed as string).includes("s3_lock"),
+        );
+        expect(lockedNow(), `write ${nth}`).toBe(10);
+        if (!cut.hit) break;
+        failures += 1;
+      }
+      expect(failures).toBeGreaterThan(10);
+    },
+    300_000,
+  );
 
   test("of a dataset that was public before stays as it is, with the queue or without", async () => {
     atLockStep(false);

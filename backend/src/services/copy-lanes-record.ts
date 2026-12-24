@@ -23,11 +23,23 @@ const SURE_MS = 60_000;
 /** Turns of a lane that may fail in a row, or be cut off, before a person has to know. */
 export const LANE_TRIES = 8;
 
+/**
+ * Stops in a row without progress after which an approval that only asks again is refused. The CLI calls again by
+ * itself after a stop that may pass, and every answer in between lets it begin its own count anew.
+ */
+export const MAX_STOPS = 3;
+
 /** How long nothing may move before the unfinished lanes are put on the queue again. */
 const QUIET = "-2 minutes";
 
 /** How long the look before a promotion counts once it is done: files can still be uploaded after it. */
 const CHECK_HOLDS = "-15 minutes";
+
+/**
+ * How long the end of the copying counts. An upload session from before the promotion lives for up to two hours and
+ * can still write, so an approval that comes later than this has every file looked at once more.
+ */
+const COPY_HOLDS = "-10 minutes";
 
 /** The lane that lists the files and makes the others. */
 export const PLAN_LANE = 0;
@@ -103,10 +115,14 @@ export interface LaneRun {
   stopped_retry: number | null;
   stopped_needs: string | null;
   stopped_told: number;
+  /** Stops in a row without progress, this one included; see {@link MAX_STOPS}. */
+  stops: number;
   /** 1 while what it is for is still wanted. */
   wanted: number;
   /** 1 for a finished check that was done too long ago to count. */
   stale: number;
+  /** 1 for a finished copy whose last pass ended too long ago to publish by ({@link lookAgain}). */
+  aged: number;
   /** 1 once every file was listed, and then `planned_*` are the totals. */
   planned: number;
   planned_objects: number;
@@ -126,6 +142,7 @@ export interface LaneRun {
 
 const RUN_SQL = `SELECT r.*, ${WANTED_SQL} AS wanted,
     r.stage = 'check' AND r.done_at IS NOT NULL AND r.done_at <= datetime('now', '${CHECK_HOLDS}') AS stale,
+    r.stage = 'copy' AND r.done_at IS NOT NULL AND r.done_at <= datetime('now', '${COPY_HOLDS}') AS aged,
     COALESCE(p.done_at IS NOT NULL, 0) AS planned,
     COALESCE(p.objects, 0) AS planned_objects, COALESCE(p.bytes, 0) AS planned_bytes,
     COALESCE(s.lanes, 0) AS lanes, COALESCE(s.undone, 0) AS undone, COALESCE(s.held, 0) AS held,
@@ -163,25 +180,32 @@ export const stopOf = (run: LaneRun): LaneStop | null =>
 
 /**
  * Begin a run, with the lane that lists its files, in the place of `replacing` (the run that was read, or null for
- * none). Of two calls that do so at a time one begins it, and the other finds that one's.
+ * none). Of two calls that do so at a time one begins it, and the other finds that one's. `stops` is what it takes
+ * over from the run in whose place it begins.
  */
 export async function beginRun(
   db: D1Database,
-  run: { datasetId: string; runId: string; stage: LaneStage; requestId: number | null },
+  run: {
+    datasetId: string;
+    runId: string;
+    stage: LaneStage;
+    requestId: number | null;
+    stops: number;
+  },
   replacing: string | null,
 ): Promise<void> {
   await db.batch([
     db
       .prepare(
-        `INSERT INTO copy_runs (dataset_id, run_id, kind, stage, request_id, started_at, pass_started_at)
-         VALUES (?1, ?2, 'promotion', ?3, ?4, datetime('now'), datetime('now'))
+        `INSERT INTO copy_runs (dataset_id, run_id, kind, stage, request_id, started_at, pass_started_at, stops)
+         VALUES (?1, ?2, 'promotion', ?3, ?4, datetime('now'), datetime('now'), ?6)
          ON CONFLICT (dataset_id) DO UPDATE SET run_id = excluded.run_id, kind = excluded.kind,
            stage = excluded.stage, request_id = excluded.request_id, pass = 1,
            started_at = excluded.started_at, pass_started_at = excluded.pass_started_at,
-           sent_at = NULL, done_at = NULL, ${NOT_STOPPED_SQL}
+           sent_at = NULL, done_at = NULL, stops = excluded.stops, ${NOT_STOPPED_SQL}
           WHERE copy_runs.run_id = ?5 AND copy_runs.run_id <> excluded.run_id`,
       )
-      .bind(run.datasetId, run.runId, run.stage, run.requestId, replacing ?? ""),
+      .bind(run.datasetId, run.runId, run.stage, run.requestId, replacing ?? "", run.stops),
     db
       .prepare(
         `DELETE FROM copy_lanes WHERE dataset_id = ?1
@@ -402,6 +426,9 @@ export class LaneHold {
    * End the turn: record how far it got and let the lane go. With `stop` the run stops too, once: of several the
    * one with the lowest key is kept.
    *
+   * A turn that got anywhere ends the row of stops without progress. Not in the look before a promotion: that begins
+   * again with the first file after a stop, so the way to where it stopped is no progress.
+   *
    * What the run's state is AFTER the lane was let go is the answer, so that nobody has to send this lane for it:
    * a call that lets the run go on again sends every lane that is free, and this one is.
    */
@@ -413,13 +440,22 @@ export class LaneHold {
     // It may have copied a file and failed after that: then its pass is not one that found nothing to copy.
     if (failed) this.at.changed += 1;
     const { run_id, lane, lease } = this.lane;
-    const results = await this.db.batch<{ stopped: number }>([
+    const mine =
+      "EXISTS (SELECT 1 FROM copy_lanes l WHERE l.run_id = ?1 AND l.lane = ?2 AND l.lease = ?3)";
+    const [, , letGo, state] = await this.db.batch<{ stopped: number }>([
+      this.db
+        .prepare(
+          `UPDATE copy_runs SET stops = 0
+            WHERE ?4 = 1 AND run_id = ?1 AND stage <> 'check' AND stops > 0 AND ${mine}`,
+        )
+        .bind(run_id, lane, lease, this.moved ? 1 : 0),
       this.db
         .prepare(
           `UPDATE copy_runs AS r SET stopped_at = datetime('now'), stopped_phase = ?4, stopped_key = ?5,
-                  stopped_reason = ?6, stopped_retry = ?7, stopped_needs = ?8
+                  stopped_reason = ?6, stopped_retry = ?7, stopped_needs = ?8,
+                  stops = r.stops + (r.stopped_at IS NULL)
             WHERE ?9 = 1 AND r.run_id = ?1 AND r.done_at IS NULL
-              AND EXISTS (SELECT 1 FROM copy_lanes l WHERE l.run_id = ?1 AND l.lane = ?2 AND l.lease = ?3)
+              AND ${mine}
               AND (r.stopped_at IS NULL OR (?5 IS NOT NULL AND (r.stopped_key IS NULL OR r.stopped_key > ?5)))`,
         )
         .bind(
@@ -446,8 +482,8 @@ export class LaneHold {
         )
         .bind(run_id),
     ]);
-    if ((results[1]?.meta.changes ?? 0) === 0) throw new LaneLost();
-    return { stopped: results[2]?.results[0]?.stopped === 1 };
+    if ((letGo?.meta.changes ?? 0) === 0) throw new LaneLost();
+    return { stopped: state?.results[0]?.stopped === 1 };
   }
 }
 
@@ -507,7 +543,8 @@ export async function claimResend(db: D1Database, run: LaneRun): Promise<boolean
 /**
  * When every lane of `run`'s pass is done: end the run, if nothing was copied in it, or begin the next pass. Each is
  * one conditional update, so of the calls that finish the last lanes at the same moment one does it (`ended`,
- * `next`), and the others find nothing to do (null).
+ * `next`), and the others find nothing to do (null). A run that was still copying in its last pass allowed has been
+ * tried often enough: that one stop counts for all of {@link MAX_STOPS}.
  */
 export async function endPass(db: D1Database, run: LaneRun): Promise<"ended" | "next" | null> {
   const open = `run_id = ?1 AND pass = ?2 AND done_at IS NULL AND stopped_at IS NULL AND ${ALL_DONE_SQL}`;
@@ -520,7 +557,7 @@ export async function endPass(db: D1Database, run: LaneRun): Promise<"ended" | "
       .prepare(
         `UPDATE dataset_promotions SET copy_seconds =
                 (SELECT strftime('%s', r.done_at) - strftime('%s', r.started_at) FROM copy_runs r WHERE r.run_id = ?1)
-          WHERE run_id = ?1 AND changes() > 0`,
+          WHERE run_id = ?1 AND copy_seconds IS NULL AND changes() > 0`,
       )
       .bind(run.run_id),
   ]);
@@ -529,7 +566,7 @@ export async function endPass(db: D1Database, run: LaneRun): Promise<"ended" | "
     await db
       .prepare(
         `UPDATE copy_runs SET stopped_at = datetime('now'), stopped_phase = 'objects', stopped_retry = 1,
-                stopped_reason = 'the staged files keep changing'
+                stopped_reason = 'the staged files keep changing', stops = ${MAX_STOPS}
           WHERE ${open} AND ${copied}`,
       )
       .bind(run.run_id, run.pass)
@@ -556,19 +593,36 @@ const AGAIN_SQL = `UPDATE copy_lanes
   WHERE run_id = ?1`;
 
 /**
- * Let a stopped run go on, from where each lane is. One that had come to the end of its last pass begins its
- * passes again.
+ * Have every file of an {@link LaneRun.aged} copy looked at once more before it is published by: the same run and the
+ * same lanes, not done any more. It ends when a whole pass has copied nothing, as before. The pass is the second and
+ * not the first, in which files are counted, and has all but one of {@link MAX_PASSES} before it.
  */
-export async function goOn(db: D1Database, run: LaneRun): Promise<void> {
+export async function lookAgain(db: D1Database, run: LaneRun): Promise<void> {
+  await db.batch([
+    db
+      .prepare(
+        `UPDATE copy_runs SET done_at = NULL, sent_at = NULL, pass = 2, pass_started_at = datetime('now')
+          WHERE run_id = ? AND done_at = ?`,
+      )
+      .bind(run.run_id, run.done_at),
+    db.prepare(`${AGAIN_SQL} AND changes() > 0`).bind(run.run_id),
+  ]);
+}
+
+/**
+ * Let a stopped run go on, from where each lane is. One that had come to the end of its last pass begins its
+ * passes again. `anew` when a person starts again: then its stops are counted from the first.
+ */
+export async function goOn(db: D1Database, run: LaneRun, anew: boolean): Promise<void> {
   const over = run.undone === 0;
   await db.batch([
     db
       .prepare(
         `UPDATE copy_runs SET ${NOT_STOPPED_SQL}, sent_at = NULL, pass_started_at = datetime('now'),
-                pass = CASE WHEN ?2 = 1 THEN 1 ELSE pass END
+                pass = CASE WHEN ?2 = 1 THEN 1 ELSE pass END, stops = CASE WHEN ?3 = 1 THEN 0 ELSE stops END
           WHERE run_id = ?1 AND stopped_at IS NOT NULL`,
       )
-      .bind(run.run_id, over ? 1 : 0),
+      .bind(run.run_id, over ? 1 : 0, anew ? 1 : 0),
     over
       ? db.prepare(`${AGAIN_SQL} AND changes() > 0`).bind(run.run_id)
       : db

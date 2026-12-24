@@ -36,6 +36,7 @@ import {
   type LaneRun,
   type LaneStage,
   type LaneStop,
+  MAX_STOPS,
   PLAN_LANE,
   beginRun,
   claimResend,
@@ -44,6 +45,7 @@ import {
   freeLanes,
   goOn,
   laneState,
+  lookAgain,
   markSent,
   markTold,
   readRun,
@@ -88,19 +90,25 @@ export interface LaneLimits {
 
 /**
  * A lane is about a minute's work: 1,000 files at 27 a second, or 100 GB in a few turns. A turn has a whole
- * invocation to itself, and its limit on requests keeps it inside both allowances of one (`invocation-budget.ts`):
- * a file costs five at the most, and a file that is replaced one D1 query.
+ * invocation to itself, and its limit on requests keeps it inside both allowances of one. The one on D1 queries is
+ * the nearer: a file that is replaced costs one query and as few as three requests (`invocation-budget.ts`).
  */
 export const LANE_LIMITS: LaneLimits = {
   files: 1000,
   bytes: 100 * 1000 ** 3,
   turnMs: 45_000,
-  turnRequests: (SUBREQUESTS_PER_INVOCATION * 2) / 5,
+  turnRequests: SUBREQUESTS_PER_INVOCATION / 4,
   beatMs: 30_000,
   waitMs: 10_000,
   pollMs: 1000,
   retryMs: 500,
 };
+
+/**
+ * Files or parts under way at once in a lane. A Worker may hold six connections, and it is not established whether a
+ * D1 query waits behind them: the sixth is left free, so that the lease can always be renewed.
+ */
+export const LANE_IN_FLIGHT = 5;
 
 /** {@link COPY_LIMITS} and {@link LANE_LIMITS}, or what a test puts in their place: only beside its own S3. */
 function limitsOf(env: Bindings): { copy: CopyLimits; lanes: LaneLimits } {
@@ -111,7 +119,8 @@ function limitsOf(env: Bindings): { copy: CopyLimits; lanes: LaneLimits } {
           lanes?: Partial<LaneLimits>;
         });
   const { lanes, ...copy } = given;
-  return { copy: { ...COPY_LIMITS, ...copy }, lanes: { ...LANE_LIMITS, ...lanes } };
+  const inLane = { ...COPY_LIMITS, inFlight: LANE_IN_FLIGHT };
+  return { copy: { ...inLane, ...copy }, lanes: { ...LANE_LIMITS, ...lanes } };
 }
 
 /** Requests to S3 are asked again up to 8 times, for about a minute in all. */
@@ -427,8 +436,16 @@ async function endPassOf(env: Bindings, run: LaneRun): Promise<"ended" | "next" 
  * Do what a run needs after a lane of it was done: end its pass when that was the last one, and send the lanes of a
  * new pass. Also when the call that should have done so was cut off, so every message that finds its lane done
  * asks. It may be asked any number of times.
+ *
+ * `gaveBack` when this call had a lane that is not done and that no message names, or made lanes: another call may
+ * have sent the free lanes while it did, and not those. Then the free ones are sent again.
  */
-async function carryOn(env: Bindings, datasetId: string, runId: string): Promise<LaneRun | null> {
+async function carryOn(
+  env: Bindings,
+  datasetId: string,
+  runId: string,
+  gaveBack = false,
+): Promise<LaneRun | null> {
   let run = await readRun(env.DB, datasetId);
   if (run?.run_id === runId && run.undone === 0 && (await endPassOf(env, run)) !== null) {
     run = await readRun(env.DB, datasetId);
@@ -440,12 +457,18 @@ async function carryOn(env: Bindings, datasetId: string, runId: string): Promise
     return null;
   }
   const going = run.done_at === null && run.stopped_at === null;
-  if (going && run.sent_at === null && run.undone > 0) await sendLanes(env, run);
+  if (going && run.undone > 0 && (run.sent_at === null || gaveBack)) await sendLanes(env, run);
   return run;
 }
 
 /** Wait before a message is delivered again after an error that is not the lane's, such as D1 being away. */
 const ERROR_RETRY_SECONDS = 30;
+
+/**
+ * Must match `max_retries` of the consumer in wrangler-sccn.toml (production and dev). `attempts` is 1 on the first
+ * delivery, so a retry that is asked for on the one after these goes to the dead-letter queue.
+ */
+export const LANE_MESSAGE_RETRIES = 20;
 
 /**
  * One turn of the lane a message names. Every message is acknowledged or retried here.
@@ -454,6 +477,9 @@ const ERROR_RETRY_SECONDS = 30;
  * that did not get its lane and finds it free, and one delivered AGAIN that finds its lane held. The first delivery of that one was cut off, and the lease it
  * finds can be its own, which ends by itself. On a first delivery a held lane has another message at work, and
  * this one is a duplicate.
+ *
+ * On its last delivery a retry puts it on the dead-letter queue, which nothing reads. That is said once, by one line
+ * and one point of the error record (ADR 0151), and the lane waits for an approval to send it again.
  */
 export async function handleCopyLaneMessage(
   message: Message<CopyLaneMessage>,
@@ -461,6 +487,16 @@ export async function handleCopyLaneMessage(
   queue: string,
 ): Promise<void> {
   const ref = message.body;
+  const last = message.attempts > LANE_MESSAGE_RETRIES;
+  const retry = (delaySeconds: number) => {
+    message.retry({ delaySeconds });
+    if (!last) return;
+    // Stable tag: alert on "[copy-lanes] message given up".
+    console.error(
+      `${TAG} message given up: ${ref.dataset_id}, lane ${ref.lane} of pass ${ref.pass}, after ${message.attempts} deliveries`,
+    );
+    recordQueueMessageFailure(env, queue, "queue-give-up");
+  };
   try {
     const { lanes: limits } = limitsOf(env);
     const turn = await takeTurn(env, ref, {
@@ -485,12 +521,12 @@ export async function handleCopyLaneMessage(
       if (turn.kind === "not-taken" && run !== null) {
         const lane = await laneState(env.DB, ref);
         if (lane === "held" && message.attempts > 1) {
-          return message.retry({ delaySeconds: LEASE_SECONDS });
+          return retry(LEASE_SECONDS);
         }
         // Let go by this very call, whose answer from D1 was lost, or by another a moment ago: it may be that nobody
         // sends it.
         const going = run.done_at === null && run.stopped_at === null;
-        if (lane === "free" && going) return message.retry({ delaySeconds: TURN_PAUSE_SECONDS });
+        if (lane === "free" && going) return retry(TURN_PAUSE_SECONDS);
       }
     }
     message.ack();
@@ -499,8 +535,8 @@ export async function handleCopyLaneMessage(
       `${TAG} ${ref.dataset_id}: lane ${ref.lane} of pass ${ref.pass} (attempt ${message.attempts}):`,
       err,
     );
-    message.retry({ delaySeconds: ERROR_RETRY_SECONDS });
-    recordQueueMessageFailure(env, queue, "queue-retry");
+    retry(ERROR_RETRY_SECONDS);
+    if (!last) recordQueueMessageFailure(env, queue, "queue-retry");
   }
 }
 
@@ -516,8 +552,9 @@ export interface StageCall {
   /** The publication request it is for, when only that one's run will do. */
   requestId: number | null;
   /**
-   * The run that this caller was told of before, or null. What stopped it is new to them if nobody has said it yet.
-   * To anybody else it is not: they approve again because they know, or to find out, and the run goes on.
+   * The run that this caller was told of before, or null for one who starts anew. What stopped it is new to them if
+   * nobody has said it yet. To anybody else it is not: they approve again because they know, or to find out, and the
+   * run goes on.
    */
   follows: string | null;
   /** What this call may do itself, shared by the stages it goes through. */
@@ -532,7 +569,15 @@ interface Amount {
 export type StageOutcome =
   | { kind: "done"; runId: string; pass: number; done: Amount }
   | { kind: "more"; runId: string; pass: number; done: Amount; total: Amount | null }
-  | { kind: "stopped"; runId: string; stop: LaneStop; done: Amount; total: Amount | null }
+  /** `gaveUp` after {@link MAX_STOPS} stops in a row without progress: then nobody is to ask again by itself. */
+  | {
+      kind: "stopped";
+      runId: string;
+      stop: LaneStop;
+      gaveUp: boolean;
+      done: Amount;
+      total: Amount | null;
+    }
   /** The run is over by another call, or not wanted any more: the dataset's row says which. */
   | { kind: "gone" };
 
@@ -551,19 +596,28 @@ const isSmall = (run: LaneRun, { files, bytes }: LaneLimits, folders: number): b
   run.planned_objects <= files &&
   run.planned_bytes <= bytes;
 
-/** Work on the lanes of a run in this call, pass after pass, until it is over, stopped, or the call is spent. */
-async function workHere(env: Bindings, runId: string, datasetId: string, budget: CallBudget) {
+/**
+ * Work on the lanes of a run in this call, pass after pass, until it is over, stopped, or the call is spent. Whether
+ * it let one go that is not done.
+ */
+async function workHere(
+  env: Bindings,
+  runId: string,
+  datasetId: string,
+  budget: CallBudget,
+): Promise<boolean> {
   for (;;) {
     const lanes = await freeLanes(env.DB, { dataset_id: datasetId, run_id: runId });
     if (lanes.length === 0) {
       const run = await readRun(env.DB, datasetId);
-      if (run?.run_id !== runId || (await endPassOf(env, run)) !== "next") return;
+      if (run?.run_id !== runId || (await endPassOf(env, run)) !== "next") return false;
       continue;
     }
     for (const lane of lanes) {
-      if (spent(budget)) return;
+      if (spent(budget)) return false;
       const turn = await takeTurn(env, lane, budget);
-      if (turn.kind !== "done" || turn.stopped) return;
+      if (turn.kind === "more" || turn.kind === "again") return true;
+      if (turn.kind !== "done" || turn.stopped) return false;
     }
   }
 }
@@ -587,40 +641,51 @@ export async function driveStage(call: StageCall): Promise<StageOutcome> {
     (call.runId === undefined || r.run_id === call.runId);
   const tell = async (r: LaneRun, stop: LaneStop): Promise<StageOutcome> => {
     await markTold(db, r);
-    return { kind: "stopped", runId: r.run_id, stop, ...amounts(r) };
+    const gaveUp = stop.retry && r.stops >= MAX_STOPS;
+    return { kind: "stopped", runId: r.run_id, stop, gaveUp, ...amounts(r) };
   };
 
   const stop = joins(run) ? stopOf(run) : null;
+  // One who starts anew has every try again; one who follows the run has those that are left.
+  const anew = call.follows === null;
   let resumed = false;
   if (joins(run) && stop !== null) {
     if (run.run_id === call.follows && run.stopped_told === 0) return tell(run, stop);
     if (stage !== "check") {
-      await goOn(db, run);
+      await goOn(db, run, anew);
       resumed = true;
     }
   }
   if (!joins(run) || (stop !== null && stage === "check")) {
     // A check that found something begins again: what it stopped at has been sent again since, or something else.
     const runId = call.runId ?? crypto.randomUUID();
-    await beginRun(db, { datasetId, runId, stage, requestId: call.requestId }, run?.run_id ?? null);
+    const stops = joins(run) && !anew ? run.stops : 0;
+    const next = { datasetId, runId, stage, requestId: call.requestId, stops };
+    await beginRun(db, next, run?.run_id ?? null);
   }
   run = await read();
+  if (joins(run) && run.aged === 1) {
+    await lookAgain(db, run);
+    run = await read();
+  }
   if (!joins(run)) return { kind: "gone" };
   const { run_id: runId } = run;
 
   if (run.done_at === null && run.sent_at === null && (run.held === 0 || resumed)) {
     // Nobody was asked to work on it yet: this call lists the files, and does them too when they are few. After a
     // stop a lane may still be held, by a call that has not come to its end; the others have to be sent.
+    let gaveBack = false;
     if (run.planned === 0 && !spent(budget)) {
       const plan = { dataset_id: datasetId, run_id: runId, pass: run.pass, lane: PLAN_LANE };
-      await takeTurn(env, plan, budget);
+      const turn = await takeTurn(env, plan, budget);
+      gaveBack = turn.kind !== "not-taken";
       run = await read();
     }
     const folders = stage === "copy" ? PROMOTED_FOLDERS.length : 1;
     if (run !== null && isSmall(run, limits, folders)) {
-      await workHere(env, runId, datasetId, budget);
+      gaveBack = (await workHere(env, runId, datasetId, budget)) || gaveBack;
     }
-    run = await carryOn(env, datasetId, runId);
+    run = await carryOn(env, datasetId, runId, gaveBack);
   }
 
   for (const until = Date.now() + limits.waitMs; ; ) {

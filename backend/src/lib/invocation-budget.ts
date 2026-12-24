@@ -171,9 +171,14 @@
  *
  * With the queue of ADR 0195 bound, such a call does the same only for a dataset that is one lane's work; for any
  * other it lists the files within the same limits, sends the lanes and looks at D1 once a second for ten seconds.
- * A TURN OF A LANE has an invocation to itself (`max_batch_size = 1`): 4,000 requests to S3 at most
- * (`LANE_LIMITS` in `services/copy-lanes.ts`), and in D1 about ten statements, one for every six parts of an object
- * over 5 GiB, and one for each file of the other folders that is replaced, at five requests each: 800 at most.
+ * A TURN OF A LANE has an invocation to itself (`max_batch_size = 1`): 2,500 requests to S3 at most
+ * (`LANE_LIMITS` in `services/copy-lanes.ts`), and as many more as the five files it has begun by then still need.
+ * Its D1 queries are one for each file of the other folders that is replaced, about ten of its own, and one each
+ * 30 seconds. A replaced file costs three requests when it has another size than the public one (the copy, and a
+ * HEAD of both), and five when it has the same (a HEAD of both before the copy too). So the worst case is
+ * 2,500 / 3 + 5 = 839 for the files and at most 40 besides, in a turn of 15 minutes: about 880 of
+ * D1_QUERIES_PER_INVOCATION (1,000). An object over 5 GiB costs one query for every five parts and four besides, but
+ * there is time for only a few of those in a turn.
  *
  * The table counts each statement once. The D1 guard (`lib/d1-guard.ts`) retries a read refused by a
  * transient condition, and every retry is one more D1 query against D1_QUERIES_PER_INVOCATION: a

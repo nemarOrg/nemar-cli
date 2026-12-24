@@ -12,7 +12,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { annexMarkerKey } from "../../shared/storage-location.js";
 import { LANE_TRIES } from "../src/services/copy-lanes-record";
-import { interceptingD1, yieldingD1 } from "./helpers/d1";
+import { failingD1, interceptingD1, yieldingD1 } from "./helpers/d1";
 import type { Waiting } from "./helpers/driven-queue";
 import {
   type Answer,
@@ -235,34 +235,6 @@ describe("a call that is cut off", () => {
     expect(cuts).toBeGreaterThan(30);
   }, 300_000);
 
-  /** The one statement, or batch, that `hit` says yes to fails, before it took effect or after. */
-  const failingOnce = (d1: D1Database, when: "before" | "after", hit: () => boolean) => {
-    const once = async <T>(run: () => Promise<T>): Promise<T> => {
-      const fails = hit();
-      if (fails && when === "before") throw new Error("D1 did not answer (test)");
-      const result = await run();
-      if (fails) throw new Error("D1's answer was lost (test)");
-      return result;
-    };
-    return {
-      prepare(sql: string) {
-        const inner = d1.prepare(sql) as D1PreparedStatement & { __execForBatch(): unknown };
-        const api = {
-          bind(...values: unknown[]) {
-            inner.bind(...values);
-            return api;
-          },
-          run: () => once(() => inner.run()),
-          first: () => once(() => inner.first()),
-          all: () => once(() => inner.all()),
-          __execForBatch: () => inner.__execForBatch(),
-        };
-        return api;
-      },
-      batch: (statements: D1PreparedStatement[]) => once(() => d1.batch(statements)),
-    } as unknown as D1Database;
-  };
-
   test.each(["before", "after"] as const)(
     "by nothing but a database that fails once, %s the statement took effect: no key is left out, and no approval is needed",
     async (when) => {
@@ -281,7 +253,7 @@ describe("a call that is cut off", () => {
         let calls = 0;
         let failed = false;
         w.d1 = (d1) =>
-          failingOnce(d1, when, () => {
+          failingD1(d1, when, () => {
             calls += 1;
             failed ||= calls === nth;
             return calls === nth;

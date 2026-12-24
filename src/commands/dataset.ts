@@ -5816,6 +5816,11 @@ Examples:
         if (pass && done) {
           console.log(`    Pass ${plain(String(pass))}: ${promotionAmounts(done, total ?? null)}`);
         }
+        if (result.promotion.quiet) {
+          console.log(
+            `    Nobody has worked on it for some minutes. An administrator goes on with it: nemar admin dataset publish approve ${datasetId} --resume`,
+          );
+        }
         if (result.promotion.reason) {
           console.log(
             `    Stopped at ${plain(result.promotion.phase ?? "an unknown step")}: ${plain(result.promotion.reason)}`,

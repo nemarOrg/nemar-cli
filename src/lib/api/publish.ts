@@ -86,6 +86,8 @@ export interface PublishStatusResponse {
     pass?: number | null;
     done?: { objects: number; bytes: number } | null;
     total?: { objects: number; bytes: number } | null;
+    /** Whether nobody has worked on it for some minutes, so that it waits for an approval. */
+    quiet?: boolean;
   };
   updated_at?: string;
   message?: string;

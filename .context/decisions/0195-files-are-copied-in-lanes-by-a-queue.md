@@ -38,6 +38,10 @@ Forty datasets at once each kept that speed: the limit is one line of work per d
 7. **The approval waits and reports.**
    It begins the run, sends the lanes, waits up to ten seconds, and answers in the fields of before.
    When nobody held a lane and nothing moved for two minutes, it sends the unfinished lanes again.
+   A copy that ended more than ten minutes ago is not published by as it is:
+   an upload session from before the promotion can write for up to two hours, and nobody would look at what it wrote.
+   Such an approval begins one more pass of the same run,
+   and the promotion ends only when a whole pass has again copied nothing.
    The marker before the first file, the look for files outside the known folders, the git-annex branch and the dataset's row stay the approval's, in the order of ADR 0194.
 8. **The look before the row changes, and the lock step after a promotion, run in lanes as well.**
    The first belongs to one publication request: its lanes end at their next turn when that request is denied or withdrawn, and a finished look counts for 15 minutes, because files can still be uploaded.
@@ -45,8 +49,15 @@ Forty datasets at once each kept that speed: the limit is one line of work per d
 9. **S3's 503 is waited out.**
    A request is asked again up to eight times, after growing, random pauses.
    A turn that still fails gives the lane back with its place and a delay, and eight such turns in a row without progress stop the run.
+   A copy that S3 does not answer is asked for once in a turn, because it is waited for ten minutes and a call lives for fifteen.
 10. **A stop is recorded once, the lowest key winning**, and the other lanes end at their next turn.
     The approval that followed the run is told of it; any later approval lets the run go on from where each lane is.
+    A stop that may pass is answered with a 5xx, after which the CLI asks again by itself.
+    After three of them in a row without progress it is a 409, which no CLI asks again after:
+    CLI 0.10.80 begins its count of failures anew with every answer between two stops, and would never end.
+    Progress is a key or a part that is done.
+    In the look before the row changes it is not, because that look begins with the first file after a stop.
+    A person who approves again has all three anew.
 11. **Without the queue's binding everything runs as before**, and a dataset that is no more than one lane's work is copied in the approval's own call.
 
 The table and the queue are not only for publications: `copy_runs.kind` says what a run is for, and the move of private datasets (ADR 0194, phase 5b) is to become a second kind.
@@ -60,6 +71,11 @@ The table and the queue are not only for publications: `copy_runs.kind` says wha
 - `nemar dataset publish status` shows the pass and how much is done, and `dataset_promotions.copy_seconds` how long the copying took.
 - Four queues have to exist before a deploy that names them (`backend/wrangler-sccn.toml`).
 - A message that ends in the dead-letter queue is not looked at by anything: the run waits for the next approval, which sends its lanes again.
+  It is told by the log line `[copy-lanes] message given up` and the reason `queue-give-up` of ADR 0151,
+  and `publish status` says when nobody has worked on a run for some minutes.
+- A lane has five files or parts under way and not six:
+  a Worker may hold six connections, and it is not established whether a D1 query waits behind them.
+- A turn makes 2,500 requests at most, so that its D1 queries stay under the 1,000 of one invocation (`backend/src/lib/invocation-budget.ts`).
 
 ## Alternatives considered
 
@@ -72,6 +88,6 @@ The table and the queue are not only for publications: `copy_runs.kind` says wha
 ## Receipts
 
 - #3343; `.context/plans/prepublish/fast-copy.md` (the plan and the measurements).
-- `backend/test/copy-lanes.test.ts` and `backend/test/copy-lanes-approval.test.ts`: a call cut off before each of its writes, messages doubled and out of order, and two calls that end a pass at the same moment.
+- `backend/test/copy-lanes.test.ts`, `backend/test/copy-lanes-approval.test.ts` and `backend/test/copy-lanes-endings.test.ts`: a call cut off before each of its writes, messages doubled and out of order, two calls that end a pass at the same moment, and a stop that never passes.
 - Not measured yet: the speed on Amazon and on Cloudflare's queue.
   The canary of the plan (100,000 small files and several of 4 to 5 GiB) comes before the release.

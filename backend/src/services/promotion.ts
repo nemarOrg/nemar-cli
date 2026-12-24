@@ -512,6 +512,8 @@ export interface PromotionStatus {
   pass: number | null;
   done: { objects: number; bytes: number } | null;
   total: { objects: number; bytes: number } | null;
+  /** Whether nobody has worked on its lanes for some minutes: then it waits for an approval. */
+  quiet: boolean;
 }
 
 /**
@@ -543,6 +545,7 @@ export async function promotionStatus(
     done: lanes && { objects: lanes.objects, bytes: lanes.bytes },
     total:
       lanes?.planned === 1 ? { objects: lanes.planned_objects, bytes: lanes.planned_bytes } : null,
+    quiet: lanes?.quiet === 1,
   };
 }
 
@@ -557,9 +560,24 @@ const PHASE_WORDS: Record<string, string> = {
   finish: "recording that it is done",
 };
 
+/**
+ * The lanes stopped at something that may pass by itself, and has not in `MAX_STOPS` stops in a row. It is answered
+ * with a status that no CLI asks again after: 0.10.80 begins its count of failures anew with every answer between two
+ * stops, and would never end.
+ */
+class LanesGaveUp extends Error {
+  constructor(readonly stop: PromotionStop) {
+    super(stop.reason);
+    this.name = "LanesGaveUp";
+  }
+}
+
 /** The error that a run of lanes was stopped by, as the approval's own copying would have thrown it. */
-const stopOfLanes = ({ stop }: Extract<StageOutcome, { kind: "stopped" }>): PromotionStop =>
-  new PromotionStop(
+function stopOfLanes({
+  stop,
+  gaveUp,
+}: Extract<StageOutcome, { kind: "stopped" }>): PromotionStop | LanesGaveUp {
+  const thrown = new PromotionStop(
     stop.phase as PromotionStop["phase"],
     stop.key,
     stop.reason,
@@ -567,6 +585,11 @@ const stopOfLanes = ({ stop }: Extract<StageOutcome, { kind: "stopped" }>): Prom
     undefined,
     stop.needs as PromotionStop["needs"],
   );
+  return gaveUp ? new LanesGaveUp(thrown) : thrown;
+}
+
+const GAVE_UP_WORDS =
+  "It was tried again and again without getting any further, and is not tried by itself any more.";
 
 /** {@link checkStagedFiles} in lanes: the same answers, and the run's id for the continuation. */
 async function checkInLanes(
@@ -588,7 +611,9 @@ async function checkInLanes(
   }
   if (checked.kind === "stopped") {
     // One that may pass by itself says nothing about a file.
-    throw checked.stop.retry ? new Error(checked.stop.reason) : stopOfLanes(checked);
+    throw checked.stop.retry && !checked.gaveUp
+      ? new Error(checked.stop.reason)
+      : stopOfLanes(checked);
   }
   return {
     done: checked.kind === "done",
@@ -659,6 +684,10 @@ export async function promoteForApproval(args: PromotionArgs): Promise<Promotion
         return refusal(datasetId, 409, "promotion_file_not_right", why, err.key);
       }
       const why = err instanceof Error ? err.message : String(err);
+      if (err instanceof LanesGaveUp) {
+        const said = `what has to be checked first could not be read (${why}). ${GAVE_UP_WORDS} When the cause is gone, approving again with --resume looks at the files again.`;
+        return refusal(datasetId, 409, "promotion_not_checked", said, err.stop.key);
+      }
       return refusal(
         datasetId,
         503,
@@ -760,7 +789,8 @@ export async function promoteForApproval(args: PromotionArgs): Promise<Promotion
     return { kind: "done" };
   } catch (err) {
     await alertIfPolicyFull(env, err);
-    const stop = err instanceof PromotionStop ? err : null;
+    const gaveUp = err instanceof LanesGaveUp;
+    const stop = gaveUp ? err.stop : err instanceof PromotionStop ? err : null;
     const at = stop?.phase ?? phase;
     const reason = stop?.reason ?? (err instanceof Error ? err.message : String(err));
     const retry = stop
@@ -769,11 +799,11 @@ export async function promoteForApproval(args: PromotionArgs): Promise<Promotion
     console.error(`${TAG} ${datasetId}: stopped at ${at}: ${reason}`, stop?.cause ?? "");
     await recordStop(db, datasetId, { phase: at, key: stop?.key ?? null, reason });
     const next = retry
-      ? "The staged data is complete, and approving again with --resume goes on from here."
+      ? `${gaveUp ? `${GAVE_UP_WORDS} ` : ""}The staged data is complete, and approving again with --resume goes on from here.`
       : "The staged data is complete, but this does not pass by itself: a NEMAR administrator has to repair it first (section 9 of .context/sts-policy-canary-runbook.md), and approve again with --resume after that.";
     return {
       kind: "stopped",
-      status: retry ? 500 : 409,
+      status: retry && !gaveUp ? 500 : 409,
       code: "promotion_stopped",
       phase: at,
       key: stop?.key ?? null,
@@ -796,6 +826,13 @@ export interface LockInLanes {
 
 /** What the lock step's continuation says when it is done in lanes: the run, and how many the caller knows of. */
 const LOCK_TOKEN = /^lanes:([0-9a-f-]{36}):(\d{1,15})$/;
+
+/**
+ * The lock step's continuation as S3 may be asked with it. One of the lanes means nothing there: the queue was taken
+ * away between two calls, and the step begins with the first object.
+ */
+export const withoutLanesToken = (continuation: string | undefined): string | undefined =>
+  continuation !== undefined && LOCK_TOKEN.test(continuation) ? undefined : continuation;
 
 /**
  * Lock every object of a dataset that this very request has promoted, in lanes; or null for any other dataset, and

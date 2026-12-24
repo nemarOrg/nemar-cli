@@ -11,6 +11,8 @@
 -- `sent_at` is when the unfinished lanes were last put on the queue, NULL while those of a new pass were not.
 -- `done_at` is the end of the run. `stopped_*` is what a person has to know of, `stopped_told` whether an
 -- approval has said so. A key is named here and nowhere a public log reads.
+-- `stops` counts the stops in a row between which nothing was done, so that an approval which only asks again
+-- comes to an end.
 --
 -- The rows go when the run's result was used, or with the dataset. A message on the queue names its run, so one
 -- of an older run finds nothing.
@@ -31,7 +33,8 @@ CREATE TABLE copy_runs (
   stopped_reason TEXT,
   stopped_retry INTEGER,
   stopped_needs TEXT,
-  stopped_told INTEGER NOT NULL DEFAULT 0
+  stopped_told INTEGER NOT NULL DEFAULT 0,
+  stops INTEGER NOT NULL DEFAULT 0
 );
 
 -- Lane 0 is the listing that makes the others: its `cursor` is how far that got, and its counts are the run's
