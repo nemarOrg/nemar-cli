@@ -69,7 +69,7 @@ Targeted tests and the quick gates only.
 ## Part B in detail (lead, 2026-12-24)
 
 What it is for: the three private datasets that are left are 6.6, 36.8 and 50.4 TB, nearly all of it in files over 5 GiB.
-One call at a time copies about 470 MB a second, so the largest takes 30 hours; 32 lanes make it about an hour.
+One call at a time copies about 470 MB a second, so the largest takes 30 hours; 32 lanes make it one and a half to two.
 Only the step that copies is slow for them, so only that step goes into lanes.
 
 1. **`copyThere` runs in lanes**, as a run of kind `move` in the tables and on the queue of Part A.
