@@ -1,6 +1,6 @@
 # ADR 0195: Files are copied in lanes, by the consumer of a queue
 
-**Status:** proposed
+**Status:** accepted
 **Date:** 2026-12-24
 **Owner:** Seyed Yahya Shirazi
 **Amends:** ADR 0194 ("How a publication promotes" and "How an existing private dataset is moved": who copies the files, and when; what is proven of each file is unchanged)
@@ -115,5 +115,8 @@ The command `nemar admin storage migrate` is to it what the approval is to a pub
 - #3343; `.context/plans/prepublish/fast-copy.md` (the plan and the measurements).
 - `backend/test/copy-lanes.test.ts`, `backend/test/copy-lanes-approval.test.ts` and `backend/test/copy-lanes-endings.test.ts`: a call cut off before each of its writes, messages doubled and out of order, two calls that end a pass at the same moment, and a stop that never passes.
 - `backend/test/copy-lanes-move.test.ts` and `test/storage-migrate-lanes-cli.test.ts`: the move of a private dataset, with a check after every request that no stranger could read a file of it.
-- Not measured yet: the speed on Amazon and on Cloudflare's queue.
-  The canary of the plan (100,000 small files and several of 4 to 5 GiB) comes before the release.
+- Measured on Amazon's dev bucket on 2026-12-24, with the engine run on an overloaded computer and a queue in its memory, not on Cloudflare: 100,006 files, three of them of 4.5 GiB, in 773 s, 129 files a second, in two passes of 105 lanes.
+  With a tenth of the first pass's turns cut off: 669 s, and every file was there, locked and right.
+  No SlowDown in 400,000 requests, and 58 to 92 requests without an answer that were made again.
+  The computer was the limit, so the goal of five minutes is not shown yet.
+- Not measured before the release: the speed on Cloudflare's queue.
