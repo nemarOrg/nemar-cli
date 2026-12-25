@@ -12,7 +12,8 @@ The word misleads: the open archive holds such a dataset only on its way to publ
 ## Decision
 
 1. **In this repository `private`, said of a dataset, means pre-published**: uploaded, meant to be published, not public yet.
-   One other dataset has the value too: one that was published and that its authors took back (ADR 0125).
+   Some older datasets do not fit this yet (ADR 0194, decision 9).
+   Other rows have the value too: a published dataset that was unpublished (ADR 0125) or withdrawn (ADR 0064), and an `xx` sandbox, which is never published.
 2. **The value and the identifiers are not renamed.**
    `visibility = 'private'`, the API's fields and the CLI's output stay as they are.
 3. **Prose says "pre-published".**
@@ -21,6 +22,7 @@ The word misleads: the open archive holds such a dataset only on its way to publ
 4. **NEMAR Private is named in full.**
    "The private site", `services/private-auth.ts`, `shared/contract/private-site.ts` and the `private` sessions belong to that product, not to pre-published datasets.
 5. **`visibility` does not say where the files are**; `storage_location` does (ADR 0194).
+   Nor does it say whether the GitHub repository is private: an anonymous deposit is `public` with a private repository (ADR 0065).
 
 ## Consequences
 

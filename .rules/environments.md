@@ -52,7 +52,8 @@ There is no plain `wrangler login` on these machines, so a command reporting "No
 
 ## Three names that look like bugs and are not
 
-**`private`, said of a dataset, means pre-published** (ADR 0196): uploaded, meant to be published, not public yet, or published once and taken back.
+**`private`, said of a dataset, means pre-published** (ADR 0196): uploaded, meant to be published, not public yet.
+Unpublished, withdrawn and sandbox (`xx`) datasets have the value too.
 The value stays; prose says "pre-published".
 NEMAR Private (private.nemar.org) is a separate product for data that stays private.
 
