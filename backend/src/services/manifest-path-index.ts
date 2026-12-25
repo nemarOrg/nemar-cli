@@ -1,19 +1,8 @@
 /**
  * ETag-keyed contiguous-shard path index for version manifests (ADR 0150, #1509).
- *
- * Stores a manifest's `files` entries in document order across Workers Cache API
- * shards of at most 512 entries or 256 KiB of UTF-8 JSON, with a header listing
- * each shard's first path stored LAST so partial builds are invisible (I4).
- *
- * Lookup binary-searches the header's first paths and the single target shard's
- * `[path, entry]` pair array using JavaScript string order (`<`, `<=`, `===`)
- * without property lookups (I7). The header (positive or refusal) is memoized in
- * `ManifestAnswerMemo` under the manifest's ETag; the most recently read shard
- * stays in a single per-isolate slot outside the memo (I8).
- *
- * Every key is scoped by dataset, resolved version tag, and manifest S3 ETag
- * under `/__nemar-internal/manifest-index/v1/`, each component escaped with
- * `encodeURIComponent` (I2, I13, I15).
+ * Shards hold <= 512 entries or 256 KiB UTF-8 JSON in document order; the header
+ * is published LAST so partial builds stay invisible (I4). Keys are scoped by
+ * dataset, resolved version tag, and vouched S3 ETag (I2, I13, I15).
  */
 
 import { toVersionTag } from "../../../shared/contract/version.js";
@@ -26,41 +15,26 @@ import {
   scanManifestStream,
 } from "./manifest-scan";
 
-/** Format tag in the index URL prefix and stored headers. */
 export const INDEX_FORMAT = "v1" as const;
-
-/** Maximum entries in a single shard (ADR 0150, item 4). */
 export const INDEX_SHARD_MAX_ENTRIES = 512;
-
-/** Maximum UTF-8 JSON byte length of a single shard (ADR 0150, item 4). */
 export const INDEX_SHARD_MAX_BYTES = 256 * 1024;
-
-/** Maximum UTF-8 JSON byte length of the header's `firsts` array. */
 export const INDEX_HEADER_MAX_BYTES = 256 * 1024;
-
-/** Maximum shards per manifest, staying well inside Workers' 1,000 Cache API call cap. */
 export const INDEX_MAX_SHARDS = 600;
-
-/** Maximum concurrent shard `cache.put` calls during a build (I8). */
-export const INDEX_PUT_CONCURRENCY = 2;
-
-/** Maximum wall-clock time a background build may run before aborting inside `waitUntil`. */
 export const INDEX_BUILD_DEADLINE_MS = 20_000;
-
-/** TTL for `build-state.json` while a build is in progress. */
 export const INDEX_BUILDING_TTL_SECONDS = 60;
-
-/** TTL for `build-state.json` after a failed or completed build (10-minute backoff). */
 export const INDEX_FAILED_TTL_SECONDS = 600;
-
-/** Memo descriptor for positive and refusal index headers in `ManifestAnswerMemo`. */
-export const INDEX_HEADER_MEMO_DESCRIPTOR = "path-index:header";
-
-/** Seven-day lifetime for shards and headers, matching the edge copy (ADR 0150, item 4). */
 export const INDEX_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60;
 
-/** The two Cache API methods this module uses (`caches.default` in a Worker). */
+const INDEX_PUT_CONCURRENCY = 2;
+const INDEX_HEADER_MEMO_DESCRIPTOR = "path-index:header";
+const INDEX_SCAN_SLICE_BYTES = 64 * 1024;
+const LOCAL_FAILURE_COOLDOWN_MAX_ENTRIES = 256;
+
 export type PathIndexCache = Pick<Cache, "match" | "put">;
+export type PathIndexOutcome = "hit" | "absent" | "none" | "refused" | "broken";
+export type BuildStateStatus = "building" | "failed" | "built";
+type BuildIndexOutcome = "built" | "refused" | "failed" | "skipped";
+type ShardPair = readonly [string, Record<string, unknown>];
 
 export interface StoredIndexHeaderOk {
   format: typeof INDEX_FORMAT;
@@ -70,16 +44,9 @@ export interface StoredIndexHeaderOk {
   firsts: string[];
 }
 
-export interface StoredIndexHeaderRefused {
-  format: typeof INDEX_FORMAT;
-  etag: string;
-  refused: true;
-  reason: string;
-}
-
-export type StoredIndexHeader = StoredIndexHeaderOk | StoredIndexHeaderRefused;
-
-export type PathIndexOutcome = "hit" | "absent" | "none" | "refused" | "broken";
+export type StoredIndexHeader =
+  | StoredIndexHeaderOk
+  | { format: typeof INDEX_FORMAT; etag: string; refused: true; reason: string };
 
 export interface PathIndexTiming {
   durationMs: number;
@@ -94,96 +61,48 @@ export type PathIndexLookupResult =
       entry: Record<string, unknown>;
       timing: PathIndexTiming;
     }
-  | {
-      outcome: "absent" | "none" | "refused" | "broken";
-      timing: PathIndexTiming;
-    };
+  | { outcome: "absent" | "none" | "refused" | "broken"; timing: PathIndexTiming };
 
-export type BuildStateStatus = "building" | "failed" | "built";
-
-export type ShardPair = readonly [string, Record<string, unknown>];
-
-export interface EdgeCopySnapshot {
-  etag: string;
-  body: ReadableStream<Uint8Array>;
-}
-
-export interface BuildIndexOptions {
+interface IndexTarget {
   cache: PathIndexCache;
   origin: string;
   datasetId: string;
   version: string;
   etag: string;
-  /** Re-reads the edge copy; returning null means no copy is present. */
-  readEdgeCopy: () => Promise<EdgeCopySnapshot | null>;
-  /** Optional promise to await before starting puts (e.g. a 304 restamp's put). */
+  memo?: ManifestAnswerMemo;
+}
+
+export interface BuildIndexOptions extends IndexTarget {
+  readEdgeCopy: () => Promise<{ etag: string; body: ReadableStream<Uint8Array> } | null>;
   afterEdgeCopyPut?: Promise<void>;
-  /** Optional per-isolate memo to populate with the stored header (ok or refusal). */
-  memo?: ManifestAnswerMemo;
-  /** Override of {@link INDEX_BUILD_DEADLINE_MS}, for tests. */
   deadlineMs?: number;
-  /** Override of {@link INDEX_SHARD_MAX_ENTRIES}, for tests. */
-  maxEntriesPerShard?: number;
-  /** Override of {@link INDEX_SHARD_MAX_BYTES}, for tests. */
-  maxShardBytes?: number;
-  /** Override of {@link INDEX_MAX_SHARDS}, for tests. */
-  maxShards?: number;
-  /** Override of {@link INDEX_PUT_CONCURRENCY}, for tests. */
-  putConcurrency?: number;
-  /** Clock used for deadline checks; defaults to `Date.now`. */
-  now?: () => number;
-}
-
-export type BuildIndexOutcome = "built" | "refused" | "failed" | "skipped";
-
-export interface LookupIndexedFileOptions {
-  cache: PathIndexCache;
-  origin: string;
-  datasetId: string;
-  version: string;
-  etag: string;
-  path: string;
-  memo?: ManifestAnswerMemo;
-}
-
-export interface ManifestIndexBuilderOptions {
   maxEntriesPerShard?: number;
   maxShardBytes?: number;
   maxShards?: number;
-  onShard?: (shardIndex: number, json: string, bytes: number) => void;
 }
 
 const TEXT_ENCODER = new TextEncoder();
 const NON_ASCII = /[\u0080-\uffff]/;
+const errMsg = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+const utf8ByteLength = (text: string): number =>
+  NON_ASCII.test(text) ? TEXT_ENCODER.encode(text).byteLength : text.length;
 
-function utf8ByteLength(text: string): number {
-  return NON_ASCII.test(text) ? TEXT_ENCODER.encode(text).byteLength : text.length;
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
 }
 
-/**
- * Detach a string from any parent chunk slice (`text.slice` in `manifest-scan.ts`).
- * Both JSC and V8 represent slices of a 64 KiB decoded chunk as sliced strings
- * that retain the whole parent chunk; keeping hundreds of shard first-paths
- * would pin tens of megabytes of dead manifest chunks (breaking I8). Runs once
- * per shard and preserves every UTF-16 code unit, including lone surrogates.
- */
-function detachString(s: string): string {
-  return JSON.parse(JSON.stringify(s)) as string;
-}
+// Detach sliced strings from 64 KiB decoded chunks so firsts never pin dead manifest buffers (I8).
+const detachString = (s: string): string => JSON.parse(JSON.stringify(s)) as string;
 
-/** True for a non-null, non-array object. Shared with `manifest-source.ts`. */
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-/**
- * Whether `JSON.parse(JSON.stringify(value))` gives back a value equal to
- * `value`, for a value `JSON.parse` built (ADR 0150, I10). The only JSON
- * values that do not are numbers: an infinity (`1e999` parses to one, and is
- * written back as `null`) and negative zero (written back as `0`). A property
- * whose value is `undefined` is dropped and reads back as `undefined`, so it
- * is allowed; inside an array it would become `null`, so it is not.
- */
+// True iff JSON.parse(JSON.stringify(v)) equals v: rejects infinities (1e999 -> null) and -0 (I10).
 export function writesBackAsItself(value: unknown): boolean {
   if (typeof value === "number") return Number.isFinite(value) && !Object.is(value, -0);
   if (typeof value === "string" || typeof value === "boolean" || value === null) return true;
@@ -194,66 +113,23 @@ export function writesBackAsItself(value: unknown): boolean {
   return false;
 }
 
-/** Base cache key prefix for one manifest version's ETag-keyed path index (I2, I13, I15). */
-export function manifestIndexPrefix(
-  origin: string,
-  datasetId: string,
-  version: string,
-  etag: string,
-): string {
-  const parts = [datasetId, toVersionTag(version), etag].map(encodeURIComponent);
-  return `${origin}/__nemar-internal/manifest-index/${INDEX_FORMAT}/${parts.join("/")}`;
-}
+// Keys are scoped by dataset, resolved version tag, and vouched S3 ETag (I2, I13, I15).
+export const manifestIndexPrefix = (o: string, d: string, v: string, e: string): string =>
+  `${o}/__nemar-internal/manifest-index/${INDEX_FORMAT}/${[d, toVersionTag(v), e].map(encodeURIComponent).join("/")}`;
+export const manifestIndexHeaderKey = (o: string, d: string, v: string, e: string): string =>
+  `${manifestIndexPrefix(o, d, v, e)}/header.json`;
+export const manifestIndexShardKey = (
+  o: string,
+  d: string,
+  v: string,
+  e: string,
+  n: number,
+): string => `${manifestIndexPrefix(o, d, v, e)}/shard-${n}.json`;
+export const manifestIndexBuildStateKey = (o: string, d: string, v: string, e: string): string =>
+  `${manifestIndexPrefix(o, d, v, e)}/build-state.json`;
+const indexHeaderMemoKey = (d: string, v: string, e: string): string =>
+  [d, toVersionTag(v), e, INDEX_HEADER_MEMO_DESCRIPTOR].map(encodeURIComponent).join("\u0000");
 
-export function manifestIndexHeaderKey(
-  origin: string,
-  datasetId: string,
-  version: string,
-  etag: string,
-): string {
-  return `${manifestIndexPrefix(origin, datasetId, version, etag)}/header.json`;
-}
-
-export function manifestIndexShardKey(
-  origin: string,
-  datasetId: string,
-  version: string,
-  etag: string,
-  shardIndex: number,
-): string {
-  return `${manifestIndexPrefix(origin, datasetId, version, etag)}/shard-${shardIndex}.json`;
-}
-
-export function manifestIndexBuildStateKey(
-  origin: string,
-  datasetId: string,
-  version: string,
-  etag: string,
-): string {
-  return `${manifestIndexPrefix(origin, datasetId, version, etag)}/build-state.json`;
-}
-
-/** Memo key for the stored index header of `(datasetId, versionTag, etag)`. */
-export function indexHeaderMemoKey(datasetId: string, version: string, etag: string): string {
-  return [datasetId, toVersionTag(version), etag, INDEX_HEADER_MEMO_DESCRIPTOR]
-    .map(encodeURIComponent)
-    .join("\u0000");
-}
-
-/**
- * Streaming shard builder implementing {@link FilesVisitor}.
- *
- * Cuts entries in document order into contiguous shards of at most
- * `maxEntriesPerShard` entries or `maxShardBytes` bytes of UTF-8 JSON. Refuses
- * (dropping buffered state and skipping remaining entry values) on:
- * - a second `files` member
- * - a non-object `files` container (array or scalar)
- * - duplicate keys or keys not strictly ascending under JS `<` (UTF-16 order)
- * - a non-object entry
- * - a lossy number (`1e999`, `-Infinity`, `-0`)
- * - an entry whose single-entry shard exceeds `maxShardBytes`
- * - more than `maxShards` shards
- */
 export class ManifestIndexBuilder implements FilesVisitor {
   readonly firsts: string[] = [];
   refused: string | null = null;
@@ -261,37 +137,32 @@ export class ManifestIndexBuilder implements FilesVisitor {
   shards = 0;
   largestShardBytes = 0;
 
-  private readonly maxEntries: number;
-  private readonly maxBytes: number;
-  private readonly maxShards: number;
-  private readonly onShard?: (shardIndex: number, json: string, bytes: number) => void;
-
   private parts: string[] = [];
   private bytes = 2;
   private firstsBytes = 2;
   private previous: string | null = null;
   private resets = 0;
 
-  constructor(options: ManifestIndexBuilderOptions = {}) {
-    this.maxEntries = options.maxEntriesPerShard ?? INDEX_SHARD_MAX_ENTRIES;
-    this.maxBytes = options.maxShardBytes ?? INDEX_SHARD_MAX_BYTES;
-    this.maxShards = options.maxShards ?? INDEX_MAX_SHARDS;
-    this.onShard = options.onShard;
-  }
+  constructor(
+    private readonly opts: {
+      maxEntriesPerShard?: number;
+      maxShardBytes?: number;
+      maxShards?: number;
+      onShard?: (shardIndex: number, json: string) => void;
+    } = {},
+  ) {}
 
   reset(kind?: FilesContainerKind): void {
     this.resets++;
-    if (this.resets > 1) {
-      this.refuse("a second files member");
-      return;
-    }
-    if (kind !== "object") {
+    if (this.resets > 1) this.refuse("a second files member");
+    else if (kind !== "object") {
       this.refuse(kind === "array" ? "files is an array" : "files is not an object");
     }
   }
 
   key(path: string): boolean {
     if (this.refused !== null) return false;
+    // Strict JS UTF-16 `<` order keeps binary search and shard boundaries aligned (I6).
     if (this.previous !== null && !(this.previous < path)) {
       this.refuse(this.previous === path ? "duplicate key" : "keys not strictly ascending");
       return false;
@@ -302,44 +173,42 @@ export class ManifestIndexBuilder implements FilesVisitor {
 
   value(path: string, value: unknown): void {
     if (this.refused !== null) return;
-    if (!isPlainObject(value)) {
-      this.refuse("an entry that is not an object");
-      return;
-    }
+    const reason = this.addEntry(path, value);
+    if (reason !== null) this.refuse(reason);
+  }
+
+  finish(): void {
+    if (this.refused === null && this.parts.length > 0) this.cut();
+  }
+
+  private addEntry(path: string, value: unknown): string | null {
+    if (!isPlainObject(value)) return "an entry that is not an object";
     if (!writesBackAsItself(value)) {
-      this.refuse("a number JSON cannot write back (an infinity or negative zero)");
-      return;
+      return "a number JSON cannot write back (an infinity or negative zero)";
     }
     let pair: string;
     try {
       pair = JSON.stringify([path, value]);
     } catch {
-      this.refuse("an entry that could not be serialized");
-      return;
+      return "an entry that could not be serialized";
     }
+    const maxBytes = this.opts.maxShardBytes ?? INDEX_SHARD_MAX_BYTES;
+    const maxEntries = this.opts.maxEntriesPerShard ?? INDEX_SHARD_MAX_ENTRIES;
+    const maxShards = this.opts.maxShards ?? INDEX_MAX_SHARDS;
     const pairBytes = utf8ByteLength(pair);
     // NEMAR's own generator writes manifests (entries are a few hundred bytes), so entry capture is not capped in manifest-scan.ts.
-    if (pairBytes + 2 > this.maxBytes) {
-      this.refuse("an entry larger than a shard");
-      return;
-    }
+    if (pairBytes + 2 > maxBytes) return "an entry larger than a shard";
     if (
       this.parts.length > 0 &&
-      (this.parts.length >= this.maxEntries || this.bytes + 1 + pairBytes > this.maxBytes)
+      (this.parts.length >= maxEntries || this.bytes + 1 + pairBytes > maxBytes)
     ) {
       this.cut();
     }
     if (this.parts.length === 0) {
-      if (this.firsts.length >= this.maxShards) {
-        this.refuse(`more than ${this.maxShards} shards`);
-        return;
-      }
-      const firstBytes = utf8ByteLength(JSON.stringify(path));
-      const nextFirstsBytes = this.firstsBytes + (this.firsts.length > 0 ? 1 : 0) + firstBytes;
-      if (nextFirstsBytes > INDEX_HEADER_MAX_BYTES) {
-        this.refuse("header first paths larger than limit");
-        return;
-      }
+      if (this.firsts.length >= maxShards) return `more than ${maxShards} shards`;
+      const nextFirstsBytes =
+        this.firstsBytes + (this.firsts.length > 0 ? 1 : 0) + utf8ByteLength(JSON.stringify(path));
+      if (nextFirstsBytes > INDEX_HEADER_MAX_BYTES) return "header first paths larger than limit";
       this.firsts.push(detachString(path));
       this.firstsBytes = nextFirstsBytes;
       this.bytes = 2 + pairBytes;
@@ -348,13 +217,7 @@ export class ManifestIndexBuilder implements FilesVisitor {
     }
     this.parts.push(pair);
     this.entries++;
-  }
-
-  /** Flush the final partial shard, if the build was not refused. */
-  finish(): void {
-    if (this.refused === null && this.parts.length > 0) {
-      this.cut();
-    }
+    return null;
   }
 
   private refuse(reason: string): void {
@@ -367,21 +230,15 @@ export class ManifestIndexBuilder implements FilesVisitor {
   }
 
   private cut(): void {
-    const shardIndex = this.shards;
+    const shardIndex = this.shards++;
     const json = `[${this.parts.join(",")}]`;
-    const byteLength = this.bytes;
-    this.shards++;
-    if (byteLength > this.largestShardBytes) this.largestShardBytes = byteLength;
+    if (this.bytes > this.largestShardBytes) this.largestShardBytes = this.bytes;
     this.parts = [];
     this.bytes = 2;
-    this.onShard?.(shardIndex, json, byteLength);
+    this.opts.onShard?.(shardIndex, json);
   }
 }
 
-/**
- * Greatest index `i` such that `firsts[i] <= path` in JS UTF-16 string order,
- * or `-1` when `firsts` is empty or `path < firsts[0]`.
- */
 export function shardFor(firsts: readonly string[], path: string): number {
   let lo = 0;
   let hi = firsts.length - 1;
@@ -391,17 +248,12 @@ export function shardFor(firsts: readonly string[], path: string): number {
     if (firsts[mid] <= path) {
       found = mid;
       lo = mid + 1;
-    } else {
-      hi = mid - 1;
-    }
+    } else hi = mid - 1;
   }
   return found;
 }
 
-/**
- * Exact binary search over a sorted shard pair array. Compares strings only
- * and never performs property lookup on an object (I7).
- */
+// Compares strings on a pair array without property lookup (I7).
 export function lookupInPairs(
   pairs: readonly ShardPair[],
   path: string,
@@ -418,47 +270,35 @@ export function lookupInPairs(
   return undefined;
 }
 
-/** Parse and validate a stored `header.json` payload, or return `null` if invalid. */
 export function parseStoredIndexHeader(
   text: string,
   expectedEtag?: string,
 ): StoredIndexHeader | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return null;
-  }
-  if (!isPlainObject(parsed)) return null;
-  if (parsed.format !== INDEX_FORMAT) return null;
-  if (typeof parsed.etag !== "string" || parsed.etag.length === 0) return null;
+  const parsed = parseJson(text);
+  if (!isPlainObject(parsed) || parsed.format !== INDEX_FORMAT) return null;
+  if (typeof parsed.etag !== "string" || !parsed.etag) return null;
   if (expectedEtag !== undefined && parsed.etag !== expectedEtag) return null;
-
   if (parsed.refused === true) {
-    if (typeof parsed.reason !== "string") return null;
-    return {
-      format: INDEX_FORMAT,
-      etag: parsed.etag,
-      refused: true,
-      reason: parsed.reason,
-    };
+    return typeof parsed.reason === "string"
+      ? { format: INDEX_FORMAT, etag: parsed.etag, refused: true, reason: parsed.reason }
+      : null;
   }
   if (parsed.refused !== undefined) return null;
-
   const { entries, header, firsts } = parsed;
-  if (typeof entries !== "number" || !Number.isInteger(entries) || entries < 0) return null;
-  if (!isPlainObject(header)) return null;
-  if (!Array.isArray(firsts) || firsts.length > INDEX_MAX_SHARDS) return null;
-  if (entries === 0 && firsts.length !== 0) return null;
-  if (entries > 0 && firsts.length === 0) return null;
-
-  let prev: string | null = null;
-  for (const first of firsts) {
-    if (typeof first !== "string") return null;
-    if (prev !== null && !(prev < first)) return null;
-    prev = first;
+  if (
+    typeof entries !== "number" ||
+    !Number.isInteger(entries) ||
+    entries < 0 ||
+    !isPlainObject(header) ||
+    !Array.isArray(firsts) ||
+    firsts.length > INDEX_MAX_SHARDS ||
+    (entries === 0) !== (firsts.length === 0)
+  ) {
+    return null;
   }
-
+  for (let i = 0; i < firsts.length; i++) {
+    if (typeof firsts[i] !== "string" || (i > 0 && !(firsts[i - 1] < firsts[i]))) return null;
+  }
   return {
     format: INDEX_FORMAT,
     etag: parsed.etag,
@@ -468,41 +308,21 @@ export function parseStoredIndexHeader(
   };
 }
 
-/** Parse and validate a stored `shard-<n>.json` payload, or return `null` if invalid. */
 export function parseStoredShard(text: string): ShardPair[] | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return null;
-  }
+  const parsed = parseJson(text);
   if (!Array.isArray(parsed) || parsed.length === 0) return null;
-
-  let prev: string | null = null;
-  for (const item of parsed) {
+  for (let i = 0; i < parsed.length; i++) {
+    const item = parsed[i];
     if (!Array.isArray(item) || item.length !== 2) return null;
-    const [key, entry] = item;
-    if (typeof key !== "string" || !isPlainObject(entry)) return null;
-    if (prev !== null && !(prev < key)) return null;
-    prev = key;
+    if (typeof item[0] !== "string" || !isPlainObject(item[1])) return null;
+    if (i > 0 && !(parsed[i - 1][0] < item[0])) return null;
   }
   return parsed as ShardPair[];
 }
 
-// ---- per-isolate state (outside ManifestAnswerMemo, I8) ---------------------
-
-interface CachedShardSlot {
-  key: string;
-  pairs: ShardPair[];
-}
-
-/** Single-shard per-isolate cache slot outside `ManifestAnswerMemo` (I8). */
-let lastShard: CachedShardSlot | null = null;
-
-/** Prefixes currently being built by this isolate, preventing duplicate local builds. */
+// Single-shard per-isolate slot kept outside ManifestAnswerMemo (I8).
+let lastShard: { key: string; pairs: ShardPair[] } | null = null;
 const inFlightBuilds = new Set<string>();
-
-const LOCAL_FAILURE_COOLDOWN_MAX_ENTRIES = 256;
 const localFailureCooldownUntil = new Map<string, number>();
 
 function isInLocalFailureCooldown(prefix: string, nowMs: number): boolean {
@@ -514,227 +334,203 @@ function isInLocalFailureCooldown(prefix: string, nowMs: number): boolean {
 }
 
 function recordLocalFailureCooldown(prefix: string, nowMs: number): void {
+  localFailureCooldownUntil.delete(prefix);
   if (localFailureCooldownUntil.size >= LOCAL_FAILURE_COOLDOWN_MAX_ENTRIES) {
     for (const [k, until] of localFailureCooldownUntil) {
       if (nowMs >= until) localFailureCooldownUntil.delete(k);
     }
-    while (localFailureCooldownUntil.size >= LOCAL_FAILURE_COOLDOWN_MAX_ENTRIES) {
-      const oldest = localFailureCooldownUntil.keys().next().value;
-      if (oldest === undefined) break;
+    const oldest = localFailureCooldownUntil.keys().next().value;
+    if (localFailureCooldownUntil.size >= LOCAL_FAILURE_COOLDOWN_MAX_ENTRIES && oldest) {
       localFailureCooldownUntil.delete(oldest);
     }
   }
-  localFailureCooldownUntil.delete(prefix);
   localFailureCooldownUntil.set(prefix, nowMs + INDEX_FAILED_TTL_SECONDS * 1_000);
 }
 
-/** Clear per-isolate shard slot and in-flight build tracking (for test resets). */
 export function resetManifestPathIndexState(): void {
   lastShard = null;
   inFlightBuilds.clear();
   localFailureCooldownUntil.clear();
 }
 
-/** True if this isolate already has a build in flight for `(origin, datasetId, version, etag)`. */
-export function isIndexBuildInFlight(
-  origin: string,
-  datasetId: string,
-  version: string,
-  etag: string,
-): boolean {
+export function isIndexBuildInFlight(o: string, d: string, v: string, e: string): boolean {
   try {
-    return inFlightBuilds.has(manifestIndexPrefix(origin, datasetId, version, etag));
+    return inFlightBuilds.has(manifestIndexPrefix(o, d, v, e));
   } catch {
     return false;
   }
 }
 
-// ---- lookup ----------------------------------------------------------------
+type TimedResult<T> =
+  | { kind: "ok"; value: T }
+  | { kind: "error"; error: unknown }
+  | { kind: "timeout" };
 
-/**
- * Look up a single normalized file path in the ETag-keyed path index.
- *
- * Memoizes both positive and refusal headers in `options.memo` (when given)
- * and keeps the most recently read parsed shard in the isolate's 1-shard slot.
- * Never throws; any missing, unreadable, or corrupt shard returns `"broken"`
- * so callers fall back to per-path cache or scan (never 404, I5 and I11).
- */
+function awaitWithin<T>(
+  work: Promise<T>,
+  ms?: number,
+  onLate?: (v: T) => void,
+): Promise<TimedResult<T>> {
+  const settled = work.then(
+    (value): TimedResult<T> => ({ kind: "ok", value }),
+    (error): TimedResult<T> => ({ kind: "error", error }),
+  );
+  if (ms === undefined) return settled;
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (res: TimedResult<T>): boolean => {
+      if (done) return false;
+      done = true;
+      clearTimeout(timer);
+      resolve(res);
+      return true;
+    };
+    const timer = setTimeout(() => finish({ kind: "timeout" }), Math.max(0, ms));
+    if (ms <= 0) finish({ kind: "timeout" });
+    void settled.then((r) => {
+      if (!finish(r) && r.kind === "ok") onLate?.(r.value);
+    });
+  });
+}
+
+async function matchCachedText(
+  cache: PathIndexCache,
+  key: string,
+  label: string,
+  ms?: number,
+): Promise<{ kind: "hit"; text: string } | { kind: "miss" | "error" | "timeout" }> {
+  let hit: Response | undefined;
+  let timedOut = false;
+  const work = (async () => {
+    hit = await cache.match(new Request(key));
+    if (timedOut || !hit) {
+      await hit?.body?.cancel().catch(() => {});
+      return { kind: "miss" as const };
+    }
+    if (!hit.ok) {
+      await hit.body?.cancel().catch(() => {});
+      return { kind: "error" as const };
+    }
+    return { kind: "hit" as const, text: await hit.text() };
+  })();
+  const res = await awaitWithin(work, ms);
+  if (res.kind === "timeout") {
+    timedOut = true;
+    await hit?.body?.cancel().catch(() => {});
+    return { kind: "timeout" };
+  }
+  if (res.kind === "error") {
+    console.error(`[manifest-index] ${label} match failed key=${key}:`, errMsg(res.error));
+    return { kind: "error" };
+  }
+  return res.value;
+}
+
+// Never throws; missing or corrupt entries return "broken" so callers fall back (I5, I11).
 export async function lookupIndexedFile(
-  options: LookupIndexedFileOptions,
+  options: IndexTarget & { path: string },
 ): Promise<PathIndexLookupResult> {
   const started = performance.now();
   let reads = 0;
-  const makeTiming = (outcome: PathIndexOutcome): PathIndexTiming => ({
-    durationMs: performance.now() - started,
+  const finish = (outcome: Exclude<PathIndexOutcome, "hit">): PathIndexLookupResult => ({
     outcome,
-    reads,
+    timing: { durationMs: performance.now() - started, outcome, reads },
   });
 
   try {
     const { cache, origin, datasetId, version, etag, path, memo } = options;
     const prefix = manifestIndexPrefix(origin, datasetId, version, etag);
     const headerMemo = indexHeaderMemoKey(datasetId, version, etag);
-
     let storedHeader = memo?.get<StoredIndexHeader>(headerMemo);
     if (storedHeader === undefined) {
       reads++;
       const headerKey = `${prefix}/header.json`;
-      let hit: Response | undefined;
-      try {
-        hit = await cache.match(new Request(headerKey, { method: "GET" }));
-      } catch (err) {
-        console.error(
-          `[manifest-index] header match failed key=${headerKey}:`,
-          err instanceof Error ? err.message : String(err),
-        );
-        return { outcome: "broken", timing: makeTiming("broken") };
-      }
-      if (!hit) return { outcome: "none", timing: makeTiming("none") };
-      if (!hit.ok) {
-        await hit.body?.cancel().catch(() => {});
-        return { outcome: "broken", timing: makeTiming("broken") };
-      }
-      const parsed = parseStoredIndexHeader(await hit.text(), etag);
+      const raw = await matchCachedText(cache, headerKey, "header");
+      if (raw.kind === "miss") return finish("none");
+      if (raw.kind !== "hit") return finish("broken");
+      const parsed = parseStoredIndexHeader(raw.text, etag);
       if (parsed === null) {
         console.warn(`[manifest-index] stored header invalid; falling back key=${headerKey}`);
-        return { outcome: "broken", timing: makeTiming("broken") };
+        return finish("broken");
       }
       memo?.set(headerMemo, parsed);
       storedHeader = parsed;
     }
 
-    if ("refused" in storedHeader) {
-      return { outcome: "refused", timing: makeTiming("refused") };
-    }
-
+    if ("refused" in storedHeader) return finish("refused");
     const shardIndex = shardFor(storedHeader.firsts, path);
-    if (shardIndex < 0) {
-      return { outcome: "absent", timing: makeTiming("absent") };
-    }
+    if (shardIndex < 0) return finish("absent");
 
     const shardKey = `${prefix}/shard-${shardIndex}.json`;
-    let pairs: ShardPair[];
-    if (lastShard !== null && lastShard.key === shardKey) {
-      pairs = lastShard.pairs;
-    } else {
+    let pairs = lastShard !== null && lastShard.key === shardKey ? lastShard.pairs : null;
+    if (pairs === null) {
       reads++;
-      let hit: Response | undefined;
-      try {
-        hit = await cache.match(new Request(shardKey, { method: "GET" }));
-      } catch (err) {
-        console.error(
-          `[manifest-index] shard match failed key=${shardKey}:`,
-          err instanceof Error ? err.message : String(err),
-        );
-        return { outcome: "broken", timing: makeTiming("broken") };
-      }
-      if (!hit) return { outcome: "broken", timing: makeTiming("broken") };
-      if (!hit.ok) {
-        await hit.body?.cancel().catch(() => {});
-        return { outcome: "broken", timing: makeTiming("broken") };
-      }
-      const parsed = parseStoredShard(await hit.text());
+      const raw = await matchCachedText(cache, shardKey, "shard");
+      if (raw.kind !== "hit") return finish("broken");
+      const parsed = parseStoredShard(raw.text);
       if (parsed === null) {
         console.warn(`[manifest-index] stored shard invalid; falling back key=${shardKey}`);
-        return { outcome: "broken", timing: makeTiming("broken") };
+        return finish("broken");
       }
       lastShard = { key: shardKey, pairs: parsed };
       pairs = parsed;
     }
 
     const entry = lookupInPairs(pairs, path);
-    if (entry === undefined) {
-      return { outcome: "absent", timing: makeTiming("absent") };
-    }
-    return {
-      outcome: "hit",
-      header: storedHeader.header,
-      entry,
-      timing: makeTiming("hit"),
-    };
+    return entry === undefined
+      ? finish("absent")
+      : {
+          outcome: "hit",
+          header: storedHeader.header,
+          entry,
+          timing: { durationMs: performance.now() - started, outcome: "hit", reads },
+        };
   } catch (err) {
     console.warn(
       `[manifest-index] lookup failed; falling back dataset=${options.datasetId} version=${options.version}:`,
-      err instanceof Error ? err.message : String(err),
+      errMsg(err),
     );
-    return { outcome: "broken", timing: makeTiming("broken") };
+    return finish("broken");
   }
 }
 
-// ---- build state and background builder ------------------------------------
-
-function isActiveBuildStateText(text: string): boolean {
-  try {
-    const parsed: unknown = JSON.parse(text);
-    return (
-      isPlainObject(parsed) &&
-      (parsed.status === "building" || parsed.status === "failed" || parsed.status === "built")
-    );
-  } catch {
-    return false;
-  }
-}
-
-async function checkBuildStateWithDeadline(
+async function checkBuildState(
   cache: PathIndexCache,
   key: string,
-  getRemainingMs: () => number,
+  ms?: number,
 ): Promise<"active" | "inactive" | "timeout"> {
-  const matchRes = await awaitResultWithinDeadline(
-    cache.match(new Request(key, { method: "GET" })),
-    getRemainingMs(),
-    (late) => {
-      late?.body?.cancel().catch(() => {});
-    },
+  const res = await matchCachedText(cache, key, "build-state", ms);
+  if (res.kind === "timeout") return "timeout";
+  if (res.kind === "error") return "active";
+  if (res.kind !== "hit") return "inactive";
+  const parsed = parseJson(res.text);
+  return isPlainObject(parsed) &&
+    (parsed.status === "building" || parsed.status === "failed" || parsed.status === "built")
+    ? "active"
+    : "inactive";
+}
+
+export const hasActiveBuildState = async (cache: PathIndexCache, key: string): Promise<boolean> =>
+  (await checkBuildState(cache, key)) === "active";
+
+function putJson(
+  cache: PathIndexCache,
+  key: string,
+  body: string,
+  ttlSeconds: number,
+): Promise<void> {
+  return cache.put(
+    new Request(key),
+    new Response(body, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json",
+        "Cache-Control": `max-age=${ttlSeconds}`,
+      },
+    }),
   );
-  if (matchRes.kind === "timeout") return "timeout";
-  if (matchRes.kind === "error") {
-    console.error(
-      `[manifest-index] build-state match failed key=${key}:`,
-      matchRes.error instanceof Error ? matchRes.error.message : String(matchRes.error),
-    );
-    return "active";
-  }
-  const hit = matchRes.value;
-  if (!hit) return "inactive";
-  if (!hit.ok) {
-    await hit.body?.cancel().catch(() => {});
-    return "inactive";
-  }
-  const textRes = await awaitResultWithinDeadline(hit.text(), getRemainingMs());
-  if (textRes.kind === "timeout") {
-    await hit.body?.cancel().catch(() => {});
-    return "timeout";
-  }
-  if (textRes.kind === "error") return "inactive";
-  return isActiveBuildStateText(textRes.value) ? "active" : "inactive";
 }
 
-/**
- * True if an unexpired, valid `build-state.json` entry (`building`, `failed`,
- * or `built`) exists in the Cache API, or if `match` threw (fail-safe to avoid
- * starting a build during a cache outage).
- */
-export async function hasActiveBuildState(cache: PathIndexCache, key: string): Promise<boolean> {
-  let hit: Response | undefined;
-  try {
-    hit = await cache.match(new Request(key, { method: "GET" }));
-  } catch (err) {
-    console.error(
-      `[manifest-index] build-state match failed key=${key}:`,
-      err instanceof Error ? err.message : String(err),
-    );
-    return true;
-  }
-  if (!hit) return false;
-  if (!hit.ok) {
-    await hit.body?.cancel().catch(() => {});
-    return false;
-  }
-  return isActiveBuildStateText(await hit.text());
-}
-
-/** Write `build-state.json` with `max-age=60` (`building`) or `max-age=600` (`failed`/`built`). */
 export async function writeBuildState(
   cache: PathIndexCache,
   key: string,
@@ -743,168 +539,12 @@ export async function writeBuildState(
 ): Promise<void> {
   const ttl = status === "building" ? INDEX_BUILDING_TTL_SECONDS : INDEX_FAILED_TTL_SECONDS;
   const body = JSON.stringify(reason !== undefined ? { status, reason } : { status });
-  try {
-    await cache.put(
-      new Request(key, { method: "GET" }),
-      new Response(body, {
-        status: 200,
-        headers: {
-          "Content-Type": "application/json",
-          "Cache-Control": `max-age=${ttl}`,
-        },
-      }),
-    );
-  } catch (err) {
-    console.error(
-      `[manifest-index] build-state put failed key=${key}:`,
-      err instanceof Error ? err.message : String(err),
-    );
-  }
-}
-
-class BuildAbortError extends Error {
-  constructor(readonly causeKind: "deadline" | "put_failed") {
-    super(`manifest path index build aborted: ${causeKind}`);
-    this.name = "BuildAbortError";
-  }
-}
-
-const INDEX_SCAN_SLICE_BYTES = 64 * 1024;
-
-type TimedResult<T> =
-  | { kind: "ok"; value: T }
-  | { kind: "error"; error: unknown }
-  | { kind: "timeout" };
-
-function awaitResultWithinDeadline<T>(
-  work: Promise<T>,
-  ms: number,
-  onLate?: (value: T) => void,
-): Promise<TimedResult<T>> {
-  if (ms <= 0) {
-    work.then(
-      (value) => onLate?.(value),
-      () => {},
-    );
-    return Promise.resolve({ kind: "timeout" });
-  }
-  return new Promise<TimedResult<T>>((resolve) => {
-    let done = false;
-    const timer = setTimeout(() => {
-      if (done) return;
-      done = true;
-      resolve({ kind: "timeout" });
-    }, ms);
-    work.then(
-      (value) => {
-        if (done) {
-          onLate?.(value);
-          return;
-        }
-        done = true;
-        clearTimeout(timer);
-        resolve({ kind: "ok", value });
-      },
-      (error) => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        resolve({ kind: "error", error });
-      },
-    );
+  await putJson(cache, key, body, ttl).catch((err) => {
+    console.error(`[manifest-index] build-state put failed key=${key}:`, errMsg(err));
   });
 }
 
-async function awaitWithinDeadline(
-  work: Promise<unknown>,
-  ms: number,
-): Promise<"settled" | "timeout"> {
-  const res = await awaitResultWithinDeadline(work, ms);
-  return res.kind === "timeout" ? "timeout" : "settled";
-}
-
-function startAbortableBuildingPut(
-  cache: PathIndexCache,
-  key: string,
-  isAborted: () => boolean,
-): Promise<void> {
-  const bytes = TEXT_ENCODER.encode(JSON.stringify({ status: "building" }));
-  const body = new ReadableStream<Uint8Array>(
-    {
-      pull(controller) {
-        if (isAborted()) {
-          controller.error(new Error("building state write aborted"));
-          return;
-        }
-        controller.enqueue(bytes);
-        controller.close();
-      },
-    },
-    { highWaterMark: 0 },
-  );
-  return cache
-    .put(
-      new Request(key, { method: "GET" }),
-      new Response(body, {
-        status: 200,
-        headers: {
-          "Content-Type": "application/json",
-          "Content-Length": String(bytes.byteLength),
-          "Cache-Control": `max-age=${INDEX_BUILDING_TTL_SECONDS}`,
-        },
-      }),
-    )
-    .catch((err) => {
-      if (!isAborted()) {
-        console.error(
-          `[manifest-index] build-state put failed key=${key}:`,
-          err instanceof Error ? err.message : String(err),
-        );
-      }
-    });
-}
-
-async function putJsonWithDeadline(
-  cache: PathIndexCache,
-  key: string,
-  body: string,
-  ttlSeconds: number,
-  remainingMs: number,
-): Promise<"ok" | "timeout" | "error"> {
-  if (remainingMs <= 0) return "timeout";
-  let failed = false;
-  const work = (async () => {
-    try {
-      await cache.put(
-        new Request(key, { method: "GET" }),
-        new Response(body, {
-          status: 200,
-          headers: {
-            "Content-Type": "application/json",
-            "Cache-Control": `max-age=${ttlSeconds}`,
-          },
-        }),
-      );
-    } catch (err) {
-      failed = true;
-      console.error(
-        `[manifest-index] put failed key=${key}:`,
-        err instanceof Error ? err.message : String(err),
-      );
-    }
-  })();
-  const outcome = await awaitWithinDeadline(work, remainingMs);
-  if (outcome === "timeout") return "timeout";
-  return failed ? "error" : "ok";
-}
-
-/**
- * Synchronously reserve the per-isolate in-flight key (skipping if already in
- * flight or in isolate-local failure cooldown) and return one deferred task
- * that reads `build-state.json` and runs the build inside the build deadline.
- * Returns `null` synchronously when skipped so callers with `waitUntil` never
- * wait on a cache read before returning an already-computed answer.
- */
+// Synchronously reserve the in-flight key, then run marker read + build inside one deferred task.
 export function startManifestPathIndexBuild(
   options: BuildIndexOptions,
 ): Promise<BuildIndexOutcome> | null {
@@ -917,34 +557,18 @@ export function startManifestPathIndexBuild(
     headerMemo = indexHeaderMemoKey(datasetId, version, etag);
   } catch (err) {
     console.warn(
-      `[manifest-index] build failed dataset=${datasetId} version=${versionTag} etag=${etag} reason=invalid key: ${err instanceof Error ? err.message : String(err)}`,
+      `[manifest-index] build failed dataset=${datasetId} version=${versionTag} etag=${etag} reason=invalid key: ${errMsg(err)}`,
     );
     return null;
   }
-
-  const now = options.now ?? Date.now;
-  if (inFlightBuilds.has(prefix) || isInLocalFailureCooldown(prefix, now())) return null;
+  if (inFlightBuilds.has(prefix) || isInLocalFailureCooldown(prefix, Date.now())) return null;
   inFlightBuilds.add(prefix);
   return runReservedBuild(prefix, headerMemo, versionTag, options);
 }
 
-/**
- * Build and store the ETag-keyed path index from the edge copy in `waitUntil`.
- *
- * Awaits any in-flight `afterEdgeCopyPut` first, checks `build-state.json`,
- * writes `build-state.json` (`building`, 60 s), re-reads the edge copy
- * verifying exact ETag match, streams `scanManifestStream` with at most
- * `INDEX_PUT_CONCURRENCY` shard puts in flight under `deadlineMs`, writes
- * `header.json` LAST (I4), and records `build-state.json` (`built`, 600 s). On
- * any transient error, stores no header and writes `build-state.json`
- * (`failed`, 600 s).
- */
-export async function buildManifestPathIndex(
+export const buildManifestPathIndex = async (
   options: BuildIndexOptions,
-): Promise<BuildIndexOutcome> {
-  const work = startManifestPathIndexBuild(options);
-  return work === null ? "skipped" : await work;
-}
+): Promise<BuildIndexOutcome> => (await startManifestPathIndexBuild(options)) ?? "skipped";
 
 async function runReservedBuild(
   prefix: string,
@@ -953,160 +577,153 @@ async function runReservedBuild(
   options: BuildIndexOptions,
 ): Promise<BuildIndexOutcome> {
   const { cache, datasetId, etag } = options;
-  const now = options.now ?? Date.now;
   const headerKey = `${prefix}/header.json`;
   const buildStateKey = `${prefix}/build-state.json`;
   const deadlineMs = options.deadlineMs ?? INDEX_BUILD_DEADLINE_MS;
-  const deadlineAt = now() + deadlineMs;
-  const remainingMs = () => Math.max(0, deadlineAt - now());
-  const pastDeadline = () => now() >= deadlineAt;
+  const deadlineAt = Date.now() + deadlineMs;
+  const remainingMs = () => Math.max(0, deadlineAt - Date.now());
+  const pastDeadline = () => Date.now() >= deadlineAt;
   const failStateCapMs = Math.min(1_000, Math.max(20, deadlineMs));
 
-  let buildingAborted = false;
   let buildingSettled = true;
   let buildingPut: Promise<void> | null = null;
 
-  const recordFailure = async (reason: string): Promise<"failed"> => {
+  const fail = async (reason: string): Promise<"failed"> => {
     const buildingWasPending = !buildingSettled;
-    buildingAborted = true;
     console.warn(
       `[manifest-index] build failed dataset=${datasetId} version=${versionTag} etag=${etag} reason=${reason}`,
     );
-    recordLocalFailureCooldown(prefix, now());
-    await awaitWithinDeadline(
-      writeBuildState(cache, buildStateKey, "failed", reason),
-      failStateCapMs,
-    );
+    recordLocalFailureCooldown(prefix, Date.now());
+    const saveFailed = () => writeBuildState(cache, buildStateKey, "failed", reason);
+    await awaitWithin(saveFailed(), failStateCapMs);
     if (buildingWasPending && buildingPut !== null) {
-      if (buildingSettled) {
-        await awaitWithinDeadline(
-          writeBuildState(cache, buildStateKey, "failed", reason),
-          failStateCapMs,
-        );
-      } else {
-        void buildingPut.finally(() => {
-          void writeBuildState(cache, buildStateKey, "failed", reason);
-        });
-      }
+      if (buildingSettled) await awaitWithin(saveFailed(), failStateCapMs);
+      else void buildingPut.finally(() => void saveFailed());
     }
     return "failed";
   };
 
+  const commitHeader = async (
+    header: StoredIndexHeader,
+    outcome: "built" | "refused",
+    reason?: string,
+  ): Promise<"built" | "refused" | "failed"> => {
+    const json = JSON.stringify(header);
+    const res = await awaitWithin(
+      putJson(cache, headerKey, json, INDEX_CACHE_TTL_SECONDS),
+      remainingMs(),
+    );
+    if (res.kind !== "ok") {
+      if (res.kind === "error")
+        console.error(`[manifest-index] put failed key=${headerKey}:`, errMsg(res.error));
+      return await fail(`${outcome === "refused" ? "refusal " : ""}header put ${res.kind}`);
+    }
+    options.memo?.set(headerMemo, JSON.parse(json) as StoredIndexHeader);
+    await awaitWithin(writeBuildState(cache, buildStateKey, "built", reason), failStateCapMs);
+    return outcome;
+  };
+
   try {
-    if (options.afterEdgeCopyPut) {
-      const waited = await awaitWithinDeadline(options.afterEdgeCopyPut, remainingMs());
-      if (waited === "timeout" || pastDeadline()) {
-        return await recordFailure("deadline waiting for edge copy put");
-      }
+    if (
+      options.afterEdgeCopyPut &&
+      (await awaitWithin(options.afterEdgeCopyPut, remainingMs())).kind === "timeout"
+    ) {
+      return await fail("deadline waiting for edge copy put");
     }
 
-    const markerState = await checkBuildStateWithDeadline(cache, buildStateKey, remainingMs);
-    if (markerState === "active") return "skipped";
-    if (markerState === "timeout" || pastDeadline()) {
-      return await recordFailure("deadline reading build state");
-    }
+    const marker = await checkBuildState(cache, buildStateKey, remainingMs());
+    if (marker === "active") return "skipped";
+    if (marker === "timeout" || pastDeadline()) return await fail("deadline reading build state");
 
     buildingSettled = false;
-    buildingPut = startAbortableBuildingPut(cache, buildStateKey, () => buildingAborted).finally(
-      () => {
-        buildingSettled = true;
-      },
-    );
-    const buildingStatus = await awaitWithinDeadline(buildingPut, remainingMs());
-    if (buildingStatus === "timeout" || pastDeadline()) {
-      return await recordFailure("deadline writing building state");
+    buildingPut = writeBuildState(cache, buildStateKey, "building").finally(() => {
+      buildingSettled = true;
+    });
+    if ((await awaitWithin(buildingPut, remainingMs())).kind === "timeout" || pastDeadline()) {
+      return await fail("deadline writing building state");
     }
 
-    const copyResult = await awaitResultWithinDeadline(
-      options.readEdgeCopy(),
-      remainingMs(),
-      (late) => {
-        late?.body.cancel().catch(() => {});
-      },
-    );
-    if (copyResult.kind === "timeout") {
-      return await recordFailure("deadline reading edge copy");
-    }
-    if (copyResult.kind === "error") {
-      return await recordFailure(
-        `edge copy read failed: ${copyResult.error instanceof Error ? copyResult.error.message : String(copyResult.error)}`,
+    const copyRes = await awaitWithin(options.readEdgeCopy(), remainingMs(), (late) => {
+      late?.body.cancel().catch(() => {});
+    });
+    if (copyRes.kind !== "ok") {
+      return await fail(
+        copyRes.kind === "timeout"
+          ? "deadline reading edge copy"
+          : `edge copy read failed: ${errMsg(copyRes.error)}`,
       );
     }
-    const copy = copyResult.value;
-    if (copy === null) {
-      return await recordFailure("edge copy missing");
-    }
-    if (copy.etag !== etag) {
+    const copy = copyRes.value;
+    if (!copy) return await fail("edge copy missing");
+    if (copy.etag !== etag || pastDeadline()) {
       await copy.body.cancel().catch(() => {});
-      return await recordFailure("edge copy etag changed");
-    }
-    if (pastDeadline()) {
-      await copy.body.cancel().catch(() => {});
-      return await recordFailure("build deadline exceeded");
+      return await fail(copy.etag !== etag ? "edge copy etag changed" : "build deadline exceeded");
     }
 
-    const concurrency = Math.max(1, options.putConcurrency ?? INDEX_PUT_CONCURRENCY);
-    const pendingShards: Array<{ index: number; json: string }> = [];
-    const inFlightPuts = new Set<Promise<void>>();
+    const pending: Array<[number, string]> = [];
+    const inFlight = new Set<Promise<void>>();
+    const abort = new Error("build aborted");
     let putError: string | null = null;
     let timedOut = false;
 
-    const startShardPut = (shardIndex: number, json: string): void => {
-      const shardKey = `${prefix}/shard-${shardIndex}.json`;
-      const work = (async () => {
-        try {
-          await cache.put(
-            new Request(shardKey, { method: "GET" }),
-            new Response(json, {
-              status: 200,
-              headers: {
-                "Content-Type": "application/json",
-                "Cache-Control": `max-age=${INDEX_CACHE_TTL_SECONDS}`,
-              },
-            }),
-          );
-        } catch (err) {
-          putError ??= err instanceof Error ? err.message : String(err);
-        }
-      })();
-      const tracked = work.finally(() => {
-        inFlightPuts.delete(tracked);
-      });
-      inFlightPuts.add(tracked);
-    };
-
-    const drainQueue = async (): Promise<void> => {
-      while (pendingShards.length > 0 && putError === null && !timedOut) {
-        if (pastDeadline()) {
-          timedOut = true;
-          pendingShards.length = 0;
-          return;
-        }
-        if (inFlightPuts.size >= concurrency) {
-          const raced = await awaitWithinDeadline(Promise.race(inFlightPuts), remainingMs());
-          if (raced === "timeout" || pastDeadline()) {
-            timedOut = true;
-            pendingShards.length = 0;
-            return;
-          }
-          continue;
-        }
-        const next = pendingShards.shift();
-        if (next) startShardPut(next.index, next.json);
+    const kick = () => {
+      while (
+        pending.length > 0 &&
+        inFlight.size < INDEX_PUT_CONCURRENCY &&
+        !putError &&
+        !timedOut
+      ) {
+        const next = pending.shift();
+        if (!next) break;
+        const p = putJson(
+          cache,
+          `${prefix}/shard-${next[0]}.json`,
+          next[1],
+          INDEX_CACHE_TTL_SECONDS,
+        )
+          .catch((err) => {
+            putError ??= errMsg(err);
+          })
+          .finally(() => inFlight.delete(p));
+        inFlight.add(p);
       }
+    };
+    const drainPending = async () => {
+      while (pending.length > 0 && !putError && !timedOut) {
+        kick();
+        if (pending.length === 0) break;
+        if (
+          pastDeadline() ||
+          (await awaitWithin(Promise.race(inFlight), remainingMs())).kind === "timeout"
+        ) {
+          timedOut = true;
+        }
+      }
+      if (timedOut) pending.length = 0;
+    };
+    const settleInFlight = async (capMs = remainingMs()): Promise<boolean> => {
+      pending.length = 0;
+      if (
+        inFlight.size > 0 &&
+        (await awaitWithin(Promise.all(inFlight), capMs)).kind === "timeout"
+      ) {
+        timedOut = true;
+      }
+      return !timedOut;
+    };
+    const checkAbort = () => {
+      if (pastDeadline()) timedOut = true;
+      if (timedOut || putError !== null) throw abort;
     };
 
     const builder = new ManifestIndexBuilder({
       maxEntriesPerShard: options.maxEntriesPerShard,
       maxShardBytes: options.maxShardBytes,
       maxShards: options.maxShards,
-      onShard: (shardIndex, json) => {
+      onShard: (idx, json) => {
         if (putError !== null || timedOut) return;
-        if (inFlightPuts.size < concurrency && pendingShards.length === 0) {
-          startShardPut(shardIndex, json);
-        } else {
-          pendingShards.push({ index: shardIndex, json });
-        }
+        pending.push([idx, json]);
+        kick();
       },
     });
 
@@ -1114,48 +731,30 @@ async function runReservedBuild(
     try {
       scanResult = await scanManifestStream(copy.body, builder, undefined, {
         deadlineAtMs: deadlineAt,
-        onDeadline: () => new BuildAbortError("deadline"),
+        onDeadline: () => {
+          timedOut = true;
+          return abort;
+        },
         sliceBytes: INDEX_SCAN_SLICE_BYTES,
         afterSlice: async () => {
-          if (pastDeadline()) {
-            timedOut = true;
-            throw new BuildAbortError("deadline");
-          }
-          if (putError !== null) {
-            throw new BuildAbortError("put_failed");
-          }
-          await drainQueue();
-          if (timedOut) {
-            throw new BuildAbortError("deadline");
-          }
-          if (putError !== null) {
-            throw new BuildAbortError("put_failed");
-          }
+          checkAbort();
+          await drainPending();
+          checkAbort();
         },
       });
     } catch (err) {
-      pendingShards.length = 0;
-      if (inFlightPuts.size > 0) {
-        await awaitWithinDeadline(Promise.all(inFlightPuts), failStateCapMs);
-      }
-      if (err instanceof BuildAbortError) {
-        return await recordFailure(
-          err.causeKind === "deadline"
-            ? "build deadline exceeded"
-            : `shard put failed: ${putError ?? "unknown"}`,
+      await settleInFlight(failStateCapMs);
+      if (err === abort) {
+        return await fail(
+          timedOut ? "build deadline exceeded" : `shard put failed: ${putError ?? "unknown"}`,
         );
       }
-      return await recordFailure(
-        `edge copy stream failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      return await fail(`edge copy stream failed: ${errMsg(err)}`);
     }
 
     if (scanResult.kind !== "ok") {
-      pendingShards.length = 0;
-      if (inFlightPuts.size > 0) {
-        await awaitWithinDeadline(Promise.all(inFlightPuts), remainingMs());
-      }
-      return await recordFailure(`edge copy scan returned ${scanResult.kind}`);
+      await settleInFlight();
+      return await fail(`edge copy scan returned ${scanResult.kind}`);
     }
 
     const refusalReason =
@@ -1163,81 +762,31 @@ async function runReservedBuild(
       (!writesBackAsItself(scanResult.header)
         ? "manifest header contains a number JSON cannot write back"
         : null);
-
     if (refusalReason !== null) {
-      pendingShards.length = 0;
-      if (inFlightPuts.size > 0) {
-        const drained = await awaitWithinDeadline(Promise.all(inFlightPuts), remainingMs());
-        if (drained === "timeout" || pastDeadline()) {
-          return await recordFailure("build deadline exceeded");
-        }
-      }
-      const refusalHeader: StoredIndexHeaderRefused = {
+      if (!(await settleInFlight()) || pastDeadline()) return await fail("build deadline exceeded");
+      return await commitHeader(
+        { format: INDEX_FORMAT, etag, refused: true, reason: refusalReason },
+        "refused",
+        refusalReason,
+      );
+    }
+
+    // Flush the final shard and wait for all shard puts before publishing header.json LAST (I4).
+    builder.finish();
+    await drainPending();
+    if (!(await settleInFlight()) || pastDeadline()) return await fail("build deadline exceeded");
+    if (putError !== null) return await fail(`shard put failed: ${putError}`);
+
+    return await commitHeader(
+      {
         format: INDEX_FORMAT,
         etag,
-        refused: true,
-        reason: refusalReason,
-      };
-      const putHeader = await putJsonWithDeadline(
-        cache,
-        headerKey,
-        JSON.stringify(refusalHeader),
-        INDEX_CACHE_TTL_SECONDS,
-        remainingMs(),
-      );
-      if (putHeader !== "ok") {
-        return await recordFailure(`refusal header put ${putHeader}`);
-      }
-      options.memo?.set(headerMemo, refusalHeader);
-      await awaitWithinDeadline(
-        writeBuildState(cache, buildStateKey, "built", refusalReason),
-        failStateCapMs,
-      );
-      return "refused";
-    }
-
-    // Normal completion: flush final shard, drain all shard puts, then write header LAST (I4).
-    builder.finish();
-    await drainQueue();
-    if (inFlightPuts.size > 0 && !timedOut && putError === null) {
-      const drained = await awaitWithinDeadline(Promise.all(inFlightPuts), remainingMs());
-      if (drained === "timeout" || pastDeadline()) timedOut = true;
-    }
-    if (timedOut || pastDeadline()) {
-      return await recordFailure("build deadline exceeded");
-    }
-    if (putError !== null) {
-      return await recordFailure(`shard put failed: ${putError}`);
-    }
-
-    const storedHeader: StoredIndexHeaderOk = {
-      format: INDEX_FORMAT,
-      etag,
-      entries: builder.entries,
-      header: scanResult.header,
-      firsts: builder.firsts,
-    };
-    let headerJson: string;
-    try {
-      headerJson = JSON.stringify(storedHeader);
-    } catch (err) {
-      return await recordFailure(
-        `header serialize failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-    const putHeader = await putJsonWithDeadline(
-      cache,
-      headerKey,
-      headerJson,
-      INDEX_CACHE_TTL_SECONDS,
-      remainingMs(),
+        entries: builder.entries,
+        header: scanResult.header,
+        firsts: builder.firsts,
+      },
+      "built",
     );
-    if (putHeader !== "ok") {
-      return await recordFailure(`header put ${putHeader}`);
-    }
-    options.memo?.set(headerMemo, JSON.parse(headerJson) as StoredIndexHeaderOk);
-    await awaitWithinDeadline(writeBuildState(cache, buildStateKey, "built"), failStateCapMs);
-    return "built";
   } finally {
     inFlightBuilds.delete(prefix);
   }

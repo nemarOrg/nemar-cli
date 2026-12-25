@@ -128,8 +128,6 @@ export interface ManifestSource {
   now?: () => number;
   /** Disable the ETag-keyed path index (emergency kill switch). */
   disablePathIndex?: boolean;
-  /** Override of the path-index build deadline in ms, for tests. */
-  indexBuildDeadlineMs?: number;
 }
 
 /**
@@ -629,7 +627,6 @@ async function maybeSchedulePathIndexBuild<T>(
     },
     afterEdgeCopyPut,
     memo: manifestAnswerMemo,
-    deadlineMs: source.indexBuildDeadlineMs,
   });
   if (work === null) return false;
   if (source.waitUntil) {
