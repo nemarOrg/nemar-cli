@@ -16,6 +16,7 @@ import {
   INDEX_BUILDING_TTL_SECONDS,
   INDEX_FAILED_TTL_SECONDS,
   isIndexBuildInFlight,
+  manifestIndexBuildLeaseKey,
   manifestIndexBuildStateKey,
   manifestIndexHeaderKey,
   manifestIndexPrefix,
@@ -283,11 +284,11 @@ describe("admission and 304 lifecycle", () => {
     await Promise.all(deferred);
 
     const edgePutEnd = cache.events.indexOf(`put-end:${edgeKey}`);
-    const buildStatePutStart = cache.events.indexOf(
-      `put-start:${manifestIndexBuildStateKey(ORIGIN, ID, VERSION, etagOf())}`,
+    const buildLeasePutStart = cache.events.indexOf(
+      `put-start:${manifestIndexBuildLeaseKey(ORIGIN, ID, VERSION, etagOf())}`,
     );
     expect(edgePutEnd).toBeGreaterThanOrEqual(0);
-    expect(buildStatePutStart).toBeGreaterThan(edgePutEnd);
+    expect(buildLeasePutStart).toBeGreaterThan(edgePutEnd);
     expect(cache.store.has(manifestIndexHeaderKey(ORIGIN, ID, VERSION, etagOf()))).toBe(true);
   });
 
@@ -364,7 +365,7 @@ describe("backoff, concurrency, waitUntil, rewrite, kill switch, and slot reset"
     ).toHaveLength(1);
   });
 
-  test("build-state.json suppresses builds until its TTL expires", async () => {
+  test("build-lease.json suppresses builds until its TTL expires", async () => {
     s3.put(OBJECT, FIXTURE_TEXT);
     const cache = new ObservingCache();
     let now = MANIFEST_TRUST_WINDOW_MS * 10;
@@ -372,8 +373,8 @@ describe("backoff, concurrency, waitUntil, rewrite, kill switch, and slot reset"
     const src = makeSource(cache, { now: () => now });
 
     await resolveOne(src, FILE_A);
-    const stateKey = manifestIndexBuildStateKey(ORIGIN, ID, VERSION, etagOf());
-    await writeBuildState(cache, stateKey, "building");
+    const leaseKey = manifestIndexBuildLeaseKey(ORIGIN, ID, VERSION, etagOf());
+    await writeBuildState(cache, leaseKey, "building");
 
     now += 1_000;
     const duringBuilding = await resolveOne(src, FILE_B);

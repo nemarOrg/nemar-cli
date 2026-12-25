@@ -87,6 +87,12 @@ const errMsg = (err: unknown): string => (err instanceof Error ? err.message : S
 const utf8ByteLength = (text: string): number =>
   NON_ASCII.test(text) ? TEXT_ENCODER.encode(text).byteLength : text.length;
 
+function cancelQuietly(target: { cancel(): Promise<void> } | null | undefined): void {
+  try {
+    void target?.cancel().catch(() => {});
+  } catch {}
+}
+
 function parseJson(text: string): unknown {
   try {
     return JSON.parse(text);
@@ -118,15 +124,12 @@ export const manifestIndexPrefix = (o: string, d: string, v: string, e: string):
   `${o}/__nemar-internal/manifest-index/${INDEX_FORMAT}/${[d, toVersionTag(v), e].map(encodeURIComponent).join("/")}`;
 export const manifestIndexHeaderKey = (o: string, d: string, v: string, e: string): string =>
   `${manifestIndexPrefix(o, d, v, e)}/header.json`;
-export const manifestIndexShardKey = (
-  o: string,
-  d: string,
-  v: string,
-  e: string,
-  n: number,
-): string => `${manifestIndexPrefix(o, d, v, e)}/shard-${n}.json`;
+export const manifestIndexShardKey = (o: string, d: string, v: string, e: string, n: number) =>
+  `${manifestIndexPrefix(o, d, v, e)}/shard-${n}.json`;
 export const manifestIndexBuildStateKey = (o: string, d: string, v: string, e: string): string =>
   `${manifestIndexPrefix(o, d, v, e)}/build-state.json`;
+export const manifestIndexBuildLeaseKey = (o: string, d: string, v: string, e: string): string =>
+  `${manifestIndexPrefix(o, d, v, e)}/build-lease.json`;
 const indexHeaderMemoKey = (d: string, v: string, e: string): string =>
   [d, toVersionTag(v), e, INDEX_HEADER_MEMO_DESCRIPTOR].map(encodeURIComponent).join("\u0000");
 
@@ -400,23 +403,36 @@ async function matchCachedText(
   ms?: number,
 ): Promise<{ kind: "hit"; text: string } | { kind: "miss" | "error" | "timeout" }> {
   let hit: Response | undefined;
+  let reader: { cancel(): Promise<void> } | undefined;
   let timedOut = false;
   const work = (async () => {
     hit = await cache.match(new Request(key));
-    if (timedOut || !hit) {
-      await hit?.body?.cancel().catch(() => {});
-      return { kind: "miss" as const };
+    if (timedOut || !hit || !hit.ok) {
+      cancelQuietly(hit?.body);
+      return { kind: !timedOut && hit ? ("error" as const) : ("miss" as const) };
     }
-    if (!hit.ok) {
-      await hit.body?.cancel().catch(() => {});
-      return { kind: "error" as const };
+    if (ms === undefined || !hit.body) return { kind: "hit" as const, text: await hit.text() };
+    const r = hit.body.getReader();
+    reader = r;
+    const decoder = new TextDecoder();
+    let text = "";
+    try {
+      for (;;) {
+        const { done, value } = await r.read();
+        if (done || timedOut) break;
+        if (value) text += decoder.decode(value, { stream: true });
+      }
+      return { kind: "hit" as const, text: timedOut ? "" : text + decoder.decode() };
+    } finally {
+      try {
+        r.releaseLock();
+      } catch {}
     }
-    return { kind: "hit" as const, text: await hit.text() };
   })();
   const res = await awaitWithin(work, ms);
   if (res.kind === "timeout") {
     timedOut = true;
-    await hit?.body?.cancel().catch(() => {});
+    cancelQuietly(reader ?? hit?.body);
     return { kind: "timeout" };
   }
   if (res.kind === "error") {
@@ -494,41 +510,34 @@ export async function lookupIndexedFile(
   }
 }
 
-async function checkBuildState(
+async function checkMarker(
   cache: PathIndexCache,
   key: string,
+  label: string,
+  accept: (status: unknown) => boolean,
   ms?: number,
 ): Promise<"active" | "inactive" | "timeout"> {
-  const res = await matchCachedText(cache, key, "build-state", ms);
+  const res = await matchCachedText(cache, key, label, ms);
   if (res.kind === "timeout") return "timeout";
   if (res.kind === "error") return "active";
   if (res.kind !== "hit") return "inactive";
   const parsed = parseJson(res.text);
-  return isPlainObject(parsed) &&
-    (parsed.status === "building" || parsed.status === "failed" || parsed.status === "built")
-    ? "active"
-    : "inactive";
+  return isPlainObject(parsed) && accept(parsed.status) ? "active" : "inactive";
 }
 
-export const hasActiveBuildState = async (cache: PathIndexCache, key: string): Promise<boolean> =>
-  (await checkBuildState(cache, key)) === "active";
+const isAnyBuildState = (s: unknown) => s === "building" || s === "failed" || s === "built";
 
-function putJson(
+export const hasActiveBuildState = async (cache: PathIndexCache, key: string): Promise<boolean> =>
+  (await checkMarker(cache, key, "build-state", isAnyBuildState)) === "active";
+
+async function putJson(
   cache: PathIndexCache,
   key: string,
   body: string,
-  ttlSeconds: number,
+  ttl: number,
 ): Promise<void> {
-  return cache.put(
-    new Request(key),
-    new Response(body, {
-      status: 200,
-      headers: {
-        "Content-Type": "application/json",
-        "Cache-Control": `max-age=${ttlSeconds}`,
-      },
-    }),
-  );
+  const headers = { "Content-Type": "application/json", "Cache-Control": `max-age=${ttl}` };
+  await cache.put(new Request(key), new Response(body, { status: 200, headers }));
 }
 
 export async function writeBuildState(
@@ -579,27 +588,19 @@ async function runReservedBuild(
   const { cache, datasetId, etag } = options;
   const headerKey = `${prefix}/header.json`;
   const buildStateKey = `${prefix}/build-state.json`;
+  const buildLeaseKey = `${prefix}/build-lease.json`;
   const deadlineMs = options.deadlineMs ?? INDEX_BUILD_DEADLINE_MS;
   const deadlineAt = Date.now() + deadlineMs;
   const remainingMs = () => Math.max(0, deadlineAt - Date.now());
   const pastDeadline = () => Date.now() >= deadlineAt;
   const failStateCapMs = Math.min(1_000, Math.max(20, deadlineMs));
 
-  let buildingSettled = true;
-  let buildingPut: Promise<void> | null = null;
-
   const fail = async (reason: string): Promise<"failed"> => {
-    const buildingWasPending = !buildingSettled;
     console.warn(
       `[manifest-index] build failed dataset=${datasetId} version=${versionTag} etag=${etag} reason=${reason}`,
     );
     recordLocalFailureCooldown(prefix, Date.now());
-    const saveFailed = () => writeBuildState(cache, buildStateKey, "failed", reason);
-    await awaitWithin(saveFailed(), failStateCapMs);
-    if (buildingWasPending && buildingPut !== null) {
-      if (buildingSettled) await awaitWithin(saveFailed(), failStateCapMs);
-      else void buildingPut.finally(() => void saveFailed());
-    }
+    await awaitWithin(writeBuildState(cache, buildStateKey, "failed", reason), failStateCapMs);
     return "failed";
   };
 
@@ -614,9 +615,8 @@ async function runReservedBuild(
       remainingMs(),
     );
     if (res.kind !== "ok") {
-      if (res.kind === "error")
-        console.error(`[manifest-index] put failed key=${headerKey}:`, errMsg(res.error));
-      return await fail(`${outcome === "refused" ? "refusal " : ""}header put ${res.kind}`);
+      const detail = res.kind === "error" ? `failed: ${errMsg(res.error)}` : res.kind;
+      return await fail(`${outcome === "refused" ? "refusal " : ""}header put ${detail}`);
     }
     options.memo?.set(headerMemo, JSON.parse(json) as StoredIndexHeader);
     await awaitWithin(writeBuildState(cache, buildStateKey, "built", reason), failStateCapMs);
@@ -624,27 +624,31 @@ async function runReservedBuild(
   };
 
   try {
-    if (
-      options.afterEdgeCopyPut &&
-      (await awaitWithin(options.afterEdgeCopyPut, remainingMs())).kind === "timeout"
-    ) {
-      return await fail("deadline waiting for edge copy put");
+    if (options.afterEdgeCopyPut) {
+      const settled = await awaitWithin(options.afterEdgeCopyPut, remainingMs());
+      if (settled.kind === "timeout") return await fail("deadline waiting for edge copy put");
     }
 
-    const marker = await checkBuildState(cache, buildStateKey, remainingMs());
-    if (marker === "active") return "skipped";
-    if (marker === "timeout" || pastDeadline()) return await fail("deadline reading build state");
+    // Admission reads terminal state first so a late building lease never shadows failed/built.
+    for (const [key, label, accept] of [
+      [buildStateKey, "build-state", (s: unknown) => s === "failed" || s === "built"],
+      [buildLeaseKey, "build-lease", (s: unknown) => s === "building"],
+    ] as const) {
+      const marker = await checkMarker(cache, key, label, accept, remainingMs());
+      if (marker === "active") return "skipped";
+      if (marker === "timeout" || pastDeadline()) return await fail("deadline reading build state");
+    }
 
-    buildingSettled = false;
-    buildingPut = writeBuildState(cache, buildStateKey, "building").finally(() => {
-      buildingSettled = true;
-    });
-    if ((await awaitWithin(buildingPut, remainingMs())).kind === "timeout" || pastDeadline()) {
+    const leasePut = await awaitWithin(
+      writeBuildState(cache, buildLeaseKey, "building"),
+      remainingMs(),
+    );
+    if (leasePut.kind === "timeout" || pastDeadline()) {
       return await fail("deadline writing building state");
     }
 
     const copyRes = await awaitWithin(options.readEdgeCopy(), remainingMs(), (late) => {
-      late?.body.cancel().catch(() => {});
+      cancelQuietly(late?.body);
     });
     if (copyRes.kind !== "ok") {
       return await fail(
@@ -656,7 +660,7 @@ async function runReservedBuild(
     const copy = copyRes.value;
     if (!copy) return await fail("edge copy missing");
     if (copy.etag !== etag || pastDeadline()) {
-      await copy.body.cancel().catch(() => {});
+      cancelQuietly(copy.body);
       return await fail(copy.etag !== etag ? "edge copy etag changed" : "build deadline exceeded");
     }
 
@@ -675,12 +679,8 @@ async function runReservedBuild(
       ) {
         const next = pending.shift();
         if (!next) break;
-        const p = putJson(
-          cache,
-          `${prefix}/shard-${next[0]}.json`,
-          next[1],
-          INDEX_CACHE_TTL_SECONDS,
-        )
+        const key = `${prefix}/shard-${next[0]}.json`;
+        const p = putJson(cache, key, next[1], INDEX_CACHE_TTL_SECONDS)
           .catch((err) => {
             putError ??= errMsg(err);
           })
@@ -692,23 +692,15 @@ async function runReservedBuild(
       while (pending.length > 0 && !putError && !timedOut) {
         kick();
         if (pending.length === 0) break;
-        if (
-          pastDeadline() ||
-          (await awaitWithin(Promise.race(inFlight), remainingMs())).kind === "timeout"
-        ) {
-          timedOut = true;
-        }
+        const step = await awaitWithin(Promise.race(inFlight), remainingMs());
+        if (pastDeadline() || step.kind === "timeout") timedOut = true;
       }
       if (timedOut) pending.length = 0;
     };
     const settleInFlight = async (capMs = remainingMs()): Promise<boolean> => {
       pending.length = 0;
-      if (
-        inFlight.size > 0 &&
-        (await awaitWithin(Promise.all(inFlight), capMs)).kind === "timeout"
-      ) {
-        timedOut = true;
-      }
+      if (inFlight.size === 0) return !timedOut;
+      if ((await awaitWithin(Promise.all(inFlight), capMs)).kind === "timeout") timedOut = true;
       return !timedOut;
     };
     const checkAbort = () => {
