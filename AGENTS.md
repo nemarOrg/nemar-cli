@@ -114,8 +114,9 @@ Detail: [`.rules/release-and-repull.md`](.rules/release-and-repull.md).
 
 ### The prepublish switches are the owner's
 
-`PREPUBLISH_DEPOSITS_ENABLED` (new deposits stored under `prepublish/<id>/`) and `PREPUBLISH_CLEANUP_ENABLED` (the daily delete of the staged copy of a dataset published 14 days ago) are in no table of `backend/wrangler-sccn.toml` (`backend/test/prepublish-switch-flag.test.ts` fails a change that adds one).
-Only the owner adds one: the first after promotion has passed its test on Amazon, because a dataset stored there cannot be published before that; the second after reading what the job says it would delete (ADR 0194).
+`PREPUBLISH_CLEANUP_ENABLED` (the daily delete of the staged copy of a dataset published 14 days ago) is `"1"` in production's `[vars]` from release 0.10.82, as decided by the owner on 2026-12-25 after a real delete and undo on `nm000678`.
+`PREPUBLISH_DEPOSITS_ENABLED` (new deposits stored under `prepublish/<id>/`) is in no table of `backend/wrangler-sccn.toml`; only the owner adds it, after promotion has passed its test on Amazon, because a dataset stored there cannot be published before that (ADR 0194).
+`backend/test/prepublish-switch-flag.test.ts` fails any other change.
 No agent runs `scripts/prepublish-purge.ts` against a real bucket.
 
 ### The compute switches are the owner's

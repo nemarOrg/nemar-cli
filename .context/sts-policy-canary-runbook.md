@@ -761,6 +761,10 @@ Keep `lifecycle-live.json`.
 
 ## 12. Before `PREPUBLISH_CLEANUP_ENABLED` is turned on
 
+**On since release 0.10.82** (owner, 2026-12-25).
+Step 2 was replaced by a real run and undo on `nm000678` (ADR 0194, amendment); step 4 is still due after the first run, on 2027-01-07.
+With the switch on, a pass that ends writes `source_deleted_at` and no `cleanup_counted`.
+
 The daily job `staged-copy-cleanup` takes up each dataset 14 days after its promotion.
 With the switch off it makes every check and deletes nothing.
 
