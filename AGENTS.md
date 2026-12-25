@@ -75,11 +75,14 @@ a dev job that selects users by a generic predicate can email real people, and a
 - Staging auth uses `TEST_ADMIN_API_KEY` from `test/.env.test` with an isolated `NEMAR_CONFIG_DIR`, never a production key.
   Seeded account kinds and the rest: [`.rules/environments.md`](.rules/environments.md).
 
-### Two names that look like bugs and are not
+### Three names that look like bugs and are not
 
 `ORG_NAME = "nemarDatasets"` is correct (`nemarOrg` holds tooling, `nemarDatasets` holds dataset repositories):
 **do not change it to `nemarOrg`**.
 **EZID is the DOI registrar, not Zenodo** (ADR 0007): a DOI change made on the strength of the Zenodo prior art is wrong.
+**A `private` dataset is a pre-published one** (ADR 0196): on its way to publication and not public yet, or published once and taken back.
+Do not rename the value; write "pre-published" in prose.
+Data that is meant to stay private belongs to NEMAR Private (private.nemar.org), a separate product, which `private-auth.ts` and `private-site.ts` serve.
 [`.rules/environments.md`](.rules/environments.md).
 
 ### Revocation cascades, always
