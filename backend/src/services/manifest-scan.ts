@@ -56,16 +56,21 @@ export class ManifestSyntaxError extends Error {
   }
 }
 
+/** The JSON value kind that appeared at a top-level `files` member. */
+export type FilesContainerKind = "object" | "array" | "scalar";
+
 /**
  * The receiver of a scan. `key` is called for every entry of the manifest's
  * `files` object, in document order; returning `true` asks for that entry's
  * value to be built and handed to `value` once it is complete. `reset` is
- * called when a `files` member starts, so a document with two of them (which
- * `JSON.parse` resolves by keeping the last) leaves the visitor holding only
- * the last one's entries.
+ * called when a `files` member starts, with the kind of JSON value it holds
+ * (`"object"`, `"array"`, or `"scalar"`), so a document with two of them
+ * (which `JSON.parse` resolves by keeping the last) leaves the visitor holding
+ * only the last one's entries and callers that require an object container can
+ * refuse an array even when it has ten or fewer elements.
  */
 export interface FilesVisitor {
-  reset(): void;
+  reset(kind?: FilesContainerKind): void;
   key(path: string): boolean;
   value(path: string, value: unknown): void;
 }
@@ -381,7 +386,7 @@ export class ManifestScanner {
       return SKIP;
     }
     if (role === FILES_SLOT) {
-      this.visitor.reset();
+      this.visitor.reset("scalar");
       this.files = FILES_NOT_CONTAINER;
       return SKIP;
     }
@@ -422,7 +427,7 @@ export class ManifestScanner {
       this.topIsObject = kind === KIND_OBJECT;
       frameRole = kind === KIND_OBJECT ? ROLE_ROOT : ROLE_SKIP;
     } else if (role === FILES_SLOT) {
-      this.visitor.reset();
+      this.visitor.reset(kind === KIND_OBJECT ? "object" : "array");
       this.files = FILES_CONTAINER;
       frameRole = ROLE_FILES;
     } else if (role === BUILD) {
