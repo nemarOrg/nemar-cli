@@ -1227,63 +1227,15 @@ describe("keys, special names, faults, isolate slot, and memory (I2, I7, I8, I11
         every: 5000,
       });
 
-      // Measure buildManifestPathIndex in a fresh Bun subprocess (matching
-      // helpers/manifest-memory-probe.ts without modifying Card 3's scope).
-      const probeScript = `
-        import { heapStats } from "bun:jsc";
-        import { buildManifestPathIndex } from ${JSON.stringify(join(import.meta.dir, "../src/services/manifest-path-index.ts"))};
-        import { DrainingCache } from ${JSON.stringify(join(import.meta.dir, "./helpers/cache.ts"))};
-        import { largeManifestStream } from ${JSON.stringify(join(import.meta.dir, "./helpers/large-manifest.ts"))};
-
-        function liveBytes() {
-          Bun.gc(true);
-          const h = heapStats();
-          return h.heapSize + h.extraMemorySize;
-        }
-
-        const opts = ${JSON.stringify(large)};
-        const cache = new DrainingCache({ keepBodies: false });
-        const samples = [];
-        const baseline = liveBytes();
-        let shardCount = 0;
-        const origPut = cache.put.bind(cache);
-        cache.put = async (req, res) => {
-          const url = req instanceof Request ? req.url : String(req);
-          if (url.includes("/shard-") && ++shardCount % 10 === 0) {
-            samples.push(liveBytes() - baseline);
-          }
-          return origPut(req, res);
-        };
-        const outcome = await buildManifestPathIndex({
-          cache,
-          origin: "https://data.nemar.org",
-          datasetId: "nm000281",
-          version: "v1.0.3",
-          etag: '"mem-probe"',
-          readEdgeCopy: async () => ({ etag: '"mem-probe"', body: largeManifestStream(opts) }),
-        });
-        samples.push(liveBytes() - baseline);
-        console.log(JSON.stringify({ outcome, shardCount, samples }));
-      `;
-
-      const child = Bun.spawn([process.execPath, "-e", probeScript], {
-        stdout: "pipe",
-        stderr: "pipe",
+      const probe = await measureScan({
+        manifest: large,
+        query: { kind: "index-build" },
+        every: 5000,
       });
-      const [stdout, stderr, exitCode] = await Promise.all([
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.exited,
-      ]);
-      expect(exitCode, stderr).toBe(0);
-      const probe = JSON.parse(stdout.trim().split("\n").pop() ?? "") as {
-        outcome: string;
-        shardCount: number;
-        samples: number[];
-      };
+      const answer = probe.answer as { outcome: string; shards: number };
 
-      expect(probe.outcome).toBe("built");
-      expect(probe.shardCount).toBe(293);
+      expect(answer.outcome).toBe("built");
+      expect(answer.shards).toBe(293);
       expect(probe.samples.length).toBeGreaterThanOrEqual(25);
       expect(plain.samples.length).toBeGreaterThanOrEqual(25);
 
