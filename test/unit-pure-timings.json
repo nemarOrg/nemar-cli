@@ -407,6 +407,7 @@
     "backend/test/manifest-seed.unit.test.ts": 384,
     "backend/test/manifest-small-root-files.test.ts": 25,
     "backend/test/manifest-source-path-answer.test.ts": 107,
+    "backend/test/manifest-source-path-index.test.ts": 1287,
     "backend/test/manifest-source.test.ts": 6250,
     "backend/test/manifest-sweep-guard.test.ts": 344,
     "backend/test/manifest-sweep.test.ts": 1679,

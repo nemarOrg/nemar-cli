@@ -85,6 +85,18 @@ import { type StorageRoot, storageRootDatasetId } from "../../../shared/storage-
 import type { ResolvedFile } from "./data-router";
 import type { ManifestFile } from "./manifest";
 import { ManifestAnswerMemo } from "./manifest-answer-memo";
+import {
+  type PathIndexOutcome,
+  type PathIndexTiming,
+  buildManifestPathIndex,
+  hasActiveBuildState,
+  isIndexBuildInFlight,
+  isPlainObject,
+  lookupIndexedFile,
+  manifestIndexBuildStateKey,
+  resetManifestPathIndexState,
+  writesBackAsItself,
+} from "./manifest-path-index";
 import { type ManifestQuery, ResolvePathQuery } from "./manifest-queries";
 import { type ManifestHeader, type ScanResult, scanManifestStream } from "./manifest-scan";
 import {
@@ -117,6 +129,10 @@ export interface ManifestSource {
    * a real sleep, the same pattern `test/helpers/cache.ts`'s `getNow` uses.
    */
   now?: () => number;
+  /** Disable the ETag-keyed path index (emergency kill switch). */
+  disablePathIndex?: boolean;
+  /** Override of the path-index build deadline in ms, for tests. */
+  indexBuildDeadlineMs?: number;
 }
 
 /**
@@ -129,7 +145,7 @@ export interface ManifestSource {
  * item 5) held this file's entry under the ETag just vouched for (inside the
  * window, or after a 304).
  */
-export type ManifestReadSource = "memo" | "answer" | "fresh" | "revalidated" | "rewrite";
+export type ManifestReadSource = "memo" | "index" | "answer" | "fresh" | "revalidated" | "rewrite";
 
 /**
  * `ok` carries the query that ran rather than its answer: the caller calls
@@ -189,6 +205,19 @@ export type ManifestRead<T> =
       etag: string;
       memoKey: null;
       pathAnswerKey: null;
+      indexTiming?: undefined;
+      buildScheduled?: undefined;
+    }
+  | {
+      kind: "ok";
+      header: ManifestHeader;
+      query: ManifestQuery<T>;
+      source: "index";
+      etag: string;
+      memoKey: string | null;
+      pathAnswerKey: null;
+      indexTiming: PathIndexTiming;
+      buildScheduled?: undefined;
     }
   | {
       kind: "ok";
@@ -198,6 +227,8 @@ export type ManifestRead<T> =
       etag: string;
       memoKey: string | null;
       pathAnswerKey: null;
+      indexTiming?: PathIndexTiming;
+      buildScheduled?: undefined;
     }
   | {
       kind: "ok";
@@ -207,6 +238,8 @@ export type ManifestRead<T> =
       etag: string | null;
       memoKey: string | null;
       pathAnswerKey: string | null;
+      indexTiming?: PathIndexTiming;
+      buildScheduled?: boolean;
     }
   /** S3 reported the manifest missing (404). */
   | { kind: "absent" }
@@ -431,9 +464,10 @@ export function rememberManifestAnswer<T>(
   manifestAnswerMemo.set(memoKey, { header, etag, value });
 }
 
-/** Forget every memoized answer, so a test can start from an empty memo. */
+/** Forget every memoized answer and per-isolate path-index state, for test resets. */
 export function resetManifestAnswerMemo(): void {
   manifestAnswerMemo.clear();
+  resetManifestPathIndexState();
 }
 
 /** Introspection for tests: how many answers are memoized, and how many
@@ -532,6 +566,92 @@ function pathAnswerKeyAfterScan<T>(
   }
 }
 
+async function answerFromPathIndex<T>(
+  source: ManifestSource,
+  layer: PathLayer<T>,
+  etag: string,
+  memoKey: string | null,
+): Promise<{ hit: ManifestRead<T> | null; timing?: PathIndexTiming }> {
+  if (source.disablePathIndex) return { hit: null };
+  if (manifestAnswerMemo.get(underFloorKey(layer, etag)) !== undefined) return { hit: null };
+  const result = await lookupIndexedFile({
+    cache: layer.cache,
+    origin: layer.origin,
+    datasetId: layer.datasetId,
+    version: layer.version,
+    etag,
+    path: layer.lookup.path,
+    memo: manifestAnswerMemo,
+  });
+  if (result.outcome !== "hit") return { hit: null, timing: result.timing };
+  try {
+    return {
+      hit: {
+        kind: "ok",
+        header: result.header,
+        query: memoizedQuery(layer.lookup.answerFor(result.entry)),
+        source: "index",
+        etag,
+        memoKey,
+        pathAnswerKey: null,
+        indexTiming: result.timing,
+      },
+      timing: result.timing,
+    };
+  } catch (err) {
+    console.warn(
+      `[manifest-index] failed to build answer; falling back dataset=${layer.datasetId} version=${layer.version}:`,
+      err instanceof Error ? err.message : String(err),
+    );
+    return { hit: null, timing: { ...result.timing, outcome: "broken" } };
+  }
+}
+
+async function maybeSchedulePathIndexBuild<T>(
+  source: ManifestSource,
+  layer: PathLayer<T> | null,
+  edgeCopyKey: string,
+  etag: string,
+  counter: ByteCounter | null,
+  indexOutcome: PathIndexOutcome | undefined,
+  afterEdgeCopyPut?: Promise<void>,
+): Promise<boolean> {
+  if (source.disablePathIndex || layer === null || counter === null) return false;
+  if (counter.bytes < PATH_ANSWER_MIN_MANIFEST_BYTES) return false;
+  if (indexOutcome !== "none" && indexOutcome !== "broken") return false;
+  if (isIndexBuildInFlight(layer.origin, layer.datasetId, layer.version, etag)) return false;
+
+  let stateKey: string;
+  try {
+    stateKey = manifestIndexBuildStateKey(layer.origin, layer.datasetId, layer.version, etag);
+  } catch {
+    return false;
+  }
+  if (await hasActiveBuildState(layer.cache, stateKey)) return false;
+  if (isIndexBuildInFlight(layer.origin, layer.datasetId, layer.version, etag)) return false;
+
+  const work = buildManifestPathIndex({
+    cache: layer.cache,
+    origin: layer.origin,
+    datasetId: layer.datasetId,
+    version: layer.version,
+    etag,
+    readEdgeCopy: async () => {
+      const copy = await matchEdgeCopy(layer.cache, edgeCopyKey);
+      return copy ? { etag: copy.etag, body: copy.body } : null;
+    },
+    afterEdgeCopyPut,
+    memo: manifestAnswerMemo,
+    deadlineMs: source.indexBuildDeadlineMs,
+  });
+  if (source.waitUntil) {
+    source.waitUntil(work);
+  } else {
+    await work;
+  }
+  return true;
+}
+
 /**
  * Answer from the per-path cache, or `null` to scan. Called only with an ETag
  * `readManifest` has just vouched for, after the memo missed (ADR 0150,
@@ -543,6 +663,7 @@ async function answerFromPathCache<T>(
   layer: PathLayer<T>,
   etag: string,
   memoKey: string | null,
+  indexTiming?: PathIndexTiming,
 ): Promise<ManifestRead<T> | null> {
   // Every step is inside the try, so a throw anywhere (a key that cannot be
   // built, an answer that cannot be rebuilt) is a miss by construction: the
@@ -567,6 +688,7 @@ async function answerFromPathCache<T>(
       etag,
       memoKey,
       pathAnswerKey: null,
+      ...(indexTiming ? { indexTiming } : {}),
     };
   } catch (err) {
     console.warn(
@@ -575,10 +697,6 @@ async function answerFromPathCache<T>(
     );
     return null;
   }
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 /**
@@ -629,24 +747,6 @@ async function matchPathAnswer(
     return null;
   }
   return { header: header as unknown as ManifestHeader, entry };
-}
-
-/**
- * Whether `JSON.parse(JSON.stringify(value))` gives back a value equal to
- * `value`, for a value `JSON.parse` built (ADR 0150, I10). The only JSON
- * values that do not are numbers: an infinity (`1e999` parses to one, and is
- * written back as `null`) and negative zero (written back as `0`). A property
- * whose value is `undefined` is dropped and reads back as `undefined`, so it
- * is allowed; inside an array it would become `null`, so it is not.
- */
-function writesBackAsItself(value: unknown): boolean {
-  if (typeof value === "number") return Number.isFinite(value) && !Object.is(value, -0);
-  if (typeof value === "string" || typeof value === "boolean" || value === null) return true;
-  if (Array.isArray(value)) return value.every(writesBackAsItself);
-  if (typeof value === "object") {
-    return Object.values(value).every((v) => v === undefined || writesBackAsItself(v));
-  }
-  return false;
 }
 
 /**
@@ -804,10 +904,18 @@ export async function readManifest<T>(
         };
       }
 
+      const indexed = pathLayer
+        ? await answerFromPathIndex(source, pathLayer, cached.etag, memoKey)
+        : { hit: null };
+      if (indexed.hit !== null) {
+        await cached.body.cancel().catch(() => {});
+        return indexed.hit;
+      }
+
       // The ETag is vouched for by the window, so the per-path cache may
       // answer next (ADR 0150, items 2 and 3); the copy is not needed then.
       const answered = pathLayer
-        ? await answerFromPathCache(pathLayer, cached.etag, memoKey)
+        ? await answerFromPathCache(pathLayer, cached.etag, memoKey, indexed.timing)
         : null;
       if (answered !== null) {
         await cached.body.cancel().catch(() => {});
@@ -827,13 +935,24 @@ export async function readManifest<T>(
           "answered",
           `[manifest-cache] edge copy answered within the trust window (first in this isolate) dataset=${datasetId} version=${version}`,
         );
+        const pathAnswerKey = pathAnswerKeyAfterScan(pathLayer, cached.etag, counter);
+        const buildScheduled = await maybeSchedulePathIndexBuild(
+          source,
+          pathLayer,
+          key,
+          cached.etag,
+          counter,
+          indexed.timing?.outcome,
+        );
         return settle(
           fromCopy,
           query,
           cached.etag,
           "fresh",
           memoKey,
-          pathAnswerKeyAfterScan(pathLayer, cached.etag, counter),
+          pathAnswerKey,
+          indexed.timing,
+          buildScheduled,
         );
       }
       // A damaged copy inside the window is treated exactly like one found
@@ -909,10 +1028,18 @@ export async function readManifest<T>(
         };
       }
 
+      const indexed = pathLayer
+        ? await answerFromPathIndex(source, pathLayer, cached.etag, memoKey)
+        : { hit: null };
+      if (indexed.hit !== null) {
+        await restampWithoutScan("path index");
+        return indexed.hit;
+      }
+
       // The 304 vouched for the ETag, so the per-path cache may answer here
       // as it may inside the window (ADR 0150, item 2).
       const answered = pathLayer
-        ? await answerFromPathCache(pathLayer, cached.etag, memoKey)
+        ? await answerFromPathCache(pathLayer, cached.etag, memoKey, indexed.timing)
         : null;
       if (answered !== null) {
         await restampWithoutScan("per-path answer");
@@ -933,13 +1060,25 @@ export async function readManifest<T>(
           "answered",
           `[manifest-cache] edge copy answered after a 304 (first in this isolate) dataset=${datasetId} version=${version}`,
         );
+        const pathAnswerKey = pathAnswerKeyAfterScan(pathLayer, cached.etag, counter);
+        const buildScheduled = await maybeSchedulePathIndexBuild(
+          source,
+          pathLayer,
+          key,
+          cached.etag,
+          counter,
+          indexed.timing?.outcome,
+          sink?.settled,
+        );
         return settle(
           fromCopy,
           query,
           cached.etag,
           "revalidated",
           memoKey,
-          pathAnswerKeyAfterScan(pathLayer, cached.etag, counter),
+          pathAnswerKey,
+          indexed.timing,
+          buildScheduled,
         );
       }
       await sink?.discard("the edge copy did not scan cleanly while restamping after a 304");
@@ -991,9 +1130,11 @@ function settle<T>(
   result: ScanResult,
   query: ManifestQuery<T>,
   etag: string | null,
-  readSource: Exclude<ManifestReadSource, "memo" | "answer">,
+  readSource: Exclude<ManifestReadSource, "memo" | "index" | "answer">,
   memoKey: string | null,
   pathAnswerKey: string | null,
+  indexTiming?: PathIndexTiming,
+  buildScheduled?: boolean,
 ): ManifestRead<T> {
   if (result.kind !== "ok") return result;
   return {
@@ -1004,6 +1145,8 @@ function settle<T>(
     source: readSource,
     memoKey,
     pathAnswerKey,
+    ...(indexTiming ? { indexTiming } : {}),
+    ...(buildScheduled ? { buildScheduled: true } : {}),
   };
 }
 
@@ -1202,6 +1345,10 @@ class EdgeCopyWriter {
   private putDone = false;
   /** Why this writer errored its own body, if it did: a put failing after that is expected. */
   private discardedBecause: string | null = null;
+
+  get settled(): Promise<void> {
+    return this.putSettled;
+  }
 
   constructor(
     cache: ManifestCache,
