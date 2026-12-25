@@ -401,6 +401,7 @@
     "backend/test/manifest-dispatch-bucket-guard.test.ts": 7,
     "backend/test/manifest-jobs-publish-lifecycle.test.ts": 3103,
     "backend/test/manifest-json-cache.test.ts": 511,
+    "backend/test/manifest-path-index.test.ts": 3040,
     "backend/test/manifest-queries.test.ts": 14072,
     "backend/test/manifest-scan.test.ts": 657,
     "backend/test/manifest-seed.unit.test.ts": 384,
