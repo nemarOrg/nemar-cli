@@ -15,6 +15,7 @@ import type { VersionManifest } from "../src/services/manifest";
 import {
   INDEX_BUILDING_TTL_SECONDS,
   INDEX_FAILED_TTL_SECONDS,
+  isIndexBuildInFlight,
   manifestIndexBuildStateKey,
   manifestIndexHeaderKey,
   manifestIndexPrefix,
@@ -534,5 +535,62 @@ describe("backoff, concurrency, waitUntil, rewrite, kill switch, and slot reset"
     const afterReset = await resolveOne(src, FILE_B);
     expect(afterReset.read.source).toBe("fresh");
     expect(afterReset.read.indexTiming?.outcome).toBe("broken");
+  });
+
+  test("waitUntil reserves in-flight synchronously and never waits on the build-state marker read", async () => {
+    s3.put(OBJECT, FIXTURE_TEXT);
+    const base = new ObservingCache();
+    let now = MANIFEST_TRUST_WINDOW_MS * 10;
+    base.getNow = () => now;
+    const deferred: Promise<unknown>[] = [];
+
+    const markerGate = deferredGate();
+    let markerMatches = 0;
+    const stateKey = manifestIndexBuildStateKey(ORIGIN, ID, VERSION, etagOf());
+    const cache: ManifestCache = {
+      async match(req) {
+        if (keyFor(req) === stateKey) {
+          markerMatches++;
+          await markerGate.promise;
+        }
+        return base.match(req);
+      },
+      put: (req, res) => base.put(req, res),
+    };
+
+    const src = makeSource(cache, {
+      now: () => now,
+      waitUntil: (w) => {
+        deferred.push(w);
+      },
+    });
+
+    await resolveOne(src, FILE_A);
+    await Promise.all(deferred);
+    deferred.length = 0;
+
+    // Request 1 returns its scan answer immediately while build-state.json match is still gated.
+    now += 1_000;
+    const first = await resolveOne(src, FILE_B);
+    expect(first.read.source).toBe("fresh");
+    expect(first.read.buildScheduled).toBe(true);
+    expect(isIndexBuildInFlight(ORIGIN, ID, VERSION, etagOf())).toBe(true);
+    expect(deferred).toHaveLength(1);
+
+    // Request 2 arrives while Request 1's marker read is still pending; it sees the synchronous
+    // reservation and does not schedule a second build or start a second marker read.
+    const second = await resolveOne(src, FILE_C);
+    expect(second.read.source).toBe("fresh");
+    expect(second.read.buildScheduled).toBeUndefined();
+    expect(deferred).toHaveLength(1);
+    expect(markerMatches).toBe(1);
+
+    markerGate.release();
+    await Promise.all(deferred);
+    expect(isIndexBuildInFlight(ORIGIN, ID, VERSION, etagOf())).toBe(false);
+    expect(base.store.has(manifestIndexHeaderKey(ORIGIN, ID, VERSION, etagOf()))).toBe(true);
+    expect(
+      base.putKeys.filter((k) => k === manifestIndexHeaderKey(ORIGIN, ID, VERSION, etagOf())),
+    ).toHaveLength(1);
   });
 });

@@ -9,7 +9,7 @@
  * CI TIER: unit-pure. Offline: no network, no live hosts.
  */
 
-import { beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { VersionManifest } from "../src/services/manifest";
@@ -20,6 +20,7 @@ import {
   INDEX_CACHE_TTL_SECONDS,
   INDEX_FAILED_TTL_SECONDS,
   INDEX_FORMAT,
+  INDEX_HEADER_MAX_BYTES,
   INDEX_MAX_SHARDS,
   INDEX_SHARD_MAX_BYTES,
   INDEX_SHARD_MAX_ENTRIES,
@@ -1301,5 +1302,468 @@ describe("cache match throwing degrades cleanly to broken or active build state"
     ).toBeNull();
     expect(parseStoredShard(JSON.stringify([["a", { size: 1 }]]))).toEqual([["a", { size: 1 }]]);
     expect(parseStoredShard(JSON.stringify([["a", { size: 1 }, "extra"]]))).toBeNull();
+  });
+});
+
+function syntheticEntryStream(
+  entryCount: number,
+  chunkSize = 64 * 1024,
+): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  const header =
+    '{"dataset_id":"nm000600","version":"1.0.0","doi":null,"concept_doi":null,"created":"2026-01-01T00:00:00Z","files":{';
+  let index = 0;
+  let started = false;
+  let done = false;
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (done) {
+        controller.close();
+        return;
+      }
+      let buf = started ? "" : header;
+      started = true;
+      while (index < entryCount && buf.length < chunkSize) {
+        const key = `p${String(index).padStart(6, "0")}`;
+        buf += `${index === 0 ? "" : ","}"${key}":{}`;
+        index++;
+      }
+      if (index >= entryCount) {
+        buf += "}}";
+        done = true;
+      }
+      controller.enqueue(encoder.encode(buf));
+    },
+  });
+}
+
+describe("review round 1: stalls, real 600-shard boundary, caps, and failure semantics", () => {
+  test("never-resolving edge-copy match ends within deadline, cancels late body, and writes failed", async () => {
+    const cache = new DrainingCache();
+    let resolveLateCopy!: (v: { etag: string; body: ReadableStream<Uint8Array> }) => void;
+    let lateCancelled = false;
+    const started = performance.now();
+
+    const outcome = await buildManifestPathIndex({
+      cache,
+      origin: ORIGIN,
+      datasetId: DATASET,
+      version: VERSION,
+      etag: '"stalled-copy-match"',
+      deadlineMs: 30,
+      readEdgeCopy: () =>
+        new Promise((resolve) => {
+          resolveLateCopy = resolve;
+        }),
+    });
+
+    const elapsed = performance.now() - started;
+    expect(outcome).toBe("failed");
+    expect(elapsed).toBeLessThan(300);
+    expect(
+      cache.store.has(manifestIndexHeaderKey(ORIGIN, DATASET, VERSION, '"stalled-copy-match"')),
+    ).toBe(false);
+    const stateKey = manifestIndexBuildStateKey(ORIGIN, DATASET, VERSION, '"stalled-copy-match"');
+    const state = cache.store.get(stateKey);
+    expect(state).toBeDefined();
+    expect(state?.headers.get("Cache-Control")).toBe(`max-age=${INDEX_FAILED_TTL_SECONDS}`);
+    expect(JSON.parse(new TextDecoder().decode(state?.body)).status).toBe("failed");
+
+    resolveLateCopy({
+      etag: '"stalled-copy-match"',
+      body: new ReadableStream<Uint8Array>({
+        cancel() {
+          lateCancelled = true;
+        },
+      }),
+    });
+    await Bun.sleep(10);
+    expect(lateCancelled).toBe(true);
+  });
+
+  test("never-resolving build-state cache.match ends within deadline and records failure", async () => {
+    const base = new DrainingCache();
+    const stateKey = manifestIndexBuildStateKey(ORIGIN, DATASET, VERSION, '"stalled-state-match"');
+    const cache: PathIndexCache = {
+      match(req) {
+        if (keyFor(req) === stateKey) return new Promise<Response | undefined>(() => {});
+        return base.match(req);
+      },
+      put: (req, res) => base.put(req, res),
+    };
+
+    const started = performance.now();
+    const outcome = await buildManifestPathIndex({
+      cache,
+      origin: ORIGIN,
+      datasetId: DATASET,
+      version: VERSION,
+      etag: '"stalled-state-match"',
+      deadlineMs: 30,
+      readEdgeCopy: async () => ({
+        etag: '"stalled-state-match"',
+        body: bytesStream(FIXTURE_BYTES),
+      }),
+    });
+
+    expect(outcome).toBe("failed");
+    expect(performance.now() - started).toBeLessThan(300);
+    const state = base.store.get(stateKey);
+    expect(state).toBeDefined();
+    expect(JSON.parse(new TextDecoder().decode(state?.body)).status).toBe("failed");
+  });
+
+  test("never-resolving body read ends within deadline, cancels body, and writes failed", async () => {
+    const cache = new DrainingCache();
+    let bodyCancelled = false;
+    let pulls = 0;
+    const stalledBody = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls++;
+        if (pulls === 1) {
+          controller.enqueue(new TextEncoder().encode('{"files":{"a":{"size":1},'));
+          return;
+        }
+        return new Promise<void>(() => {});
+      },
+      cancel() {
+        bodyCancelled = true;
+      },
+    });
+
+    const started = performance.now();
+    const outcome = await buildManifestPathIndex({
+      cache,
+      origin: ORIGIN,
+      datasetId: DATASET,
+      version: VERSION,
+      etag: '"stalled-body-read"',
+      deadlineMs: 30,
+      readEdgeCopy: async () => ({ etag: '"stalled-body-read"', body: stalledBody }),
+    });
+
+    expect(outcome).toBe("failed");
+    expect(performance.now() - started).toBeLessThan(300);
+    expect(bodyCancelled).toBe(true);
+    expect(
+      cache.store.has(manifestIndexHeaderKey(ORIGIN, DATASET, VERSION, '"stalled-body-read"')),
+    ).toBe(false);
+    const state = cache.store.get(
+      manifestIndexBuildStateKey(ORIGIN, DATASET, VERSION, '"stalled-body-read"'),
+    );
+    expect(state).toBeDefined();
+    expect(state?.headers.get("Cache-Control")).toBe(`max-age=${INDEX_FAILED_TTL_SECONDS}`);
+    expect(JSON.parse(new TextDecoder().decode(state?.body)).status).toBe("failed");
+  });
+
+  test(
+    "production 600-shard limit builds at 600 shards and refuses at 601 without overriding maxShards",
+    async () => {
+      // 600 shards * 512 entries = 307,200 entries -> builds with default production caps.
+      const cache600 = new DrainingCache();
+      const etag600 = '"real-600-shards"';
+      const outcome600 = await buildManifestPathIndex({
+        cache: cache600,
+        origin: ORIGIN,
+        datasetId: "nm000600",
+        version: "v1.0.0",
+        etag: etag600,
+        readEdgeCopy: async () => ({ etag: etag600, body: syntheticEntryStream(600 * 512) }),
+      });
+      expect(outcome600).toBe("built");
+      const raw600 = cache600.store.get(
+        manifestIndexHeaderKey(ORIGIN, "nm000600", "v1.0.0", etag600),
+      );
+      const parsed600 = parseStoredIndexHeader(new TextDecoder().decode(raw600?.body), etag600);
+      expect(parsed600).not.toBeNull();
+      if (!parsed600 || "refused" in parsed600) throw new Error("expected ok header");
+      expect(parsed600.firsts).toHaveLength(600);
+      expect(parsed600.entries).toBe(307_200);
+
+      const lastHit = await lookupIndexedFile({
+        cache: cache600,
+        origin: ORIGIN,
+        datasetId: "nm000600",
+        version: "v1.0.0",
+        etag: etag600,
+        path: "p307199",
+      });
+      expect(lastHit.outcome).toBe("hit");
+
+      // 600 * 512 + 1 = 307,201 entries (601st shard) -> refuses with default production caps.
+      const cache601 = new DrainingCache();
+      const etag601 = '"real-601-shards"';
+      const outcome601 = await buildManifestPathIndex({
+        cache: cache601,
+        origin: ORIGIN,
+        datasetId: "nm000600",
+        version: "v1.0.0",
+        etag: etag601,
+        readEdgeCopy: async () => ({ etag: etag601, body: syntheticEntryStream(600 * 512 + 1) }),
+      });
+      expect(outcome601).toBe("refused");
+      const raw601 = cache601.store.get(
+        manifestIndexHeaderKey(ORIGIN, "nm000600", "v1.0.0", etag601),
+      );
+      const parsed601 = parseStoredIndexHeader(new TextDecoder().decode(raw601?.body), etag601);
+      expect(parsed601).not.toBeNull();
+      if (!parsed601 || !("refused" in parsed601)) throw new Error("expected refusal header");
+      expect(parsed601.reason).toBe("more than 600 shards");
+    },
+    LARGE_MANIFEST_TEST_TIMEOUT_MS,
+  );
+
+  test("header first-paths byte cap refuses before accumulating huge first paths", async () => {
+    const cache = new DrainingCache();
+    const etag = '"huge-firsts"';
+    const bigLen = Math.floor(INDEX_HEADER_MAX_BYTES / 2) + 4096;
+    const keyA = `a${"x".repeat(bigLen)}`;
+    const keyB = `b${"x".repeat(bigLen)}`;
+    const doc = `{"dataset_id":"nm000001","version":"1.0.0","doi":null,"concept_doi":null,"created":"2026-01-01T00:00:00Z","files":{"${keyA}":{"size":1},"${keyB}":{"size":2}}}`;
+
+    const outcome = await buildManifestPathIndex({
+      cache,
+      origin: ORIGIN,
+      datasetId: "nm000001",
+      version: "v1.0.0",
+      etag,
+      readEdgeCopy: async () => ({ etag, body: textStream(doc) }),
+    });
+    expect(outcome).toBe("refused");
+    const raw = cache.store.get(manifestIndexHeaderKey(ORIGIN, "nm000001", "v1.0.0", etag));
+    const parsed = parseStoredIndexHeader(new TextDecoder().decode(raw?.body), etag);
+    expect(parsed).not.toBeNull();
+    if (!parsed || !("refused" in parsed)) throw new Error("expected refusal header");
+    expect(parsed.reason).toMatch(/header first paths/i);
+  });
+
+  test("single large input chunk slices at 64 KiB and drains pending shards per slice", async () => {
+    // 1. Prove scanManifestStream invokes afterSlice between 64 KiB slices of a single chunk.
+    const pad = " ".repeat(70 * 1024);
+    const singleBigDoc = `{"files":{"a":{}${pad},"b":{}${pad},"c":{}${pad},"d":{}}}`;
+    const singleBigBytes = new TextEncoder().encode(singleBigDoc);
+    let keysSeen = 0;
+    const keysAtSlice: number[] = [];
+    const sliceRes = await scanManifestStream(
+      new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(singleBigBytes);
+          c.close();
+        },
+      }),
+      {
+        reset() {},
+        key() {
+          keysSeen++;
+          return false;
+        },
+        value() {},
+      },
+      undefined,
+      {
+        sliceBytes: 64 * 1024,
+        afterSlice: () => {
+          keysAtSlice.push(keysSeen);
+        },
+      },
+    );
+    expect(sliceRes.kind).toBe("ok");
+    expect(keysAtSlice.length).toBeGreaterThanOrEqual(4);
+    expect(keysAtSlice[0]).toBeLessThan(4);
+    expect(keysAtSlice[keysAtSlice.length - 1]).toBe(4);
+
+    // 2. Drive buildManifestPathIndex on a single-chunk 341 KiB body with shard-0 and shard-1 gated.
+    const etag = '"single-chunk-drain"';
+    const shard0Key = manifestIndexShardKey(ORIGIN, DATASET, VERSION, etag, 0);
+    const shard1Key = manifestIndexShardKey(ORIGIN, DATASET, VERSION, etag, 1);
+    const shard2Key = manifestIndexShardKey(ORIGIN, DATASET, VERSION, etag, 2);
+
+    let release0!: () => void;
+    const gate0 = new Promise<void>((r) => {
+      release0 = r;
+    });
+    let bothStarted!: () => void;
+    const twoInFlight = new Promise<void>((r) => {
+      bothStarted = r;
+    });
+
+    const startedShards: string[] = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const base = new DrainingCache();
+    const cache: PathIndexCache = {
+      match: (req) => base.match(req),
+      async put(req, res) {
+        const k = keyFor(req);
+        if (k.includes("/shard-")) {
+          inFlight++;
+          if (inFlight > maxInFlight) maxInFlight = inFlight;
+          startedShards.push(k);
+          if (startedShards.length === 2) bothStarted();
+          try {
+            if (k === shard0Key || k === shard1Key) await gate0;
+            return await base.put(req, res);
+          } finally {
+            inFlight--;
+          }
+        }
+        return base.put(req, res);
+      },
+    };
+
+    const oneChunkBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(FIXTURE_BYTES);
+        controller.close();
+      },
+    });
+
+    const buildPromise = buildManifestPathIndex({
+      cache,
+      origin: ORIGIN,
+      datasetId: DATASET,
+      version: VERSION,
+      etag,
+      readEdgeCopy: async () => ({ etag, body: oneChunkBody }),
+    });
+
+    await twoInFlight;
+    await Bun.sleep(10);
+    expect(startedShards).toEqual([shard0Key, shard1Key]);
+    expect(startedShards).not.toContain(shard2Key);
+
+    release0();
+    expect(await buildPromise).toBe("built");
+    expect(maxInFlight).toBeLessThanOrEqual(2);
+    expect(startedShards).toEqual([shard0Key, shard1Key, shard2Key]);
+  });
+
+  test("failed build logs one structured line and sets an isolate-local failure cooldown", async () => {
+    const etag = '"log-and-cooldown"';
+    const warns: string[] = [];
+    const origWarn = console.warn;
+    const origError = console.error;
+    let readEdgeCalls = 0;
+    const failingPutCache: PathIndexCache = {
+      async match() {
+        return undefined;
+      },
+      async put() {
+        throw new Error("cache put disabled");
+      },
+    };
+
+    const t0 = Date.parse("2026-12-25T12:00:00.000Z");
+    setSystemTime(new Date(t0));
+    console.warn = (...args: unknown[]) => {
+      warns.push(args.map(String).join(" "));
+    };
+    console.error = () => {};
+    try {
+      const first = await buildManifestPathIndex({
+        cache: failingPutCache,
+        origin: ORIGIN,
+        datasetId: DATASET,
+        version: "1.1.1",
+        etag,
+        readEdgeCopy: async () => {
+          readEdgeCalls++;
+          return null;
+        },
+      });
+      expect(first).toBe("failed");
+      expect(readEdgeCalls).toBe(1);
+      expect(warns).toHaveLength(1);
+      expect(warns[0]).toContain("[manifest-index] build failed");
+      expect(warns[0]).toContain(`dataset=${DATASET}`);
+      expect(warns[0]).toContain("version=v1.1.1");
+      expect(warns[0]).toContain(`etag=${etag}`);
+      expect(warns[0]).toContain("reason=edge copy missing");
+
+      // Even though cache.put failed (no build-state.json stored), the isolate-local cooldown skips retries.
+      const second = await buildManifestPathIndex({
+        cache: failingPutCache,
+        origin: ORIGIN,
+        datasetId: DATASET,
+        version: "1.1.1",
+        etag,
+        readEdgeCopy: async () => {
+          readEdgeCalls++;
+          return null;
+        },
+      });
+      expect(second).toBe("skipped");
+      expect(readEdgeCalls).toBe(1);
+
+      // Once the 600 s cooldown elapses, the next build attempt runs again.
+      setSystemTime(new Date(t0 + (INDEX_FAILED_TTL_SECONDS + 1) * 1_000));
+      const third = await buildManifestPathIndex({
+        cache: failingPutCache,
+        origin: ORIGIN,
+        datasetId: DATASET,
+        version: "1.1.1",
+        etag,
+        readEdgeCopy: async () => {
+          readEdgeCalls++;
+          return null;
+        },
+      });
+      expect(third).toBe("failed");
+      expect(readEdgeCalls).toBe(2);
+    } finally {
+      console.warn = origWarn;
+      console.error = origError;
+      setSystemTime();
+    }
+  });
+
+  test("a late building write cannot overwrite the failed build-state entry", async () => {
+    const etag = '"late-building-write"';
+    const stateKey = manifestIndexBuildStateKey(ORIGIN, DATASET, VERSION, etag);
+    let releaseBuilding!: () => void;
+    const buildingGate = new Promise<void>((r) => {
+      releaseBuilding = r;
+    });
+    let statePutCount = 0;
+    let delayedPutDone!: () => void;
+    const delayedPutFinished = new Promise<void>((r) => {
+      delayedPutDone = r;
+    });
+
+    const base = new DrainingCache();
+    const cache: PathIndexCache = {
+      match: (req) => base.match(req),
+      async put(req, res) {
+        const k = keyFor(req);
+        if (k === stateKey && ++statePutCount === 1) {
+          await buildingGate;
+          await base.put(req, res);
+          delayedPutDone();
+          return;
+        }
+        return base.put(req, res);
+      },
+    };
+
+    const outcome = await buildManifestPathIndex({
+      cache,
+      origin: ORIGIN,
+      datasetId: DATASET,
+      version: VERSION,
+      etag,
+      deadlineMs: 25,
+      readEdgeCopy: async () => ({ etag, body: bytesStream(FIXTURE_BYTES) }),
+    });
+    expect(outcome).toBe("failed");
+
+    // Now let the stalled "building" put finish late; it must not leave "building" in the cache.
+    releaseBuilding();
+    await delayedPutFinished;
+    await Bun.sleep(10);
+
+    const finalState = base.store.get(stateKey);
+    expect(finalState).toBeDefined();
+    expect(finalState?.headers.get("Cache-Control")).toBe(`max-age=${INDEX_FAILED_TTL_SECONDS}`);
+    expect(JSON.parse(new TextDecoder().decode(finalState?.body)).status).toBe("failed");
   });
 });
