@@ -21,7 +21,7 @@ export const INDEX_SHARD_MAX_BYTES = 256 * 1024;
 export const INDEX_HEADER_MAX_BYTES = 256 * 1024;
 export const INDEX_MAX_SHARDS = 600;
 export const INDEX_BUILD_DEADLINE_MS = 20_000;
-/** How long a file request waits on each index read before it falls back to the scan. */
+/** How long a file request waits on each index read before it goes on without the index. */
 export const INDEX_READ_STALL_MS = 1000;
 export const INDEX_BUILDING_TTL_SECONDS = 60;
 export const INDEX_FAILED_TTL_SECONDS = 600;
@@ -464,6 +464,11 @@ export async function lookupIndexedFile(
       reads++;
       const headerKey = `${prefix}/header.json`;
       const raw = await matchCachedText(cache, headerKey, "header", INDEX_READ_STALL_MS);
+      if (raw.kind === "timeout") {
+        console.warn(
+          `[manifest-index] header read stalled for ${INDEX_READ_STALL_MS} ms; falling back key=${headerKey}`,
+        );
+      }
       if (raw.kind === "miss") return finish("none");
       if (raw.kind !== "hit") return finish("broken");
       const parsed = parseStoredIndexHeader(raw.text, etag);
@@ -484,6 +489,11 @@ export async function lookupIndexedFile(
     if (pairs === null) {
       reads++;
       const raw = await matchCachedText(cache, shardKey, "shard", INDEX_READ_STALL_MS);
+      if (raw.kind === "timeout") {
+        console.warn(
+          `[manifest-index] shard read stalled for ${INDEX_READ_STALL_MS} ms; falling back key=${shardKey}`,
+        );
+      }
       if (raw.kind !== "hit") return finish("broken");
       const parsed = parseStoredShard(raw.text);
       if (parsed === null) {

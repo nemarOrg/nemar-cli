@@ -1428,8 +1428,16 @@ describe("review round 1: stalls, real 600-shard boundary, caps, and failure sem
     expect(built).toBe("built");
     const path = Object.keys(FIXTURE.files)[0];
     const never = () => new Promise<Response | undefined>(() => {});
+    let bodyCancelled = false;
     const stalledBody = async () =>
-      new Response(new ReadableStream<Uint8Array>({ pull: () => new Promise<void>(() => {}) }));
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull: () => new Promise<void>(() => {}),
+          cancel() {
+            bodyCancelled = true;
+          },
+        }),
+      );
 
     for (const [part, reads, stall] of [
       ["/header.json", 1, never],
@@ -1447,6 +1455,8 @@ describe("review round 1: stalls, real 600-shard boundary, caps, and failure sem
       expect(result.timing.reads, part).toBe(reads);
       expect(performance.now() - started).toBeLessThan(INDEX_READ_STALL_MS + 1000);
     }
+
+    expect(bodyCancelled).toBe(true);
 
     resetManifestPathIndexState();
     expect((await lookupIndexedFile({ ...target, cache: base, path })).outcome).toBe("hit");
