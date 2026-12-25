@@ -206,9 +206,10 @@ Three clarifications record how the built index fits the current platform:
 - **Gate and `latest` alias (ADR 0173).**
   Since 2026-12-14, `loadPublicGate` caches public answers in `caches.default` for 7 days and purges them by URL when a dataset leaves public, and `resolveVersionCached` caches `latest` for 60 seconds, replacing I1's `loadPublishedDataset` and `resolveVersion` and I16's per-request D1 read.
   The index and per-path layers hold manifest data only and run strictly behind `loadPublicGate`, so a private flip refuses every request before touching any manifest or index key once the gate key is purged.
-- **Completed-build cooldown (`built` in `build-state.json`).**
-  In addition to `building` (`max-age=60`) and `failed` (`max-age=600`), the builder writes `build-state.json` as `built` (`max-age=600`) after storing `header.json` (positive or refusal).
-  If a shard is evicted right after a build, the 10-minute cooldown prevents rebuild thrashing while allowing a `broken` read to heal the index cleanly once the cooldown expires.
+- **Separate `building` lease and terminal `build-state.json` (`built` and `failed`).**
+  The in-progress `building` lease (`max-age=60`) is stored under its own key (`build-lease.json`), separate from terminal state (`build-state.json`, `max-age=600`), which holds `failed` or `built` (written after storing a positive or refusal `header.json`).
+  Admission reads `build-state.json` first and checks `build-lease.json` only when no terminal state is active, so a late `building` write cannot overwrite `failed` or `built`.
+  If a shard is evicted right after a build, the 10-minute `built` cooldown prevents rebuild thrashing while allowing a `broken` read to heal the index cleanly once the cooldown expires.
 - **Emergency kill switch without a deploy.**
   Setting the Worker secret `MANIFEST_PATH_INDEX_DISABLED` to `"1"` disables index lookups and background builds without a code deploy; unset or any other value keeps the index on.
   A `wrangler secret put` publishes a new Worker version, so no isolate with an old per-isolate memo keeps serving after the flip, and every memo entry is keyed by a vouched ETag.
