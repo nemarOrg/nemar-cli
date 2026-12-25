@@ -16,7 +16,15 @@
  * Every case that names a MUTATION is held by that line: remove it and the case fails.
  */
 
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  setDefaultTimeout,
+  test,
+} from "bun:test";
 import { createHash } from "node:crypto";
 import { Hono } from "hono";
 import { Miniflare } from "miniflare";
@@ -63,6 +71,9 @@ const DERIVATIVES_BUCKET = "nemar-compute-derivatives";
 const FLOOR_B5 = "1.0.0-b5";
 /** A floor version a case lists as `checked` (the global `NEMAR_SEPARATED_RECIPES`). */
 const CHECKED_VERSION = "1.0.0-b7";
+
+// Many cases copy 150 or more files through real stores: on a loaded CI runner that passes the 5 s default.
+setDefaultTimeout(60_000);
 
 const ORIGINAL_FETCH = globalThis.fetch;
 let generation = 0;
