@@ -663,6 +663,53 @@ export async function lookupIndexedFile(
 
 // ---- build state and background builder ------------------------------------
 
+function isActiveBuildStateText(text: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return (
+      isPlainObject(parsed) &&
+      (parsed.status === "building" || parsed.status === "failed" || parsed.status === "built")
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function checkBuildStateWithDeadline(
+  cache: PathIndexCache,
+  key: string,
+  getRemainingMs: () => number,
+): Promise<"active" | "inactive" | "timeout"> {
+  const matchRes = await awaitResultWithinDeadline(
+    cache.match(new Request(key, { method: "GET" })),
+    getRemainingMs(),
+    (late) => {
+      late?.body?.cancel().catch(() => {});
+    },
+  );
+  if (matchRes.kind === "timeout") return "timeout";
+  if (matchRes.kind === "error") {
+    console.error(
+      `[manifest-index] build-state match failed key=${key}:`,
+      matchRes.error instanceof Error ? matchRes.error.message : String(matchRes.error),
+    );
+    return "active";
+  }
+  const hit = matchRes.value;
+  if (!hit) return "inactive";
+  if (!hit.ok) {
+    await hit.body?.cancel().catch(() => {});
+    return "inactive";
+  }
+  const textRes = await awaitResultWithinDeadline(hit.text(), getRemainingMs());
+  if (textRes.kind === "timeout") {
+    await hit.body?.cancel().catch(() => {});
+    return "timeout";
+  }
+  if (textRes.kind === "error") return "inactive";
+  return isActiveBuildStateText(textRes.value) ? "active" : "inactive";
+}
+
 /**
  * True if an unexpired, valid `build-state.json` entry (`building`, `failed`,
  * or `built`) exists in the Cache API, or if `match` threw (fail-safe to avoid
@@ -684,15 +731,7 @@ export async function hasActiveBuildState(cache: PathIndexCache, key: string): P
     await hit.body?.cancel().catch(() => {});
     return false;
   }
-  try {
-    const parsed: unknown = JSON.parse(await hit.text());
-    return (
-      isPlainObject(parsed) &&
-      (parsed.status === "building" || parsed.status === "failed" || parsed.status === "built")
-    );
-  } catch {
-    return false;
-  }
+  return isActiveBuildStateText(await hit.text());
 }
 
 /** Write `build-state.json` with `max-age=60` (`building`) or `max-age=600` (`failed`/`built`). */
@@ -860,19 +899,16 @@ async function putJsonWithDeadline(
 }
 
 /**
- * Build and store the ETag-keyed path index from the edge copy in `waitUntil`.
- *
- * Awaits any in-flight `afterEdgeCopyPut` first, writes `build-state.json`
- * (`building`, 60 s), re-reads the edge copy verifying exact ETag match,
- * streams `scanManifestStream` with at most `INDEX_PUT_CONCURRENCY` shard puts
- * in flight under `deadlineMs`, writes `header.json` LAST (I4), and records
- * `build-state.json` (`built`, 600 s). On any transient error, stores no header
- * and writes `build-state.json` (`failed`, 600 s).
+ * Synchronously reserve the per-isolate in-flight key (skipping if already in
+ * flight or in isolate-local failure cooldown) and return one deferred task
+ * that reads `build-state.json` and runs the build inside the build deadline.
+ * Returns `null` synchronously when skipped so callers with `waitUntil` never
+ * wait on a cache read before returning an already-computed answer.
  */
-export async function buildManifestPathIndex(
+export function startManifestPathIndexBuild(
   options: BuildIndexOptions,
-): Promise<BuildIndexOutcome> {
-  const { cache, origin, datasetId, version, etag } = options;
+): Promise<BuildIndexOutcome> | null {
+  const { origin, datasetId, version, etag } = options;
   const versionTag = toVersionTag(version);
   let prefix: string;
   let headerMemo: string;
@@ -883,13 +919,41 @@ export async function buildManifestPathIndex(
     console.warn(
       `[manifest-index] build failed dataset=${datasetId} version=${versionTag} etag=${etag} reason=invalid key: ${err instanceof Error ? err.message : String(err)}`,
     );
-    return "failed";
+    return null;
   }
 
   const now = options.now ?? Date.now;
-  if (inFlightBuilds.has(prefix) || isInLocalFailureCooldown(prefix, now())) return "skipped";
+  if (inFlightBuilds.has(prefix) || isInLocalFailureCooldown(prefix, now())) return null;
   inFlightBuilds.add(prefix);
+  return runReservedBuild(prefix, headerMemo, versionTag, options);
+}
 
+/**
+ * Build and store the ETag-keyed path index from the edge copy in `waitUntil`.
+ *
+ * Awaits any in-flight `afterEdgeCopyPut` first, checks `build-state.json`,
+ * writes `build-state.json` (`building`, 60 s), re-reads the edge copy
+ * verifying exact ETag match, streams `scanManifestStream` with at most
+ * `INDEX_PUT_CONCURRENCY` shard puts in flight under `deadlineMs`, writes
+ * `header.json` LAST (I4), and records `build-state.json` (`built`, 600 s). On
+ * any transient error, stores no header and writes `build-state.json`
+ * (`failed`, 600 s).
+ */
+export async function buildManifestPathIndex(
+  options: BuildIndexOptions,
+): Promise<BuildIndexOutcome> {
+  const work = startManifestPathIndexBuild(options);
+  return work === null ? "skipped" : await work;
+}
+
+async function runReservedBuild(
+  prefix: string,
+  headerMemo: string,
+  versionTag: string,
+  options: BuildIndexOptions,
+): Promise<BuildIndexOutcome> {
+  const { cache, datasetId, etag } = options;
+  const now = options.now ?? Date.now;
   const headerKey = `${prefix}/header.json`;
   const buildStateKey = `${prefix}/build-state.json`;
   const deadlineMs = options.deadlineMs ?? INDEX_BUILD_DEADLINE_MS;
@@ -934,6 +998,12 @@ export async function buildManifestPathIndex(
       if (waited === "timeout" || pastDeadline()) {
         return await recordFailure("deadline waiting for edge copy put");
       }
+    }
+
+    const markerState = await checkBuildStateWithDeadline(cache, buildStateKey, remainingMs);
+    if (markerState === "active") return "skipped";
+    if (markerState === "timeout" || pastDeadline()) {
+      return await recordFailure("deadline reading build state");
     }
 
     buildingSettled = false;

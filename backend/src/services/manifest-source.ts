@@ -88,13 +88,10 @@ import { ManifestAnswerMemo } from "./manifest-answer-memo";
 import {
   type PathIndexOutcome,
   type PathIndexTiming,
-  buildManifestPathIndex,
-  hasActiveBuildState,
-  isIndexBuildInFlight,
   isPlainObject,
   lookupIndexedFile,
-  manifestIndexBuildStateKey,
   resetManifestPathIndexState,
+  startManifestPathIndexBuild,
   writesBackAsItself,
 } from "./manifest-path-index";
 import { type ManifestQuery, ResolvePathQuery } from "./manifest-queries";
@@ -619,18 +616,8 @@ async function maybeSchedulePathIndexBuild<T>(
   if (source.disablePathIndex || layer === null || counter === null) return false;
   if (counter.bytes < PATH_ANSWER_MIN_MANIFEST_BYTES) return false;
   if (indexOutcome !== "none" && indexOutcome !== "broken") return false;
-  if (isIndexBuildInFlight(layer.origin, layer.datasetId, layer.version, etag)) return false;
 
-  let stateKey: string;
-  try {
-    stateKey = manifestIndexBuildStateKey(layer.origin, layer.datasetId, layer.version, etag);
-  } catch {
-    return false;
-  }
-  if (await hasActiveBuildState(layer.cache, stateKey)) return false;
-  if (isIndexBuildInFlight(layer.origin, layer.datasetId, layer.version, etag)) return false;
-
-  const work = buildManifestPathIndex({
+  const work = startManifestPathIndexBuild({
     cache: layer.cache,
     origin: layer.origin,
     datasetId: layer.datasetId,
@@ -644,12 +631,12 @@ async function maybeSchedulePathIndexBuild<T>(
     memo: manifestAnswerMemo,
     deadlineMs: source.indexBuildDeadlineMs,
   });
+  if (work === null) return false;
   if (source.waitUntil) {
     source.waitUntil(work);
-  } else {
-    await work;
+    return true;
   }
-  return true;
+  return (await work) !== "skipped";
 }
 
 /**
