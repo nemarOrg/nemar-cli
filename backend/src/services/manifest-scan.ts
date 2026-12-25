@@ -772,6 +772,15 @@ export function scanManifestText(text: string, visitor: FilesVisitor): ScanResul
   return scanner.result();
 }
 
+export interface ScanStreamOptions {
+  /** Stop waiting on `reader.read()` once `Date.now() >= deadlineAtMs`, cancel the body, and throw `onDeadline()`. */
+  deadlineAtMs?: number;
+  onDeadline?: () => Error;
+  /** When set, decode and tokenize each chunk in slices of at most this many bytes and await `afterSlice` after each slice. */
+  sliceBytes?: number;
+  afterSlice?: () => void | Promise<void>;
+}
+
 /**
  * Scan a manifest body as it arrives. `tap`, when given, sees every raw chunk
  * BEFORE it is tokenized and may await (the edge-cache writer uses it for
@@ -784,28 +793,80 @@ export async function scanManifestStream(
   body: ReadableStream<Uint8Array>,
   visitor: FilesVisitor,
   tap?: (chunk: Uint8Array) => void | Promise<void>,
+  options?: ScanStreamOptions,
 ): Promise<ScanResult> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   const scanner = new ManifestScanner(visitor);
   let finished = false;
+  const deadlineAtMs = options?.deadlineAtMs;
+  const deadlineError = () =>
+    options?.onDeadline?.() ?? new Error("manifest stream deadline exceeded");
+  const readNext = async () => {
+    if (deadlineAtMs === undefined) return reader.read();
+    const remaining = deadlineAtMs - Date.now();
+    if (remaining <= 0) throw deadlineError();
+    const pending = reader.read();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        pending,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(deadlineError()), remaining);
+        }),
+      ]);
+    } catch (err) {
+      pending.catch(() => {});
+      throw err;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
   try {
+    const sliceBytes = options?.sliceBytes;
+    const afterSlice = options?.afterSlice;
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = await readNext();
       if (done) break;
       if (value === undefined || value.byteLength === 0) continue;
       if (tap) await tap(value);
-      scanner.write(decoder.decode(value, { stream: true }));
+      if (sliceBytes && value.byteLength > sliceBytes) {
+        for (let off = 0; off < value.byteLength; off += sliceBytes) {
+          scanner.write(decoder.decode(value.subarray(off, off + sliceBytes), { stream: true }));
+          if (afterSlice) await afterSlice();
+        }
+      } else {
+        scanner.write(decoder.decode(value, { stream: true }));
+        if (afterSlice) await afterSlice();
+      }
     }
     finished = true;
     scanner.write(decoder.decode());
     scanner.end();
   } catch (err) {
-    if (!finished) await reader.cancel("manifest scan stopped early").catch(() => {});
+    if (!finished) {
+      const cancel = reader.cancel("manifest scan stopped early").catch(() => {});
+      if (deadlineAtMs !== undefined) {
+        let cancelTimer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          cancel,
+          new Promise<void>((r) => {
+            cancelTimer = setTimeout(r, 100);
+          }),
+        ]);
+        if (cancelTimer !== undefined) clearTimeout(cancelTimer);
+      } else {
+        await cancel;
+      }
+    }
     if (err instanceof ManifestSyntaxError) return { kind: "malformed", message: err.message };
     throw err;
   } finally {
-    reader.releaseLock();
+    try {
+      reader.releaseLock();
+    } catch {
+      // A timed-out cancel can leave a pending read on a wedged stream.
+    }
   }
   return scanner.result();
 }

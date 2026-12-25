@@ -721,6 +721,7 @@ describe("refusals (I4, I6, I10)", () => {
     ];
 
     for (const tc of cases) {
+      resetManifestPathIndexState();
       const cache = new DrainingCache();
       const outcome = await buildManifestPathIndex({
         cache,

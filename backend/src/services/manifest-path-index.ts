@@ -35,6 +35,9 @@ export const INDEX_SHARD_MAX_ENTRIES = 512;
 /** Maximum UTF-8 JSON byte length of a single shard (ADR 0150, item 4). */
 export const INDEX_SHARD_MAX_BYTES = 256 * 1024;
 
+/** Maximum UTF-8 JSON byte length of the header's `firsts` array. */
+export const INDEX_HEADER_MAX_BYTES = 256 * 1024;
+
 /** Maximum shards per manifest, staying well inside Workers' 1,000 Cache API call cap. */
 export const INDEX_MAX_SHARDS = 600;
 
@@ -265,6 +268,7 @@ export class ManifestIndexBuilder implements FilesVisitor {
 
   private parts: string[] = [];
   private bytes = 2;
+  private firstsBytes = 2;
   private previous: string | null = null;
   private resets = 0;
 
@@ -314,6 +318,7 @@ export class ManifestIndexBuilder implements FilesVisitor {
       return;
     }
     const pairBytes = utf8ByteLength(pair);
+    // NEMAR's own generator writes manifests (entries are a few hundred bytes), so entry capture is not capped in manifest-scan.ts.
     if (pairBytes + 2 > this.maxBytes) {
       this.refuse("an entry larger than a shard");
       return;
@@ -329,7 +334,14 @@ export class ManifestIndexBuilder implements FilesVisitor {
         this.refuse(`more than ${this.maxShards} shards`);
         return;
       }
+      const firstBytes = utf8ByteLength(JSON.stringify(path));
+      const nextFirstsBytes = this.firstsBytes + (this.firsts.length > 0 ? 1 : 0) + firstBytes;
+      if (nextFirstsBytes > INDEX_HEADER_MAX_BYTES) {
+        this.refuse("header first paths larger than limit");
+        return;
+      }
       this.firsts.push(detachString(path));
+      this.firstsBytes = nextFirstsBytes;
       this.bytes = 2 + pairBytes;
     } else {
       this.bytes += 1 + pairBytes;
@@ -348,6 +360,8 @@ export class ManifestIndexBuilder implements FilesVisitor {
   private refuse(reason: string): void {
     if (this.refused !== null) return;
     this.refused = reason;
+    this.firsts.length = 0;
+    this.firstsBytes = 2;
     this.parts = [];
     this.bytes = 2;
   }
@@ -488,10 +502,37 @@ let lastShard: CachedShardSlot | null = null;
 /** Prefixes currently being built by this isolate, preventing duplicate local builds. */
 const inFlightBuilds = new Set<string>();
 
+const LOCAL_FAILURE_COOLDOWN_MAX_ENTRIES = 256;
+const localFailureCooldownUntil = new Map<string, number>();
+
+function isInLocalFailureCooldown(prefix: string, nowMs: number): boolean {
+  const until = localFailureCooldownUntil.get(prefix);
+  if (until === undefined) return false;
+  if (nowMs < until) return true;
+  localFailureCooldownUntil.delete(prefix);
+  return false;
+}
+
+function recordLocalFailureCooldown(prefix: string, nowMs: number): void {
+  if (localFailureCooldownUntil.size >= LOCAL_FAILURE_COOLDOWN_MAX_ENTRIES) {
+    for (const [k, until] of localFailureCooldownUntil) {
+      if (nowMs >= until) localFailureCooldownUntil.delete(k);
+    }
+    while (localFailureCooldownUntil.size >= LOCAL_FAILURE_COOLDOWN_MAX_ENTRIES) {
+      const oldest = localFailureCooldownUntil.keys().next().value;
+      if (oldest === undefined) break;
+      localFailureCooldownUntil.delete(oldest);
+    }
+  }
+  localFailureCooldownUntil.delete(prefix);
+  localFailureCooldownUntil.set(prefix, nowMs + INDEX_FAILED_TTL_SECONDS * 1_000);
+}
+
 /** Clear per-isolate shard slot and in-flight build tracking (for test resets). */
 export function resetManifestPathIndexState(): void {
   lastShard = null;
   inFlightBuilds.clear();
+  localFailureCooldownUntil.clear();
 }
 
 /** True if this isolate already has a build in flight for `(origin, datasetId, version, etag)`. */
@@ -689,26 +730,99 @@ class BuildAbortError extends Error {
   }
 }
 
-async function awaitWithinDeadline(
-  work: Promise<unknown>,
+const INDEX_SCAN_SLICE_BYTES = 64 * 1024;
+
+type TimedResult<T> =
+  | { kind: "ok"; value: T }
+  | { kind: "error"; error: unknown }
+  | { kind: "timeout" };
+
+function awaitResultWithinDeadline<T>(
+  work: Promise<T>,
   ms: number,
-): Promise<"settled" | "timeout"> {
-  if (ms <= 0) return "timeout";
-  return new Promise<"settled" | "timeout">((resolve) => {
+  onLate?: (value: T) => void,
+): Promise<TimedResult<T>> {
+  if (ms <= 0) {
+    work.then(
+      (value) => onLate?.(value),
+      () => {},
+    );
+    return Promise.resolve({ kind: "timeout" });
+  }
+  return new Promise<TimedResult<T>>((resolve) => {
     let done = false;
     const timer = setTimeout(() => {
       if (done) return;
       done = true;
-      resolve("timeout");
+      resolve({ kind: "timeout" });
     }, ms);
-    const finish = () => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      resolve("settled");
-    };
-    work.then(finish, finish);
+    work.then(
+      (value) => {
+        if (done) {
+          onLate?.(value);
+          return;
+        }
+        done = true;
+        clearTimeout(timer);
+        resolve({ kind: "ok", value });
+      },
+      (error) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve({ kind: "error", error });
+      },
+    );
   });
+}
+
+async function awaitWithinDeadline(
+  work: Promise<unknown>,
+  ms: number,
+): Promise<"settled" | "timeout"> {
+  const res = await awaitResultWithinDeadline(work, ms);
+  return res.kind === "timeout" ? "timeout" : "settled";
+}
+
+function startAbortableBuildingPut(
+  cache: PathIndexCache,
+  key: string,
+  isAborted: () => boolean,
+): Promise<void> {
+  const bytes = TEXT_ENCODER.encode(JSON.stringify({ status: "building" }));
+  const body = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        if (isAborted()) {
+          controller.error(new Error("building state write aborted"));
+          return;
+        }
+        controller.enqueue(bytes);
+        controller.close();
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  return cache
+    .put(
+      new Request(key, { method: "GET" }),
+      new Response(body, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": String(bytes.byteLength),
+          "Cache-Control": `max-age=${INDEX_BUILDING_TTL_SECONDS}`,
+        },
+      }),
+    )
+    .catch((err) => {
+      if (!isAborted()) {
+        console.error(
+          `[manifest-index] build-state put failed key=${key}:`,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    });
 }
 
 async function putJsonWithDeadline(
@@ -759,6 +873,7 @@ export async function buildManifestPathIndex(
   options: BuildIndexOptions,
 ): Promise<BuildIndexOutcome> {
   const { cache, origin, datasetId, version, etag } = options;
+  const versionTag = toVersionTag(version);
   let prefix: string;
   let headerMemo: string;
   try {
@@ -766,29 +881,50 @@ export async function buildManifestPathIndex(
     headerMemo = indexHeaderMemoKey(datasetId, version, etag);
   } catch (err) {
     console.warn(
-      `[manifest-index] cannot build index key dataset=${datasetId} version=${version}:`,
-      err instanceof Error ? err.message : String(err),
+      `[manifest-index] build failed dataset=${datasetId} version=${versionTag} etag=${etag} reason=invalid key: ${err instanceof Error ? err.message : String(err)}`,
     );
     return "failed";
   }
 
-  if (inFlightBuilds.has(prefix)) return "skipped";
+  const now = options.now ?? Date.now;
+  if (inFlightBuilds.has(prefix) || isInLocalFailureCooldown(prefix, now())) return "skipped";
   inFlightBuilds.add(prefix);
 
   const headerKey = `${prefix}/header.json`;
   const buildStateKey = `${prefix}/build-state.json`;
-  const now = options.now ?? Date.now;
   const deadlineMs = options.deadlineMs ?? INDEX_BUILD_DEADLINE_MS;
   const deadlineAt = now() + deadlineMs;
   const remainingMs = () => Math.max(0, deadlineAt - now());
   const pastDeadline = () => now() >= deadlineAt;
-  const failStateCapMs = Math.min(1_000, Math.max(250, deadlineMs));
+  const failStateCapMs = Math.min(1_000, Math.max(20, deadlineMs));
+
+  let buildingAborted = false;
+  let buildingSettled = true;
+  let buildingPut: Promise<void> | null = null;
 
   const recordFailure = async (reason: string): Promise<"failed"> => {
+    const buildingWasPending = !buildingSettled;
+    buildingAborted = true;
+    console.warn(
+      `[manifest-index] build failed dataset=${datasetId} version=${versionTag} etag=${etag} reason=${reason}`,
+    );
+    recordLocalFailureCooldown(prefix, now());
     await awaitWithinDeadline(
       writeBuildState(cache, buildStateKey, "failed", reason),
       failStateCapMs,
     );
+    if (buildingWasPending && buildingPut !== null) {
+      if (buildingSettled) {
+        await awaitWithinDeadline(
+          writeBuildState(cache, buildStateKey, "failed", reason),
+          failStateCapMs,
+        );
+      } else {
+        void buildingPut.finally(() => {
+          void writeBuildState(cache, buildStateKey, "failed", reason);
+        });
+      }
+    }
     return "failed";
   };
 
@@ -800,28 +936,43 @@ export async function buildManifestPathIndex(
       }
     }
 
-    const buildingStatus = await awaitWithinDeadline(
-      writeBuildState(cache, buildStateKey, "building"),
-      remainingMs(),
+    buildingSettled = false;
+    buildingPut = startAbortableBuildingPut(cache, buildStateKey, () => buildingAborted).finally(
+      () => {
+        buildingSettled = true;
+      },
     );
+    const buildingStatus = await awaitWithinDeadline(buildingPut, remainingMs());
     if (buildingStatus === "timeout" || pastDeadline()) {
       return await recordFailure("deadline writing building state");
     }
 
-    let copy: EdgeCopySnapshot | null;
-    try {
-      copy = await options.readEdgeCopy();
-    } catch (err) {
+    const copyResult = await awaitResultWithinDeadline(
+      options.readEdgeCopy(),
+      remainingMs(),
+      (late) => {
+        late?.body.cancel().catch(() => {});
+      },
+    );
+    if (copyResult.kind === "timeout") {
+      return await recordFailure("deadline reading edge copy");
+    }
+    if (copyResult.kind === "error") {
       return await recordFailure(
-        `edge copy read failed: ${err instanceof Error ? err.message : String(err)}`,
+        `edge copy read failed: ${copyResult.error instanceof Error ? copyResult.error.message : String(copyResult.error)}`,
       );
     }
+    const copy = copyResult.value;
     if (copy === null) {
       return await recordFailure("edge copy missing");
     }
     if (copy.etag !== etag) {
       await copy.body.cancel().catch(() => {});
       return await recordFailure("edge copy etag changed");
+    }
+    if (pastDeadline()) {
+      await copy.body.cancel().catch(() => {});
+      return await recordFailure("build deadline exceeded");
     }
 
     const concurrency = Math.max(1, options.putConcurrency ?? INDEX_PUT_CONCURRENCY);
@@ -891,21 +1042,26 @@ export async function buildManifestPathIndex(
 
     let scanResult: ScanResult;
     try {
-      scanResult = await scanManifestStream(copy.body, builder, async () => {
-        if (pastDeadline()) {
-          timedOut = true;
-          throw new BuildAbortError("deadline");
-        }
-        if (putError !== null) {
-          throw new BuildAbortError("put_failed");
-        }
-        await drainQueue();
-        if (timedOut) {
-          throw new BuildAbortError("deadline");
-        }
-        if (putError !== null) {
-          throw new BuildAbortError("put_failed");
-        }
+      scanResult = await scanManifestStream(copy.body, builder, undefined, {
+        deadlineAtMs: deadlineAt,
+        onDeadline: () => new BuildAbortError("deadline"),
+        sliceBytes: INDEX_SCAN_SLICE_BYTES,
+        afterSlice: async () => {
+          if (pastDeadline()) {
+            timedOut = true;
+            throw new BuildAbortError("deadline");
+          }
+          if (putError !== null) {
+            throw new BuildAbortError("put_failed");
+          }
+          await drainQueue();
+          if (timedOut) {
+            throw new BuildAbortError("deadline");
+          }
+          if (putError !== null) {
+            throw new BuildAbortError("put_failed");
+          }
+        },
       });
     } catch (err) {
       pendingShards.length = 0;
