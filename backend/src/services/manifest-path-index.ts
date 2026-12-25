@@ -21,6 +21,8 @@ export const INDEX_SHARD_MAX_BYTES = 256 * 1024;
 export const INDEX_HEADER_MAX_BYTES = 256 * 1024;
 export const INDEX_MAX_SHARDS = 600;
 export const INDEX_BUILD_DEADLINE_MS = 20_000;
+/** How long a file request waits on each index read before it falls back to the scan. */
+export const INDEX_READ_STALL_MS = 1000;
 export const INDEX_BUILDING_TTL_SECONDS = 60;
 export const INDEX_FAILED_TTL_SECONDS = 600;
 export const INDEX_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60;
@@ -442,7 +444,7 @@ async function matchCachedText(
   return res.value;
 }
 
-// Never throws; missing or corrupt entries return "broken" so callers fall back (I5, I11).
+// Never throws; missing, corrupt or stalled entries return "broken" so callers fall back (I5, I11).
 export async function lookupIndexedFile(
   options: IndexTarget & { path: string },
 ): Promise<PathIndexLookupResult> {
@@ -461,7 +463,7 @@ export async function lookupIndexedFile(
     if (storedHeader === undefined) {
       reads++;
       const headerKey = `${prefix}/header.json`;
-      const raw = await matchCachedText(cache, headerKey, "header");
+      const raw = await matchCachedText(cache, headerKey, "header", INDEX_READ_STALL_MS);
       if (raw.kind === "miss") return finish("none");
       if (raw.kind !== "hit") return finish("broken");
       const parsed = parseStoredIndexHeader(raw.text, etag);
@@ -481,7 +483,7 @@ export async function lookupIndexedFile(
     let pairs = lastShard !== null && lastShard.key === shardKey ? lastShard.pairs : null;
     if (pairs === null) {
       reads++;
-      const raw = await matchCachedText(cache, shardKey, "shard");
+      const raw = await matchCachedText(cache, shardKey, "shard", INDEX_READ_STALL_MS);
       if (raw.kind !== "hit") return finish("broken");
       const parsed = parseStoredShard(raw.text);
       if (parsed === null) {
