@@ -211,6 +211,7 @@ Three clarifications record how the built index fits the current platform:
   If a shard is evicted right after a build, the 10-minute cooldown prevents rebuild thrashing while allowing a `broken` read to heal the index cleanly once the cooldown expires.
 - **Emergency kill switch without a deploy.**
   Setting the Worker secret `MANIFEST_PATH_INDEX_DISABLED` to `"1"` disables index lookups and background builds without a code deploy; unset or any other value keeps the index on.
+  A `wrangler secret put` publishes a new Worker version, so no isolate with an old per-isolate memo keeps serving after the flip, and every memo entry is keyed by a vouched ETag.
   It is never set in `[vars]` or `[env.dev.vars]` of `backend/wrangler-sccn.toml`.
 
 Measured receipts on 2026-12-25 from `bun run backend/scripts/bench-manifest-index.ts --workerd` against the production `manifest-path-index.ts` module:
