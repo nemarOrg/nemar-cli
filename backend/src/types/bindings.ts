@@ -410,6 +410,10 @@ export interface Bindings {
   // per-environment for staged rollout.
   MANIFEST_VIA_CENTRAL_WORKFLOW?: string; // "true" enables central workflow path
   MANIFEST_CALLBACK_SECRET?: string; // Workers secret; HMAC key for callback token
+  /** Emergency kill switch for the ETag-keyed manifest path index (ADR 0150, #1509).
+   *  Exactly "1" disables index lookups and background builds; unset or any other value
+   *  keeps the index on. Set as a Worker secret when needed, never in wrangler-sccn.toml. */
+  MANIFEST_PATH_INDEX_DISABLED?: string;
 
   // Owner switch (ADR 0194). Only "1" stores a new deposit under `prepublish/<id>/`; any other value,
   // unset included, keeps it at `<id>/` with a bucket-policy entry of its own. It decides only where a
