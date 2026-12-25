@@ -138,7 +138,8 @@ export interface ManifestSource {
  * `"rewrite"` asked S3 (or had no usable copy at all) and got a fresh 200;
  * `"answer"` skipped the scan because the per-path answer cache (ADR 0150,
  * item 5) held this file's entry under the ETag just vouched for (inside the
- * window, or after a 304).
+ * window, or after a 304); `"index"` skipped it because the path index (ADR
+ * 0150, #1509) held the entry under that same ETag.
  */
 export type ManifestReadSource = "memo" | "index" | "answer" | "fresh" | "revalidated" | "rewrite";
 

@@ -21,7 +21,7 @@ A download from a dataset with many files is answered faster and for far less pr
 **Downloading files from data.nemar.org.**
 
 - A request for one file no longer reads the version's whole file list.
-  It reads a small index of the list, kept in Cloudflare's cache and built in the background after the first request (#3354, ADR 0150).
+  It reads a small index of the list, kept in Cloudflare's cache and built in the background once the list itself is cached, normally from the second request (#3354, ADR 0150).
   On staging, with a list of 102,535 files, the median processing time of a request went from 428 ms to 4 ms and the median response from 803 ms to 232 ms.
 - The answers are the same, and a private dataset is refused before the index is read.
   File lists under 256 KB are read as before.
@@ -29,6 +29,7 @@ A download from a dataset with many files is answered faster and for far less pr
 **Storage.**
 
 - The daily job now deletes the staged copy of a dataset 14 days after its publication, each file only once its public counterpart answers for it (`PREPUBLISH_CLEANUP_ENABLED`, turned on by the owner, ADR 0194).
+  The version zips under `archives/` go without one, because a publication never copies them, and a dataset of many thousand files takes weeks.
   A deleted file can be brought back for 30 days.
 
 **Deploy note.**
