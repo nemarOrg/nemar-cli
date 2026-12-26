@@ -1425,18 +1425,100 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
     }
   });
 
-  test("(r) a checked job whose public .json and .tsv files pass 64 MiB goes to the results bucket; the check reads no other kind", async () => {
+  /** Where a checked job of these declared sizes is sent, from its real outputs call: a bucket for each file. */
+  const sentTo = async (
+    sizes: Map<string, number>,
+    o: { env?: Bindings; version?: string } = {},
+  ) => {
+    const env = o.env ?? envOf();
+    const job = await dispatchJob(env, { recipeVersion: o.version ?? CHECKED_VERSION });
+    const files = await productOf(job, {
+      runnerFile: "{}",
+      extra: [...sizes.keys()].map((path) => [path.slice("product/".length), enc("{}")]),
+    });
+    const reply = await outputs(job, files, { sizes });
+    expect(reply.status).toBe(200);
+    const buckets = new Map(
+      (reply.body.uploads as Upload[])
+        .filter((u) => u.path.startsWith("outputs/"))
+        .map((u) => [u.path.slice("outputs/".length), bucketOfUrl(u.url)]),
+    );
+    return { job, buckets, all: [...new Set(buckets.values())].sort() };
+  };
+  const MIB = 1024 * 1024;
+  const DIRECT = [HARNESS_BUCKETS.records, PUBLIC_BUCKET].sort();
+  /** 1,600 text files of 1 MiB, far over what a pass of the store reads. */
+  const manyTexts = () =>
+    new Map(Array.from({ length: 1_600 }, (_, i) => [`product/t${i}.json`, MIB] as const));
+
+  test("(r) a checked job goes direct whatever its public text files take together, and only while each is at most 64 MiB (MUTATION: bound their sum; drop the bound; count the runner file)", async () => {
+    checkedLists();
+    const hundred = new Map(
+      Array.from({ length: 100 }, (_, i) => [`product/t${i}.json`, MIB] as const),
+    );
+    expect((await sentTo(hundred)).all).toEqual(DIRECT);
+    expect((await sentTo(manyTexts())).all).toEqual(DIRECT);
+    for (const [path, size, all] of [
+      ["product/a.json", 64 * MIB, DIRECT],
+      ["product/a.json", 64 * MIB + 1, [HARNESS_BUCKETS.results]],
+      ["product/a.tsv", 64 * MIB + 1, [HARNESS_BUCKETS.results]],
+      // neither is read by the check: no public text, and the private runner file
+      ["product/a.bin", 64 * MIB + 1, DIRECT],
+      [RUNNER_FILE, 64 * MIB + 1, DIRECT],
+    ] as const) {
+      expect([path, size, (await sentTo(new Map([[path, size]]))).all]).toEqual([path, size, all]);
+    }
+  }, 60_000);
+
+  test("(r2) with the switch off, or a version nobody listed, a job of any size goes to the results bucket (MUTATION: skip the switch; default the rule)", async () => {
+    const listed = [{ recipe: "nemar-floor", recipe_version: CHECKED_VERSION }];
+    for (const [name, separated, env, version] of [
+      ["switch absent", listed, envOf(OFF), CHECKED_VERSION],
+      ["switch not 1", listed, envOf({ COMPUTE_PRODUCT_DIRECT: "true" }), CHECKED_VERSION],
+      ["no version listed", [], envOf(), CHECKED_VERSION],
+      ["another version listed", listed, envOf(), "1.0.0-b6"],
+    ] as const) {
+      seams.NEMAR_SEPARATED_RECIPES = [...separated];
+      const { job, all } = await sentTo(manyTexts(), { env, version });
+      expect([name, all]).toEqual([name, [HARNESS_BUCKETS.results]]);
+      expect([name, await readJobProduct(env, job.jobId)]).toEqual([name, null]);
+    }
+  }, 60_000);
+
+  test("(r3) a job that declares a small file and uploads a large one is refused by S3, and an object of another size than declared fails its row unread (MUTATION: sign no length; skip the sizes of the listing)", async () => {
     checkedLists();
     const env = envOf();
-    const big = await dispatchJob(env, { recipeVersion: CHECKED_VERSION });
-    const files = await productOf(big);
-    const reply = await outputs(big, files, {
-      sizes: new Map([["product/sub-01_qc.json", 65 * 1024 * 1024]]),
-    });
-    expect(
-      (reply.body.uploads as Upload[]).every((u) => bucketOfUrl(u.url) === HARNESS_BUCKETS.results),
-    ).toBe(true);
+    const job = await dispatchJob(env, { recipeVersion: CHECKED_VERSION });
+    const files = await productOf(job, { runnerFile: "{}" });
+    uploaded.set(job.jobId, files);
+    const reply = await outputs(job, files);
+    const small = "outputs/product/sub-01_qc.json";
+    const large = new Uint8Array(2 * MIB).fill(0x20);
+    const statuses = await upload(job, files, reply.body.uploads as Upload[], (path, bytes) =>
+      path === small ? large : bytes,
+    );
+    expect(statuses.get(small)).toBe(403);
+    expect(await complete(job)).toBe(409);
+    // The object is put there all the same, after the job was found whole.
+    await upload(
+      job,
+      files,
+      (reply.body.uploads as Upload[]).filter((u) => u.path === small),
+    );
+    expect(await complete(job)).toBe(200);
+    await finish(job);
+    await addressesExpired(job);
+    await pub().put(`${publicPrefix(job)}sub-01_qc.json`, large);
+    standin.log.length = 0;
+    expect((await sync(env)).failed).toBe(1);
+    const row = (await rowOf(env, job.stampId)) as Row;
+    expect([row.state, row.failure, row.copied]).toEqual(["failed", "upload_mismatch", 0]);
+    expect(standin.log.filter((e) => e.key?.endsWith("sub-01_qc.json"))).toEqual([]);
+  }, 30_000);
 
+  test("(r4) a checked job's text file is read once, hashed and checked from the same bytes; the check reads no other kind", async () => {
+    checkedLists();
+    const env = envOf();
     const { job } = await runJob(env, {
       recipeVersion: CHECKED_VERSION,
       runnerFile: JSON.stringify({ threads: 8 }),
