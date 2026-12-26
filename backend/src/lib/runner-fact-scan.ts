@@ -41,8 +41,14 @@ export interface RunnerFactCheck {
 /** The largest file given whole to the contract's own check. */
 export const RUNNER_FACT_WHOLE_MAX_BYTES = 512 * 1024;
 
-/** The most memory, as `NAME_COST` and `OBJECT_COST` count it, that the names of the open objects may take. */
-export const RUNNER_FACT_HELD_MAX_BYTES = 16 * 1024 * 1024;
+/**
+ * The most memory, as `NAME_COST` and `OBJECT_COST` count it, that the names of the open objects may take in ONE
+ * reader: a caller that runs several at once holds as many times this.
+ * The files that need most are the ones keyed by recording (`desc-{label}_inputstores.json`). By the paths of the
+ * datasets sized on 2026-12-15, the largest that one job can hold (3,522 recordings) needs 0.7 MiB, a sixth of this,
+ * and one of 13,422 recordings would need 2.5 MiB. If a job may ever write more outputs, measure this again.
+ */
+export const RUNNER_FACT_HELD_MAX_BYTES = 4 * 1024 * 1024;
 
 /** What one held name costs beside its bytes (a string and its place in a set), and one open object. */
 const NAME_COST = 64;
@@ -479,8 +485,14 @@ export class RunnerFactScan implements RunnerFactCheck {
     // An object in an array is no member's value, as the contract has it.
     const parent = top === undefined || top.arrays > 0 ? null : top.name;
     this.open.push({ names: new Set(), name: "", parent, arrays: 0, cost: OBJECT_COST });
-    this.held += OBJECT_COST;
     this.expect = "name or }";
+    this.hold(OBJECT_COST);
+  }
+
+  /** Count what a name or an open object costs, and refuse the file when all of them pass the limit. */
+  private hold(cost: number): void {
+    this.held += cost;
+    if (this.held > this.heldMax) this.refused = RUNNER_FACT_OVER_LIMIT;
   }
 
   private closeObject(): boolean {
@@ -531,7 +543,7 @@ export class RunnerFactScan implements RunnerFactCheck {
     object.names.add(name);
     const cost = NAME_COST + 2 * name.length;
     object.cost += cost;
-    this.held += cost;
+    this.hold(cost);
     if (
       FACT_NAMES.has(name) ||
       RUNNER_FACT_PARENTED.some((p) => p.parent === object.parent && p.member === name)

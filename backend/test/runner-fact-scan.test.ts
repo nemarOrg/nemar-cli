@@ -244,6 +244,29 @@ describe("what it holds", () => {
     expect(scanned("x.tsv", `${"column\t".repeat(1000)}\n`, 4096)).toEqual(over);
   });
 
+  test("the last name and the last object count too (MUTATION: compare the limit at the next name only)", () => {
+    // one name costs 64 and two a character, one object 256
+    expect(scanned("x.json", `{"${"n".repeat(1888)}":1}`, 4096)).toEqual(CLEAN);
+    expect(scanned("x.json", `{"${"n".repeat(1889)}":1}`, 4096)).toEqual(over);
+    expect(scanned("x.json", `{"${"n".repeat(1760)}":{}}`, 4096)).toEqual(CLEAN);
+    expect(scanned("x.json", `{"${"n".repeat(1761)}":{}}`, 4096)).toEqual(over);
+  });
+
+  test("a file keyed by the recordings of the largest job fits four times over, not five (MUTATION: another limit)", () => {
+    // 3,570 recordings is the most one job's outputs allow; the longest path sized is 97 characters
+    const keyed = (recordings: number) => {
+      const members = Array.from(
+        { length: recordings },
+        (_, i) => `"${`sub-${i}/`.padEnd(97, "x")}":{"file":"a","located":1}`,
+      );
+      const scan = new RunnerFactScan("x.json");
+      scan.push(encode(`{"reader_locations":{${members.join()}}}`));
+      return scan.finish();
+    };
+    expect(keyed(4 * 3570)).toEqual(CLEAN);
+    expect(keyed(5 * 3570)).toEqual(over);
+  });
+
   test("a name of many escapes is kept in one copy, not one an escape (MUTATION: keep each escape by itself)", () => {
     const escapes = 10_000;
     const document = encode(`{"${"\\u0071".repeat(escapes)}":1,"threads":2}`);
