@@ -99,18 +99,19 @@ const TOKENS = [
   ...['"a":1,', '"threads":1,', '{"threads":1}', '"parallel":{"width":1},', "\u0001", "1", " "],
 ];
 
-/** A string's JSON text: each character as itself, escaped, or by its `\u` form. */
+/** A string's JSON text: each character as itself, escaped, or by its `\u` form; one in five wholly in `\u` forms. */
 function quoted(random: Random, value: string): string {
-  const loose = random() < 0.3;
+  const escapes = pick(random, [0, 0, 0, 0.3, 1]);
+  const loose = escapes > 0;
   let out = '"';
   for (let i = 0; i < value.length; i++) {
     const unit = value.charCodeAt(i);
     const character = value[i] as string;
     const pair = /^[\ud800-\udbff][\udc00-\udfff]/.test(value.slice(i, i + 2));
-    if (pair && !(loose && random() < 0.5)) {
+    if (pair && random() >= escapes) {
       out += value.slice(i, i + 2);
       i++;
-    } else if ((unit >= 0xd800 && unit <= 0xdfff) || (loose && random() < 0.3)) {
+    } else if ((unit >= 0xd800 && unit <= 0xdfff) || random() < escapes) {
       const hex = unit.toString(16).padStart(4, "0");
       out += `\\u${random() < 0.5 ? hex : hex.toUpperCase()}`;
     } else if (character === "/" && loose) out += "\\/";

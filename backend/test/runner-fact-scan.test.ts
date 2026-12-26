@@ -236,12 +236,44 @@ describe("what it holds", () => {
     const names = Array.from({ length: 100 }, (_, i) => `"name${i}":1`).join();
     expect(scanned("x.json", `{${names}}`, 4096)).toEqual(over);
     expect(scanned("x.json", `{"${"n".repeat(5000)}":1}`, 4096)).toEqual(over);
-    // a name held and one still being read count together
-    const long = `{"${"a".repeat(1500)}":1,"${"b".repeat(1500)}":1}`;
+    // a name held and the bytes of one still being read count together, though the second is short once decoded
+    const long = `{"${"a".repeat(1500)}":1,"${"\\u0062".repeat(150)}":1}`;
     expect(scanned("x.json", long, 4096)).toEqual(over);
     // twenty short names fit; the twenty open objects that hold them do not
     expect(scanned("x.json", '{"a":'.repeat(20) + 1 + "}".repeat(20), 4096)).toEqual(over);
     expect(scanned("x.tsv", `${"column\t".repeat(1000)}\n`, 4096)).toEqual(over);
+  });
+
+  test("a name of many escapes is kept in one copy, not one an escape (MUTATION: keep each escape by itself)", () => {
+    const escapes = 10_000;
+    const document = encode(`{"${"\\u0071".repeat(escapes)}":1,"threads":2}`);
+    // where every typed array has them from, so that putting them back leaves nothing behind
+    const TypedArray = Object.getPrototypeOf(Uint8Array) as typeof Uint8Array;
+    const { set, subarray, slice } = TypedArray.prototype;
+    const { of } = TypedArray;
+    let work = 0;
+    const counted = <F extends (...args: never[]) => unknown>(run: F): F =>
+      function (this: unknown, ...args: never[]) {
+        work++;
+        return run.apply(this, args);
+      } as unknown as F;
+    const scan = new RunnerFactScan("x.json");
+    try {
+      Object.assign(TypedArray.prototype, {
+        set: counted(set),
+        subarray: counted(subarray),
+        slice: counted(slice),
+      });
+      TypedArray.of = counted(of);
+      scan.push(document);
+    } finally {
+      Object.assign(TypedArray.prototype, { set, subarray, slice });
+      TypedArray.of = of;
+    }
+    expect(scan.finish()).toEqual(fact(1));
+    // a few for each name, and one for each time the buffer doubles
+    expect(work).toBeGreaterThan(0);
+    expect(work).toBeLessThan(100);
   });
 
   test("a closed object's names, values and arrays cost nothing (MUTATION: keep a closed object's cost)", () => {

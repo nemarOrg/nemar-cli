@@ -237,6 +237,8 @@ export class RunnerFactScan implements RunnerFactCheck {
   /** The string being read is a member's name; the name's bytes so far, and whether it holds an escape. */
   private inName = false;
   private readonly name: ByteBuffer;
+  /** Where in the piece being read the part of the name not yet kept starts; -1 before the name's first byte. */
+  private nameFrom = -1;
   private escaped = false;
   private hexLeft = 0;
   private word: Uint8Array = new Uint8Array(0);
@@ -316,34 +318,35 @@ export class RunnerFactScan implements RunnerFactCheck {
       }
       if (this.refused !== null) return;
     }
+    if (this.inName) {
+      if (this.nameFrom >= 0) this.keepName(bytes, this.nameFrom, bytes.length);
+      this.nameFrom = 0;
+    }
   }
 
   /** Read a string's bytes from `start` to its end, a backslash or the end of the piece; the next place to read. */
   private readText(bytes: Uint8Array, start: number): number {
+    if (this.inName && this.nameFrom < 0) this.nameFrom = start;
     let i = start;
     let c = 0;
     for (; i < bytes.length; i++) {
       c = bytes[i] as number;
       if (c === 0x22 || c === 0x5c || c < 0x20) break;
     }
-    if (this.inName && !this.keepName(bytes, start, i)) return i;
     if (i === bytes.length) return i;
     if (c === 0x5c) {
       this.expect = "escape";
-      if (this.inName) {
-        this.escaped = true;
-        this.keepName(bytes, i, i + 1);
-      }
+      this.escaped = true;
     } else if (c === 0x22) {
-      if (this.inName) this.nameEnded();
-      else this.valueEnded();
+      if (!this.inName) this.valueEnded();
+      else if (this.keepName(bytes, this.nameFrom, i)) this.nameEnded();
     } else this.refused = "not JSON"; // a control character
     return i + 1;
   }
 
   /**
-   * Keep a part of the name being read; false, and the file refused, when the held names pass the limit. Every name
-   * comes here, so this is the one place that holds the limit.
+   * Keep a part of the name being read; false, and the file refused, when the held names pass the limit. Once for
+   * each name and piece, whatever the name holds: a copy for each escape would cost many times the contract's CPU.
    */
   private keepName(bytes: Uint8Array, start: number, end: number): boolean {
     if (
@@ -360,7 +363,6 @@ export class RunnerFactScan implements RunnerFactCheck {
   private step(c: number): boolean {
     switch (this.expect) {
       case "escape":
-        if (this.inName && !this.keepName(Uint8Array.of(c), 0, 1)) return false;
         if (c === 0x75) {
           this.hexLeft = 4;
           this.expect = "hex";
@@ -369,7 +371,6 @@ export class RunnerFactScan implements RunnerFactCheck {
         this.expect = "text";
         return ESCAPES.has(c);
       case "hex":
-        if (this.inName && !this.keepName(Uint8Array.of(c), 0, 1)) return false;
         if (--this.hexLeft === 0) this.expect = "text";
         return isHexDigit(c);
       case "word":
@@ -451,7 +452,6 @@ export class RunnerFactScan implements RunnerFactCheck {
 
   private startValue(c: number): boolean {
     if (c === 0x22) {
-      this.inName = false;
       this.expect = "text";
     } else if (c === 0x7b) {
       this.openObject();
@@ -511,6 +511,7 @@ export class RunnerFactScan implements RunnerFactCheck {
     this.inName = true;
     this.escaped = false;
     this.name.clear();
+    this.nameFrom = -1;
     this.expect = "text";
     return true;
   }
@@ -519,6 +520,7 @@ export class RunnerFactScan implements RunnerFactCheck {
     const text = this.decoder.decode(this.name.view());
     const name = this.escaped ? (JSON.parse(`"${text}"`) as string) : text;
     const object = this.top() as OpenObject;
+    this.inName = false;
     this.expect = "colon";
     object.name = name;
     if (object.names.has(name)) {
