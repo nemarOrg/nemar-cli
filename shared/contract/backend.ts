@@ -13,9 +13,9 @@
  *                     the descriptor's answer also carries it in BACKEND_API_VERSION_HEADER
  *   openapi           { path, auth }: where its OpenAPI document is, and whether reading it takes a
  *                     credential ("none" or "required")
- *   auth              { methods }: the credentials it takes, a non-empty subset of BACKEND_AUTH_METHODS
- *   datasets          { id_pattern, list, current_ref }: its dataset ids, and how its catalog reads
- *   capabilities      what it serves, a duplicate-free subset of BACKEND_CAPABILITIES
+ *   auth              { methods }: the credentials it takes, at least one word, none twice
+ *   datasets          { ids, list, current_ref }: its dataset ids, and how its catalog reads
+ *   capabilities      what it serves, words of BACKEND_CAPABILITIES, none twice
  *   routes            route name -> path template, for the declared capabilities
  *   agreements        the identifiers of the agreements a read requires: empty on every backend
  *                     today, a slot kept for data use agreements
@@ -23,22 +23,30 @@
  * The descriptor is open: a backend reads no credential to build it and answers the same bytes with
  * or without one. Every address in it is a PATH on the backend's own origin, never a scheme or a
  * host, so a descriptor can never send a client, or the credential the client holds for that
- * origin, anywhere else (ADR 0114).
+ * origin, anywhere else (ADR 0114). It is at most BACKEND_DESCRIPTOR_MAX_BYTES long, which is as much
+ * as a client reads, and every string this contract gives a meaning to is ASCII.
  *
- * DATASET IDS. `datasets.id_pattern` is the source of a regular expression every dataset id of the
- * backend matches, compiled with the `u` flag and anchored: it begins with `^`, ends with an
- * unescaped `$`, and has no `|` outside a group, so it cannot match a part of an id. A client
- * routes an id by the patterns first, and then by asking the catalog item route of each backend
- * whose pattern matched (ADR 0197).
+ * DATASET IDS. `datasets.ids` says which ids may be this backend's: a prefix of lower-case letters,
+ * then exactly `digits` digits. It names the prefixes in exactly one of two forms:
  *
- * ROUTES. A route's value is a path template. It starts with `/`, holds no `//`, no backslash, no
- * scheme, no host and no fragment, uses only RFC 3986 path characters, percent-escapes and the
- * placeholders `{id}`, `{ref}`, `{key}` and `{path}`, each at most once, and holds no `?` except
- * one: the `manifest` route may end in exactly `?ref={ref}`, an optional query (below). The route
- * names, the capability each needs and the placeholders each takes:
+ *   { "prefixes": ["nm", "xx"], "digits": 6 }     one of these
+ *   { "prefix_lengths": [2, 3], "excluded_prefixes": ["nm"], "digits": 6 }
+ *                                                 any letters, as many as one of these lengths, but
+ *                                                 none of the excluded ones (optional), which are
+ *                                                 compared whole: excluding "nm" leaves "nma"
+ *
+ * A match ({@link matchesDatasetId}) says only that the backend may be asked for the id. Only a 200 of
+ * its catalog item route proves that it holds it (ADR 0197).
+ *
+ * ROUTES. A route's value is a path template. It starts with `/` and holds only the letters, digits
+ * and `-._~!$&'()*+,;=:@/` of a plain path, and the placeholders `{id}`, `{ref}`, `{key}` and
+ * `{path}`, each at most once: so no scheme, no host, no `%`, no backslash and no fragment. It has no
+ * `//`, no segment that is `.` or `..`, and no `?` except one: the `manifest` route may end in exactly
+ * `?ref={ref}`, an optional query (below). The route names, the capability each needs and the
+ * placeholders each takes:
  *
  *   catalog_list   catalog    none             the catalog list (below)
- *   catalog_item   catalog    {id}             one dataset: 200 when it is here, 404 when it is not
+ *   catalog_item   catalog    {id}             one dataset: 200 when it is here
  *   manifest       manifest   {id}, [{ref}]    a dataset's files at a ref, as a bare JSON array of
  *                                              data-plane manifest entries; 404 when there are none
  *                                              to read here, 413 when one answer cannot hold them
@@ -46,25 +54,26 @@
  *   objects        objects    {id}, {key}      one annexed object by its git-annex key
  *   files          objects or manifest, optional: {id}, {ref}, {path}, a file git holds at a ref
  *
+ * A 404 of the catalog item route is "not here" and "not yours" alike. A 401 is neither: no credential
+ * was sent, or the one that was sent was refused.
+ *
  * A manifest entry carries the address of its own bytes (`bytes_url`), which is what a client reads
  * them from; `objects` and `files` say where such addresses live. A backend may take only a full
  * commit id as the `{ref}` of `files`. The descriptor says nothing of where a backend keeps its bytes
  * (ADR 0194: a storage place is told by the server when it is needed, never inferred).
  *
- * A declared capability with a route above must give its routes; a route whose capability is not
- * declared is refused; a route name this module does not know is ignored unchecked, so a newer
- * minor's descriptor reads in an older client. A capability with no route here (zarr, groups,
- * grants, upload, mcp, job-grants) gets its routes and its conformance cases in the minor that
- * builds it, and a backend declares a capability only when the conformance suite of the version it
- * declares holds cases for it.
+ * A declared capability with a route above must give its routes, and a route above must have its
+ * capability declared. A capability with no route here (zarr, groups, grants, upload, mcp,
+ * job-grants) gets its routes and its conformance cases in the minor that builds it, and a backend
+ * declares a capability only when the conformance suite of the version it declares holds cases for it.
  *
  * THE CURRENT STATE. A client builds the manifest address of a dataset's current state from the
  * descriptor and the catalog item answer alone ({@link currentManifestPath}): when
  * `datasets.current_ref` is given, it is a JSON Pointer (RFC 6901) into the catalog item answer, and
  * the string there fills `{ref}`; a dataset whose item has no string there has no current state to
  * list. Without `current_ref`, `{ref}` may appear only in the optional `?ref={ref}` query, which the
- * client drops, so the route with no query names the current state itself. A manifest route with
- * `{ref}` in its path therefore needs `current_ref`.
+ * client drops, so the route with no query names the current state itself. So a manifest route with
+ * `{ref}` in its path needs `current_ref`, and one with no `{ref}` at all may not have it.
  *
  * THE CATALOG LIST. `datasets.list` (required with `catalog`) says how to read the list answer
  * ({@link readCatalogListPage}): `items` is a JSON Pointer into the answer to the array of entries,
@@ -73,26 +82,36 @@
  *
  *   { "style": "none" }                               one answer holds the whole list
  *   { "style": "offset", "param": P }                 ask again with `?P=<entries read so far>`;
- *                                                     an empty page ends the list
+ *                                                     an answer with no entry ends the list
  *   { "style": "cursor", "param": P, "next": N }      ask again with `?P=<the string at pointer N of
  *                                                     the answer>`; null or nothing there ends it
  *
- * A list that changes while its pages are read may repeat an entry, so a client keeps the first of
- * each id, and it bounds how many pages it follows.
+ * Beside `offset` and `cursor`, an optional `"limit": { "param": L, "max": M }` says how to ask for a
+ * page size: `L=<n>`, n from 1 to M, before the paging parameter ({@link catalogListPath}). A page with
+ * fewer entries than were asked for is not the end of the list.
  *
- * READING. {@link parseBackendDescriptor} is the client's rule; the JSON Schema beside this file,
- * `backend-descriptor.schema.json`, says the same for a third party's validator, with two
- * differences: it also refuses an unknown top-level key, which the parser ignores, and of
- * `id_pattern` it cannot see a `|` outside a group nor, in a validator that does not check formats,
- * that it does not compile, both of which the parser refuses. The parser refuses a missing or
- * ill-typed key, a capability or an auth method outside the closed lists, a route that breaks the
- * template rules, a route whose capability is not declared, an `id_pattern` that does not compile
- * or is not anchored, and a `contract` other than "nemar-backend"; a `contract_version` whose major
- * is not BACKEND_CONTRACT_MAJOR is `unsupported_contract`, which a client reports with
- * {@link unsupportedContractSentence}. It ignores unknown top-level keys, unknown keys inside
- * `datasets` and its other objects, and route names it does not know. A word added to a closed list
- * (a capability, an auth method, a paging style) is refused by every older client, so it is a new
- * major.
+ * An entry whose id does not match `datasets.ids` is left out of the entries and counted in `dropped`,
+ * so that a client can say so; "entries read so far" counts it. `name` is text nobody vetted for a
+ * client: it may be empty or hold any character, and a client sanitizes it before printing it.
+ *
+ * A list can change while its pages are read: an entry may come twice, so a client keeps the first of
+ * each id, and with offset paging one may be missed when another leaves the list. A client stops after
+ * BACKEND_LIST_PAGES_MAX pages, and when `next` is an address it has asked for already. What it holds
+ * then is an INCOMPLETE list, which it reports as one, never as the catalog.
+ *
+ * READING. {@link parseBackendDescriptor} is the client's rule, and BACKEND_DESCRIPTOR_REFUSALS says
+ * what it refuses. What a newer minor adds is ignored, so that its descriptor reads in an older client:
+ * unknown top-level keys, unknown keys inside the objects, unknown route names, and unknown words in
+ * `capabilities` and `auth.methods`, which are dropped in silence. A minor's new capability
+ * therefore brings route names of its own, and never changes what a known word or a known route means.
+ * An unknown `paging.style` or `openapi.auth` is refused. A client left with no auth method it knows
+ * sends that backend no credential, ever. Another major is `unsupported_contract`, which a client
+ * reports with {@link unsupportedContractSentence}.
+ *
+ * THE SCHEMA beside this file, `backend-descriptor.schema.json`, judges a descriptor against its own
+ * version, for a third party's validator. It gives the parser's verdict except in three places. It
+ * refuses an unknown top-level key, and an unknown capability or auth method, all of which the parser
+ * ignores; and it cannot see that `paging.limit.param` equals `paging.param`, which the parser refuses.
  *
  * DEPENDENCY-FREE. This module imports nothing and compiles under `strict`,
  * `noUncheckedIndexedAccess` and `exactOptionalPropertyTypes`, so a backend that is not built from
@@ -114,7 +133,13 @@ export const BACKEND_DESCRIPTOR_PATH = "/.well-known/nemar-backend";
 /** The header that carries the backend's `api_version`. */
 export const BACKEND_API_VERSION_HEADER = "X-Nemar-Api-Version";
 
-/** What a backend may declare it serves: a closed list. */
+/** The longest descriptor, in bytes. A client reads no more and refuses a longer answer. */
+export const BACKEND_DESCRIPTOR_MAX_BYTES = 65_536;
+
+/** The most pages of one catalog list a client follows; stopping there is an incomplete list. */
+export const BACKEND_LIST_PAGES_MAX = 1_000;
+
+/** What a backend may declare it serves: the words this version knows. */
 export const BACKEND_CAPABILITIES = [
   "catalog",
   "git",
@@ -129,12 +154,12 @@ export const BACKEND_CAPABILITIES = [
 ] as const;
 export type BackendCapability = (typeof BACKEND_CAPABILITIES)[number];
 
-/** The credentials a backend may take: a NEMAR API key, or a NEMAR session. A closed list. */
+/** The credentials a backend may take, a NEMAR API key or a NEMAR session: the words this version knows. */
 export const BACKEND_AUTH_METHODS = ["api_key", "session"] as const;
 export type BackendAuthMethod = (typeof BACKEND_AUTH_METHODS)[number];
 
 /** The route names this version knows. */
-export const BACKEND_ROUTE_NAMES = [
+const ROUTE_NAMES = [
   "catalog_list",
   "catalog_item",
   "manifest",
@@ -142,14 +167,14 @@ export const BACKEND_ROUTE_NAMES = [
   "objects",
   "files",
 ] as const;
-export type BackendRouteName = (typeof BACKEND_ROUTE_NAMES)[number];
+export type BackendRouteName = (typeof ROUTE_NAMES)[number];
 
 /** The only placeholders a route template may hold. */
-export const BACKEND_ROUTE_PLACEHOLDERS = ["{id}", "{ref}", "{key}", "{path}"] as const;
-type Placeholder = (typeof BACKEND_ROUTE_PLACEHOLDERS)[number];
+const PLACEHOLDERS = ["{id}", "{ref}", "{key}", "{path}"] as const;
+type Placeholder = (typeof PLACEHOLDERS)[number];
 
 /** The one query a template may hold: the manifest route's optional ref. */
-export const BACKEND_OPTIONAL_REF_QUERY = "?ref={ref}";
+const OPTIONAL_REF_QUERY = "?ref={ref}";
 
 /** Why {@link parseBackendDescriptor} refused a descriptor: a closed list. */
 export const BACKEND_DESCRIPTOR_REFUSALS = [
@@ -159,50 +184,74 @@ export const BACKEND_DESCRIPTOR_REFUSALS = [
   "missing_key",
   /** `contract` is not "nemar-backend". */
   "wrong_contract",
-  /** `contract_version` is not a semantic version `MAJOR.MINOR.PATCH`. */
+  /** `contract_version` is not a semantic version `MAJOR.MINOR.PATCH` of at most 64 characters. */
   "invalid_contract_version",
   /** `contract_version`'s major is not the one this module reads. */
   "unsupported_contract",
   /** `name` is not `^[a-z][a-z0-9-]{0,31}$`. */
   "invalid_name",
-  /** `api_version` is not a semantic version with an optional pre-release. */
+  /** `api_version` is not a semantic version, with an optional pre-release, of at most 64 characters. */
   "invalid_api_version",
-  /** `openapi` is not `{ path, auth }` with a path by the template rules and no placeholder. */
+  /** `openapi` is not `{ path, auth }`: a path by the template rules with no placeholder, and a known word. */
   "invalid_openapi",
-  /** `auth` is not `{ methods }` with a non-empty, duplicate-free list of strings. */
+  /** `auth` is not `{ methods }` with a non-empty list of strings, none twice. */
   "invalid_auth",
-  /** An auth method is outside BACKEND_AUTH_METHODS. */
-  "unknown_auth_method",
   /** `datasets`, its `list` or its `current_ref` is ill-typed. */
   "invalid_datasets",
-  /** `id_pattern` is not a string of at most 256 characters that compiles with the `u` flag. */
-  "invalid_id_pattern",
-  /** `id_pattern` does not begin with `^`, end with an unescaped `$`, or has a top-level `|`. */
-  "unanchored_id_pattern",
-  /** `capabilities` is not an array of strings, or names one twice. */
+  /** `datasets.ids` is absent, or is not exactly one of its two forms within their limits. */
+  "invalid_ids",
+  /** `capabilities` is not a list of strings, or names one twice. */
   "invalid_capabilities",
-  /** A capability is outside BACKEND_CAPABILITIES. */
-  "unknown_capability",
   /** `routes` is not an object. */
   "invalid_routes",
   /** A known route is not a string by the template rules of its name. */
   "invalid_route",
-  /** A known route is given while its capability is not declared. */
+  /** A known route is given while none of the capabilities it belongs to is declared. */
   "undeclared_route",
   /** A declared capability lacks one of its routes. */
   "missing_route",
-  /** `catalog` without `datasets.list`, or a manifest route with `{ref}` in its path without `datasets.current_ref`. */
-  "incomplete_datasets",
-  /** `agreements` is not a duplicate-free array of identifiers. */
+  /**
+   * `datasets` does not fit the routes: `catalog` without `list`, `{ref}` in the manifest route's path
+   * without `current_ref`, or `current_ref` with a manifest route that has no `{ref}`.
+   */
+  "mismatched_datasets",
+  /** `agreements` is not a list of at most 32 identifiers of at most 128 characters, none twice. */
   "invalid_agreements",
 ] as const;
 export type BackendDescriptorRefusal = (typeof BACKEND_DESCRIPTOR_REFUSALS)[number];
 
+/**
+ * A path on a backend's own origin, or a template of one. The type says only that it starts with `/`,
+ * which `//host.example` does too: trust one only as {@link parseBackendDescriptor}, or a function here
+ * that was given a parsed descriptor, returned it.
+ */
+export type BackendPath = `/${string}`;
+
+/** Which ids may be a backend's: a prefix of lower-case letters, then `digits` digits. */
+export type BackendDatasetIds =
+  | { readonly prefixes: readonly string[]; readonly digits: number }
+  | {
+      readonly prefix_lengths: readonly number[];
+      readonly excluded_prefixes?: readonly string[];
+      readonly digits: number;
+    };
+
+/** How a client asks for a page size: the query parameter, and the largest size there is. */
+export interface BackendPageLimit {
+  readonly param: string;
+  readonly max: number;
+}
+
 /** How the catalog list answer is paged. */
 export type BackendListPaging =
   | { readonly style: "none" }
-  | { readonly style: "offset"; readonly param: string }
-  | { readonly style: "cursor"; readonly param: string; readonly next: string };
+  | { readonly style: "offset"; readonly param: string; readonly limit?: BackendPageLimit }
+  | {
+      readonly style: "cursor";
+      readonly param: string;
+      readonly next: string;
+      readonly limit?: BackendPageLimit;
+    };
 
 /** How a client reads the catalog list answer: JSON Pointers, and the paging. */
 export interface BackendCatalogList {
@@ -216,8 +265,7 @@ export interface BackendCatalogList {
 }
 
 export interface BackendDatasets {
-  /** The source of an anchored regular expression, compiled with the `u` flag. */
-  readonly id_pattern: string;
+  readonly ids: BackendDatasetIds;
   /** Present when `catalog` is declared. */
   readonly list?: BackendCatalogList;
   /** A JSON Pointer into the catalog item answer to the ref of the dataset's current state. */
@@ -230,20 +278,20 @@ export interface BackendDescriptor {
   readonly contract_version: string;
   readonly name: string;
   readonly api_version: string;
-  readonly openapi: { readonly path: string; readonly auth: "none" | "required" };
+  readonly openapi: { readonly path: BackendPath; readonly auth: "none" | "required" };
+  /** Empty when the backend takes only credentials this version does not know: send it none. */
   readonly auth: { readonly methods: readonly BackendAuthMethod[] };
   readonly datasets: BackendDatasets;
   readonly capabilities: readonly BackendCapability[];
-  readonly routes: Readonly<Partial<Record<BackendRouteName, string>>>;
+  readonly routes: Readonly<Partial<Record<BackendRouteName, BackendPath>>>;
   readonly agreements: readonly string[];
 }
 
+type PlainRefusal = Exclude<BackendDescriptorRefusal, "unsupported_contract">;
+
 export type BackendDescriptorParse =
   | { readonly ok: true; readonly descriptor: BackendDescriptor }
-  | {
-      readonly ok: false;
-      readonly reason: Exclude<BackendDescriptorRefusal, "unsupported_contract">;
-    }
+  | { readonly ok: false; readonly reason: PlainRefusal }
   | { readonly ok: false; readonly reason: "unsupported_contract"; readonly major: number };
 
 /** The top-level keys a descriptor must have. */
@@ -260,29 +308,38 @@ const REQUIRED_KEYS = [
   "agreements",
 ] as const;
 
-/** The longest route template, OpenAPI path, JSON Pointer or `id_pattern` the parser reads. */
+// The limits, each also in the JSON Schema.
+/** The longest route template, OpenAPI path or JSON Pointer. */
 const TEXT_MAX_LENGTH = 256;
+const VERSION_MAX_LENGTH = 64;
+const AGREEMENTS_MAX = 32;
+const PREFIXES_MAX = 64;
+const PREFIX_LENGTH_MAX = 8;
+const PREFIX_LENGTHS_MAX = 8;
+const DIGITS_MAX = 12;
+const PAGE_LIMIT_MAX = 1_000;
 
-/** The longest dataset id a client tests against `id_pattern`. */
-export const BACKEND_DATASET_ID_MAX_LENGTH = 64;
+/** The longest cursor a list answer may give; it is no part of the descriptor. */
+const CURSOR_MAX_LENGTH = 1_024;
 
 const SEMVER = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
 const SEMVER_WITH_PRERELEASE =
   /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const NAME = /^[a-z][a-z0-9-]{0,31}$/;
-const JSON_POINTER = /^(?:\/(?:[^~/]|~[01])*)*$/;
+const ID_PREFIX = /^[a-z]{1,8}$/;
+/** RFC 6901, over printable ASCII: any character but `/` and `~`, or one of the two escapes. */
+const JSON_POINTER = /^(?:\/(?:[ -.0-}]|~[01])*)*$/;
 const QUERY_PARAM = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
-const AGREEMENT = /^[!-~]{1,256}$/;
-/** One character a template's path may hold besides a placeholder or a percent-escape: RFC 3986's `pchar`, and `/`. */
+const AGREEMENT = /^[!-~]{1,128}$/;
+/** One character a template may hold besides a placeholder: RFC 3986's `pchar` without `%`, and `/`. */
 const PATH_CHARACTER = /^[A-Za-z0-9\-._~!$&'()*+,;=:@/]$/;
-const PERCENT_ESCAPE = /^%[0-9A-Fa-f]{2}$/;
 
 interface RouteRule {
   /** The route may be given only when one of these is declared. */
   readonly capabilities: readonly BackendCapability[];
   readonly required: readonly Placeholder[];
   readonly allowed: readonly Placeholder[];
-  /** The route may end in {@link BACKEND_OPTIONAL_REF_QUERY}. */
+  /** The route may end in {@link OPTIONAL_REF_QUERY}. */
   readonly refQuery: boolean;
 }
 
@@ -330,37 +387,49 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** An own member of an object, never one of its prototype's. */
+/** An own member of an object, never one of its prototype's; undefined when there is none. */
 function own(record: Record<string, unknown>, key: string): unknown {
   return Object.hasOwn(record, key) ? record[key] : undefined;
 }
 
-function isMember<T extends string>(list: readonly T[], value: unknown): value is T {
-  return typeof value === "string" && (list as readonly string[]).includes(value);
+function isMember<T extends string>(list: readonly T[], value: string): value is T {
+  return (list as readonly string[]).includes(value);
+}
+
+/** A list of strings, none twice. */
+function isWordList(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.every((word) => typeof word === "string") &&
+    new Set(value).size === value.length
+  );
+}
+
+function isIntegerWithin(value: unknown, min: number, max: number): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
 }
 
 function isPointer(value: unknown): value is string {
   return typeof value === "string" && value.length <= TEXT_MAX_LENGTH && JSON_POINTER.test(value);
 }
 
+function isQueryParam(value: unknown): value is string {
+  return typeof value === "string" && QUERY_PARAM.test(value);
+}
+
 /**
- * The placeholders of a template's path, in order, or null when the path holds a character outside
- * RFC 3986's path characters, a malformed percent-escape, or a brace that is not one of the four.
+ * The placeholders of a template's path, in order, or null when the path holds a character a template
+ * may not, or a brace that is not one of the four placeholders'.
  */
 function pathPlaceholders(path: string): Placeholder[] | null {
   const found: Placeholder[] = [];
   let at = 0;
   while (at < path.length) {
-    const character = path.charAt(at);
-    if (character === "{") {
-      const placeholder = BACKEND_ROUTE_PLACEHOLDERS.find((p) => path.startsWith(p, at));
-      if (placeholder === undefined) return null;
+    const placeholder = PLACEHOLDERS.find((p) => path.startsWith(p, at));
+    if (placeholder !== undefined) {
       found.push(placeholder);
       at += placeholder.length;
-    } else if (character === "%") {
-      if (!PERCENT_ESCAPE.test(path.slice(at, at + 3))) return null;
-      at += 3;
-    } else if (PATH_CHARACTER.test(character)) {
+    } else if (PATH_CHARACTER.test(path.charAt(at))) {
       at += 1;
     } else {
       return null;
@@ -369,18 +438,16 @@ function pathPlaceholders(path: string): Placeholder[] | null {
   return found;
 }
 
+const isDotSegment = (segment: string): boolean => segment === "." || segment === "..";
+
 /** True when `template` is a route template by the rules of `rule` (see the module's comment). */
-function isRouteTemplate(template: unknown, rule: RouteRule): template is string {
+function isRouteTemplate(template: unknown, rule: RouteRule): template is BackendPath {
   if (typeof template !== "string" || template.length > TEXT_MAX_LENGTH) return false;
   let path = template;
-  let refInQuery = false;
-  const question = template.indexOf("?");
-  if (question !== -1) {
-    if (!rule.refQuery || template.slice(question) !== BACKEND_OPTIONAL_REF_QUERY) return false;
-    path = template.slice(0, question);
-    refInQuery = true;
-  }
+  const refInQuery = rule.refQuery && template.endsWith(OPTIONAL_REF_QUERY);
+  if (refInQuery) path = template.slice(0, -OPTIONAL_REF_QUERY.length);
   if (!path.startsWith("/") || path.includes("//")) return false;
+  if (path.split("/").some(isDotSegment)) return false;
   const found = pathPlaceholders(path);
   if (found === null) return false;
   if (refInQuery) found.push("{ref}");
@@ -389,53 +456,60 @@ function isRouteTemplate(template: unknown, rule: RouteRule): template is string
   return rule.required.every((placeholder) => found.includes(placeholder));
 }
 
-/**
- * True when `source` begins with `^`, ends with an unescaped `$`, and has no `|` outside a group
- * (a top-level `|` would anchor only its first and last alternatives).
- */
-function isAnchored(source: string): boolean {
-  if (!source.startsWith("^") || !source.endsWith("$")) return false;
-  let depth = 0;
-  let inClass = false;
-  for (let at = 1; at < source.length; at += 1) {
-    const character = source.charAt(at);
-    if (character === "\\") {
-      if (at === source.length - 2) return false;
-      at += 1;
-    } else if (inClass) {
-      if (character === "]") inClass = false;
-    } else if (character === "[") {
-      inClass = true;
-    } else if (character === "(") {
-      depth += 1;
-    } else if (character === ")") {
-      depth -= 1;
-    } else if (character === "|" && depth === 0) {
-      return false;
-    }
-  }
-  return true;
+function isPrefixList(value: unknown): value is string[] {
+  return (
+    isWordList(value) &&
+    value.length <= PREFIXES_MAX &&
+    value.every((prefix) => ID_PREFIX.test(prefix))
+  );
 }
 
-function compiles(source: string): boolean {
-  try {
-    new RegExp(source, "u");
-    return true;
-  } catch {
-    return false;
+function isPrefixLengths(value: unknown): value is number[] {
+  return (
+    Array.isArray(value) &&
+    value.length >= 1 &&
+    value.length <= PREFIX_LENGTHS_MAX &&
+    value.every((length) => isIntegerWithin(length, 1, PREFIX_LENGTH_MAX)) &&
+    new Set(value).size === value.length
+  );
+}
+
+function parseIds(value: unknown): BackendDatasetIds | null {
+  if (!isRecord(value)) return null;
+  const digits = own(value, "digits");
+  if (!isIntegerWithin(digits, 1, DIGITS_MAX)) return null;
+  const prefixes = own(value, "prefixes");
+  const lengths = own(value, "prefix_lengths");
+  const excluded = own(value, "excluded_prefixes");
+  if (prefixes !== undefined) {
+    if (lengths !== undefined || excluded !== undefined) return null;
+    return isPrefixList(prefixes) && prefixes.length >= 1 ? { prefixes, digits } : null;
   }
+  if (!isPrefixLengths(lengths)) return null;
+  if (excluded === undefined) return { prefix_lengths: lengths, digits };
+  if (!isPrefixList(excluded)) return null;
+  return { prefix_lengths: lengths, excluded_prefixes: excluded, digits };
 }
 
 function parsePaging(value: unknown): BackendListPaging | null {
   if (!isRecord(value)) return null;
   const style = own(value, "style");
-  if (style === "none") return { style };
+  const limitValue = own(value, "limit");
+  if (style === "none") return limitValue === undefined ? { style } : null;
   const param = own(value, "param");
-  if (typeof param !== "string" || !QUERY_PARAM.test(param)) return null;
-  if (style === "offset") return { style, param };
+  if (!isQueryParam(param)) return null;
+  let limited: { readonly limit?: BackendPageLimit } = {};
+  if (limitValue !== undefined) {
+    if (!isRecord(limitValue)) return null;
+    const limitParam = own(limitValue, "param");
+    const max = own(limitValue, "max");
+    if (!isQueryParam(limitParam) || limitParam === param) return null;
+    if (!isIntegerWithin(max, 1, PAGE_LIMIT_MAX)) return null;
+    limited = { limit: { param: limitParam, max } };
+  }
+  if (style === "offset") return { style, param, ...limited };
   const next = own(value, "next");
-  if (style === "cursor" && isPointer(next)) return { style, param, next };
-  return null;
+  return style === "cursor" && isPointer(next) ? { style, param, next, ...limited } : null;
 }
 
 function parseList(value: unknown): BackendCatalogList | null {
@@ -448,17 +522,12 @@ function parseList(value: unknown): BackendCatalogList | null {
   return { items, id, name, paging };
 }
 
-type Refused = {
-  readonly ok: false;
-  readonly reason: Exclude<BackendDescriptorRefusal, "unsupported_contract">;
-};
-
-const refuse = (reason: Refused["reason"]): Refused => ({ ok: false, reason });
+const refuse = (reason: PlainRefusal): BackendDescriptorParse => ({ ok: false, reason });
 
 /**
  * Reads a descriptor, as a client must: `{ ok: true, descriptor }` with only what this version
- * knows, or `{ ok: false, reason }` (with the contract's `major` for `unsupported_contract`). Unknown
- * top-level keys, unknown keys inside the objects and unknown route names are ignored unchecked.
+ * knows, or `{ ok: false, reason }` (with the contract's `major` for `unsupported_contract`). What it
+ * does not know, it leaves out in silence (see the module's comment, "READING").
  */
 export function parseBackendDescriptor(value: unknown): BackendDescriptorParse {
   if (!isRecord(value)) return refuse("not_object");
@@ -468,11 +537,11 @@ export function parseBackendDescriptor(value: unknown): BackendDescriptorParse {
   if (own(value, "contract") !== BACKEND_CONTRACT_NAME) return refuse("wrong_contract");
   if (!Object.hasOwn(value, "contract_version")) return refuse("missing_key");
   const contractVersion = own(value, "contract_version");
-  const version = typeof contractVersion === "string" ? SEMVER.exec(contractVersion) : null;
-  const major = version === null ? Number.NaN : Number(version[1]);
-  if (typeof contractVersion !== "string" || !Number.isSafeInteger(major)) {
+  if (typeof contractVersion !== "string" || contractVersion.length > VERSION_MAX_LENGTH) {
     return refuse("invalid_contract_version");
   }
+  const major = Number(SEMVER.exec(contractVersion)?.[1] ?? Number.NaN);
+  if (!Number.isSafeInteger(major)) return refuse("invalid_contract_version");
   if (major !== BACKEND_CONTRACT_MAJOR) return { ok: false, reason: "unsupported_contract", major };
 
   if (!REQUIRED_KEYS.every((key) => Object.hasOwn(value, key))) return refuse("missing_key");
@@ -480,7 +549,11 @@ export function parseBackendDescriptor(value: unknown): BackendDescriptorParse {
   const name = own(value, "name");
   if (typeof name !== "string" || !NAME.test(name)) return refuse("invalid_name");
   const apiVersion = own(value, "api_version");
-  if (typeof apiVersion !== "string" || !SEMVER_WITH_PRERELEASE.test(apiVersion)) {
+  if (
+    typeof apiVersion !== "string" ||
+    apiVersion.length > VERSION_MAX_LENGTH ||
+    !SEMVER_WITH_PRERELEASE.test(apiVersion)
+  ) {
     return refuse("invalid_api_version");
   }
 
@@ -493,20 +566,12 @@ export function parseBackendDescriptor(value: unknown): BackendDescriptorParse {
 
   const auth = own(value, "auth");
   const methods = isRecord(auth) ? own(auth, "methods") : undefined;
-  if (!Array.isArray(methods) || methods.length === 0) return refuse("invalid_auth");
-  if (!methods.every((method) => typeof method === "string")) return refuse("invalid_auth");
-  if (new Set(methods).size !== methods.length) return refuse("invalid_auth");
-  if (!methods.every((method) => isMember(BACKEND_AUTH_METHODS, method))) {
-    return refuse("unknown_auth_method");
-  }
+  if (!isWordList(methods) || methods.length === 0) return refuse("invalid_auth");
 
   const datasets = own(value, "datasets");
   if (!isRecord(datasets)) return refuse("invalid_datasets");
-  const idPattern = own(datasets, "id_pattern");
-  if (typeof idPattern !== "string" || idPattern.length > TEXT_MAX_LENGTH || !compiles(idPattern)) {
-    return refuse("invalid_id_pattern");
-  }
-  if (!isAnchored(idPattern)) return refuse("unanchored_id_pattern");
+  const ids = parseIds(own(datasets, "ids"));
+  if (ids === null) return refuse("invalid_ids");
   const listValue = own(datasets, "list");
   const list = listValue === undefined ? undefined : parseList(listValue);
   if (list === null) return refuse("invalid_datasets");
@@ -514,20 +579,15 @@ export function parseBackendDescriptor(value: unknown): BackendDescriptorParse {
   if (currentRef !== undefined && !isPointer(currentRef)) return refuse("invalid_datasets");
 
   const capabilities = own(value, "capabilities");
-  if (!Array.isArray(capabilities)) return refuse("invalid_capabilities");
-  if (!capabilities.every((capability) => typeof capability === "string")) {
-    return refuse("invalid_capabilities");
-  }
-  if (new Set(capabilities).size !== capabilities.length) return refuse("invalid_capabilities");
-  if (!capabilities.every((capability) => isMember(BACKEND_CAPABILITIES, capability))) {
-    return refuse("unknown_capability");
-  }
-  const declared: readonly BackendCapability[] = capabilities;
+  if (!isWordList(capabilities)) return refuse("invalid_capabilities");
+  const declared = capabilities.filter((word): word is BackendCapability =>
+    isMember(BACKEND_CAPABILITIES, word),
+  );
 
   const routesValue = own(value, "routes");
   if (!isRecord(routesValue)) return refuse("invalid_routes");
-  const routes: Partial<Record<BackendRouteName, string>> = {};
-  for (const routeName of BACKEND_ROUTE_NAMES) {
+  const routes: Partial<Record<BackendRouteName, BackendPath>> = {};
+  for (const routeName of ROUTE_NAMES) {
     if (!Object.hasOwn(routesValue, routeName)) continue;
     const rule = ROUTE_RULES[routeName];
     if (!rule.capabilities.some((capability) => declared.includes(capability))) {
@@ -543,26 +603,26 @@ export function parseBackendDescriptor(value: unknown): BackendDescriptorParse {
       return refuse("missing_route");
     }
   }
-  if (declared.includes("catalog") && list === undefined) return refuse("incomplete_datasets");
-  const manifestPath = routes.manifest?.split("?")[0];
-  if (manifestPath?.includes("{ref}") && currentRef === undefined) {
-    return refuse("incomplete_datasets");
+
+  if (declared.includes("catalog") && list === undefined) return refuse("mismatched_datasets");
+  const { manifest } = routes;
+  if (manifest !== undefined) {
+    const refInPath = manifest.split("?")[0]?.includes("{ref}") === true;
+    if (refInPath && currentRef === undefined) return refuse("mismatched_datasets");
+    if (!manifest.includes("{ref}") && currentRef !== undefined) {
+      return refuse("mismatched_datasets");
+    }
   }
 
   const agreements = own(value, "agreements");
-  if (!Array.isArray(agreements)) return refuse("invalid_agreements");
   if (
-    !agreements.every((agreement) => typeof agreement === "string" && AGREEMENT.test(agreement))
+    !isWordList(agreements) ||
+    agreements.length > AGREEMENTS_MAX ||
+    !agreements.every((agreement) => AGREEMENT.test(agreement))
   ) {
     return refuse("invalid_agreements");
   }
-  if (new Set(agreements).size !== agreements.length) return refuse("invalid_agreements");
 
-  const parsedDatasets: BackendDatasets = {
-    id_pattern: idPattern,
-    ...(list === undefined ? {} : { list }),
-    ...(currentRef === undefined ? {} : { current_ref: currentRef }),
-  };
   return {
     ok: true,
     descriptor: {
@@ -571,11 +631,19 @@ export function parseBackendDescriptor(value: unknown): BackendDescriptorParse {
       name,
       api_version: apiVersion,
       openapi: { path: openapiPath, auth: openapiAuth },
-      auth: { methods: methods.filter((method) => isMember(BACKEND_AUTH_METHODS, method)) },
-      datasets: parsedDatasets,
+      auth: {
+        methods: methods.filter((word): word is BackendAuthMethod =>
+          isMember(BACKEND_AUTH_METHODS, word),
+        ),
+      },
+      datasets: {
+        ids,
+        ...(list === undefined ? {} : { list }),
+        ...(currentRef === undefined ? {} : { current_ref: currentRef }),
+      },
       capabilities: declared,
       routes,
-      agreements: agreements.filter((agreement) => typeof agreement === "string"),
+      agreements,
     },
   };
 }
@@ -589,13 +657,25 @@ export function unsupportedContractSentence(name: string, origin: string, major:
   return `The backend ${name} at ${origin} speaks major version ${major} of the ${BACKEND_CONTRACT_NAME} contract, and this client reads only major version ${BACKEND_CONTRACT_MAJOR}; upgrade the client to use this backend.`;
 }
 
+const isWithin = (code: number, first: string, last: string): boolean =>
+  code >= first.charCodeAt(0) && code <= last.charCodeAt(0);
+
 /**
- * True when `datasetId` matches the backend's `id_pattern`, compiled with the `u` flag; an id longer
- * than {@link BACKEND_DATASET_ID_MAX_LENGTH} never matches.
+ * True when `datasetId` may be an id of this backend, by `datasets.ids`: its leading lower-case letters
+ * are a prefix the backend names, whole, and exactly `digits` digits follow. It is a reason to ask the
+ * backend, not a proof that the backend holds the id. Nothing is folded or trimmed.
  */
-export function matchesIdPattern(descriptor: BackendDescriptor, datasetId: string): boolean {
-  if (datasetId.length === 0 || datasetId.length > BACKEND_DATASET_ID_MAX_LENGTH) return false;
-  return new RegExp(descriptor.datasets.id_pattern, "u").test(datasetId);
+export function matchesDatasetId(descriptor: BackendDescriptor, datasetId: string): boolean {
+  const { ids } = descriptor.datasets;
+  let letters = 0;
+  while (isWithin(datasetId.charCodeAt(letters), "a", "z")) letters += 1;
+  if (datasetId.length - letters !== ids.digits) return false;
+  for (let at = letters; at < datasetId.length; at += 1) {
+    if (!isWithin(datasetId.charCodeAt(at), "0", "9")) return false;
+  }
+  const prefix = datasetId.slice(0, letters);
+  if ("prefixes" in ids) return ids.prefixes.includes(prefix);
+  return ids.prefix_lengths.includes(letters) && ids.excluded_prefixes?.includes(prefix) !== true;
 }
 
 /** The value a JSON Pointer (RFC 6901) names in `document`, or undefined when it names nothing. */
@@ -603,6 +683,7 @@ export function resolveJsonPointer(document: unknown, pointer: string): unknown 
   if (pointer === "") return document;
   let current: unknown = document;
   for (const raw of pointer.slice(1).split("/")) {
+    // `~1` before `~0`, as RFC 6901 says, so that `~01` is the two characters `~1`.
     const token = raw.replaceAll("~1", "/").replaceAll("~0", "~");
     if (Array.isArray(current)) {
       if (!/^(?:0|[1-9][0-9]*)$/.test(token)) return undefined;
@@ -634,33 +715,32 @@ function percentEncode(value: string): string | null {
   }
 }
 
-/** A value that would make a path segment of its own move the path: empty, `.` or `..`. */
-const isDotOrEmpty = (segment: string): boolean =>
-  segment === "" || segment === "." || segment === "..";
-
 /**
  * The path a parsed descriptor's route template names for `values`, each value percent-encoded, or
  * null when a placeholder of the path has no value or one that cannot be a path segment: empty, `.`,
  * `..` or not well-formed text (each segment of a `{path}` is judged alone). The manifest route's
  * optional `?ref={ref}` is filled when `values.ref` is given and dropped when it is not.
  */
-export function expandBackendRoute(template: string, values: BackendRouteValues): string | null {
-  let path = template;
+export function expandBackendRoute(
+  template: BackendPath,
+  values: BackendRouteValues,
+): BackendPath | null {
+  let path: string = template;
   let query = "";
-  if (template.endsWith(BACKEND_OPTIONAL_REF_QUERY)) {
-    path = template.slice(0, -BACKEND_OPTIONAL_REF_QUERY.length);
+  if (template.endsWith(OPTIONAL_REF_QUERY)) {
+    path = template.slice(0, -OPTIONAL_REF_QUERY.length);
     if (values.ref !== undefined) {
       const ref = percentEncode(values.ref);
       if (ref === null || ref === "") return null;
       query = `?ref=${ref}`;
     }
   }
-  let expanded = "";
-  let at = 0;
+  let rest = "";
+  let at = 1;
   while (at < path.length) {
-    const placeholder = BACKEND_ROUTE_PLACEHOLDERS.find((p) => path.startsWith(p, at));
+    const placeholder = PLACEHOLDERS.find((p) => path.startsWith(p, at));
     if (placeholder === undefined) {
-      expanded += path.charAt(at);
+      rest += path.charAt(at);
       at += 1;
       continue;
     }
@@ -675,18 +755,18 @@ export function expandBackendRoute(template: string, values: BackendRouteValues)
     if (value === undefined) return null;
     const segments: string[] = [];
     for (const segment of placeholder === "{path}" ? value.split("/") : [value]) {
-      const encoded = isDotOrEmpty(segment) ? null : percentEncode(segment);
+      const encoded = segment === "" || isDotSegment(segment) ? null : percentEncode(segment);
       if (encoded === null) return null;
       segments.push(encoded);
     }
-    expanded += segments.join("/");
+    rest += segments.join("/");
     at += placeholder.length;
   }
-  return expanded + query;
+  return `/${rest}${query}`;
 }
 
 export type CurrentManifestPath =
-  | { readonly ok: true; readonly path: string }
+  | { readonly ok: true; readonly path: BackendPath }
   | { readonly ok: false; readonly reason: "no_manifest" | "invalid_id" | "no_current_ref" };
 
 /**
@@ -700,21 +780,43 @@ export function currentManifestPath(
 ): CurrentManifestPath {
   const template = descriptor.routes.manifest;
   if (template === undefined) return { ok: false, reason: "no_manifest" };
-  if (!matchesIdPattern(descriptor, datasetId)) return { ok: false, reason: "invalid_id" };
+  if (!matchesDatasetId(descriptor, datasetId)) return { ok: false, reason: "invalid_id" };
   const pointer = descriptor.datasets.current_ref;
+  let path: BackendPath | null = null;
   if (pointer === undefined) {
-    const path = expandBackendRoute(template, { id: datasetId });
-    return path === null ? { ok: false, reason: "invalid_id" } : { ok: true, path };
+    path = expandBackendRoute(template, { id: datasetId });
+  } else {
+    const ref = resolveJsonPointer(catalogItem, pointer);
+    if (typeof ref === "string") path = expandBackendRoute(template, { id: datasetId, ref });
   }
-  const ref = resolveJsonPointer(catalogItem, pointer);
-  const path =
-    typeof ref === "string" ? expandBackendRoute(template, { id: datasetId, ref }) : null;
   return path === null ? { ok: false, reason: "no_current_ref" } : { ok: true, path };
 }
 
-/** One entry of the catalog list: a dataset id and its display name. */
+/** `L=<n>`, or nothing when the list takes no page size. Anything but a positive integer asks for `max`. */
+function pageSizeQuery(paging: BackendListPaging, limit: number | undefined): string[] {
+  if (paging.style === "none" || paging.limit === undefined) return [];
+  const { param, max } = paging.limit;
+  const asked = limit !== undefined && Number.isInteger(limit) && limit >= 1 ? limit : max;
+  return [`${param}=${Math.min(asked, max)}`];
+}
+
+/**
+ * The path of the first page of the catalog list, or null for a backend with no catalog. Where the list
+ * takes a page size, it asks for `limit` entries, or for as many as there can be. Give the same `limit`
+ * to {@link readCatalogListPage}.
+ */
+export function catalogListPath(descriptor: BackendDescriptor, limit?: number): BackendPath | null {
+  const path = descriptor.routes.catalog_list;
+  const paging = descriptor.datasets.list?.paging;
+  if (path === undefined || paging === undefined) return null;
+  const [size] = pageSizeQuery(paging, limit);
+  return size === undefined ? path : `${path}?${size}`;
+}
+
+/** One entry of the catalog list: a dataset id that matches the backend's, and its display name. */
 export interface BackendCatalogEntry {
   readonly id: string;
+  /** Text nobody vetted, possibly empty: sanitize it before printing it. */
   readonly name: string;
 }
 
@@ -722,20 +824,27 @@ export type BackendCatalogPage =
   | {
       readonly ok: true;
       readonly entries: readonly BackendCatalogEntry[];
-      /** The path of the next page, or null when this page is the last. */
-      readonly next: string | null;
+      /** How many entries the answer held, the dropped ones included: what an offset counts. */
+      readonly read: number;
+      /** How many of them have an id that cannot be this backend's, and are not in `entries`. */
+      readonly dropped: number;
+      /** The path of the next page, or null when the list has ended. */
+      readonly next: BackendPath | null;
     }
   | { readonly ok: false; readonly reason: "no_catalog" | "invalid_list_answer" };
 
 /**
  * The entries of one catalog list answer and the path of the next page (see the module's comment,
- * "THE CATALOG LIST"). `readBefore` is how many entries the pages before this one held (0 for the
- * first), which offset paging asks from. A client bounds how many pages it follows.
+ * "THE CATALOG LIST"). `readBefore` is the sum of `read` over the pages before this one (0 for the
+ * first), which offset paging asks from. An answer with an entry whose id or name is not a string is
+ * refused whole. The caller follows `next` for at most BACKEND_LIST_PAGES_MAX pages and never to an
+ * address it has asked for already; stopping for either reason is an incomplete list, to be reported.
  */
 export function readCatalogListPage(
   descriptor: BackendDescriptor,
   answer: unknown,
   readBefore: number,
+  limit?: number,
 ): BackendCatalogPage {
   const list = descriptor.datasets.list;
   const listPath = descriptor.routes.catalog_list;
@@ -746,21 +855,27 @@ export function readCatalogListPage(
   for (const item of items) {
     const id = resolveJsonPointer(item, list.id);
     const name = resolveJsonPointer(item, list.name);
-    if (typeof id !== "string" || id === "" || typeof name !== "string") {
+    if (typeof id !== "string" || typeof name !== "string") {
       return { ok: false, reason: "invalid_list_answer" };
     }
-    entries.push({ id, name });
+    if (matchesDatasetId(descriptor, id)) entries.push({ id, name });
   }
-  const paging = list.paging;
-  if (paging.style === "none") return { ok: true, entries, next: null };
+  const { paging } = list;
+  const read = items.length;
+  const page = { ok: true, entries, read, dropped: read - entries.length } as const;
+  const nextPage = (position: string): BackendPath =>
+    `${listPath}?${[...pageSizeQuery(paging, limit), position].join("&")}`;
+
+  if (paging.style === "none") return { ...page, next: null };
   if (paging.style === "offset") {
-    const next =
-      entries.length === 0 ? null : `${listPath}?${paging.param}=${readBefore + entries.length}`;
-    return { ok: true, entries, next };
+    return { ...page, next: read === 0 ? null : nextPage(`${paging.param}=${readBefore + read}`) };
   }
   const cursor = resolveJsonPointer(answer, paging.next);
-  if (cursor === null || cursor === undefined) return { ok: true, entries, next: null };
-  const encoded = typeof cursor === "string" ? percentEncode(cursor) : null;
-  if (encoded === null || encoded === "") return { ok: false, reason: "invalid_list_answer" };
-  return { ok: true, entries, next: `${listPath}?${paging.param}=${encoded}` };
+  if (cursor === null || cursor === undefined) return { ...page, next: null };
+  if (typeof cursor !== "string" || cursor === "" || cursor.length > CURSOR_MAX_LENGTH) {
+    return { ok: false, reason: "invalid_list_answer" };
+  }
+  const encoded = percentEncode(cursor);
+  if (encoded === null) return { ok: false, reason: "invalid_list_answer" };
+  return { ...page, next: nextPage(`${paging.param}=${encoded}`) };
 }

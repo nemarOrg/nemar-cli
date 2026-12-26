@@ -11,18 +11,23 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { Ajv2020 } from "ajv/dist/2020";
 import pkg from "../../package.json";
 import {
   BACKEND_API_VERSION_HEADER,
   BACKEND_CONTRACT_VERSION,
+  BACKEND_DESCRIPTOR_MAX_BYTES,
   BACKEND_DESCRIPTOR_PATH,
   type BackendDescriptor,
+  type BackendPath,
+  catalogListPath,
   currentManifestPath,
   expandBackendRoute,
-  matchesIdPattern,
+  matchesDatasetId,
   parseBackendDescriptor,
   readCatalogListPage,
 } from "../../shared/contract/backend";
+import descriptorSchema from "../../shared/contract/backend-descriptor.schema.json";
 import { dataPlaneManifestSchema } from "../../shared/contract/data-plane";
 import {
   DATASET_ID_PREFIXES,
@@ -51,7 +56,7 @@ async function descriptor(): Promise<BackendDescriptor> {
 }
 
 describe("nemar-api describes itself", () => {
-  test("a client's parser accepts it, and it says nothing the contract does not name", async () => {
+  test("a client's parser and the JSON Schema accept it, and it says nothing the contract does not name", async () => {
     const parsed = await descriptor();
     expect(parsed.name).toBe("nemar");
     expect(parsed.capabilities).toEqual(["catalog", "manifest"]);
@@ -59,6 +64,10 @@ describe("nemar-api describes itself", () => {
     const res = await h.call("GET", BACKEND_DESCRIPTOR_PATH);
     expect(res.json).toEqual(parsed as unknown as Record<string, unknown>);
     expect(res.text).not.toMatch(/https?:/);
+    const ajv = new Ajv2020({ strict: true, strictRequired: false, strictTypes: false });
+    const valid = ajv.compile(descriptorSchema);
+    expect(valid(res.json), JSON.stringify(valid.errors)).toBe(true);
+    expect(Buffer.byteLength(res.text)).toBeLessThanOrEqual(BACKEND_DESCRIPTOR_MAX_BYTES);
   });
 
   test("the same bytes with no credential, an API key, an unknown key or a session cookie", async () => {
@@ -170,21 +179,27 @@ describe("the API's ordinary middleware applies, with no exemption", () => {
   });
 });
 
-describe("the id pattern is the allocator's rule", () => {
-  test("it takes every prefix of the allocator, and exactly the ids the API accepts", async () => {
+describe("the ids it may be asked for are the allocator's", () => {
+  test("every id the API accepts matches, and no id of another prefix or width does", async () => {
     const parsed = await descriptor();
     expect(DATASET_ID_PREFIXES.length).toBeGreaterThan(0);
     const prefixes = [...DATASET_ID_PREFIXES, "ds", "zz", "nmx", "n", ""];
-    const numbers = ["000001", "099999", "100000", "999999", "00001", "0000001", "00000a"];
+    const numbers = ["000001", "099999", "00001", "0000001", "00000a"];
     for (const id of prefixes.flatMap((prefix) => numbers.map((n) => `${prefix}${n}`))) {
-      expect(matchesIdPattern(parsed, id), id).toBe(isValidDatasetId(id));
+      expect(matchesDatasetId(parsed, id), id).toBe(isValidDatasetId(id));
     }
     for (const prefix of DATASET_ID_PREFIXES) {
-      expect(matchesIdPattern(parsed, `${prefix}000001`), prefix).toBe(true);
+      expect(matchesDatasetId(parsed, `${prefix}000001`), prefix).toBe(true);
     }
-    for (const id of ["ds000117", "zz000001", "NM000104", " nm000104", "nm000104\n"]) {
-      expect(matchesIdPattern(parsed, id), JSON.stringify(id)).toBe(false);
-    }
+  });
+
+  test("a match is not a claim to hold the id: a number above the cap matches, and is a 400", async () => {
+    const parsed = await descriptor();
+    expect(matchesDatasetId(parsed, "nm999999")).toBe(true);
+    expect(isValidDatasetId("nm999999")).toBe(false);
+    const item = parsed.routes.catalog_item as BackendPath;
+    const res = await h.call("GET", expandBackendRoute(item, { id: "nm999999" }) as string);
+    expect(res.status).toBe(400);
   });
 
   test("it takes what the allocator gives out", async () => {
@@ -192,20 +207,19 @@ describe("the id pattern is the allocator's rule", () => {
     const db = realD1(freshDb());
     for (const sandbox of [false, true]) {
       const id = await generateDatasetId(db, sandbox);
-      expect(matchesIdPattern(parsed, id), id).toBe(true);
+      expect(matchesDatasetId(parsed, id), id).toBe(true);
     }
   });
 
   test("the route holds no prefix of its own: a list beside the allocator's would drift from it", async () => {
-    const parsed = await descriptor();
-    expect(parsed.datasets.id_pattern).toBe(`^(?:${DATASET_ID_PREFIXES.join("|")})0[0-9]{5}$`);
+    expect((await descriptor()).datasets.ids).toEqual({ prefixes: DATASET_ID_PREFIXES, digits: 6 });
     const source = readFileSync(
       join(import.meta.dir, "../src/routes/backend-descriptor.ts"),
       "utf8",
     );
-    // A prefix as code writes one: between quotes, or an alternative of a pattern.
+    // A prefix as code writes one: between quotes.
     for (const prefix of DATASET_ID_PREFIXES) {
-      expect(source).not.toMatch(new RegExp(`["'\`(|:^]${prefix}["'\`)|0\\[]`));
+      expect(source).not.toMatch(new RegExp(`["'\`]${prefix}["'\`]`));
     }
   });
 });
@@ -256,7 +270,7 @@ describe("a client reads this backend from the descriptor alone", () => {
   });
 
   const item = async (parsed: BackendDescriptor, id: string) =>
-    h.call("GET", expandBackendRoute(parsed.routes.catalog_item as string, { id }) as string);
+    h.call("GET", expandBackendRoute(parsed.routes.catalog_item as BackendPath, { id }) as string);
 
   test("the catalog item's version fills the manifest route, and the manifest is there", async () => {
     const parsed = await descriptor();
@@ -272,6 +286,17 @@ describe("a client reads this backend from the descriptor alone", () => {
     );
   });
 
+  test("a 401 is a refused credential, not a missing dataset", async () => {
+    h.db.run("UPDATE datasets SET visibility = 'private' WHERE dataset_id = 'nm000200'");
+    const parsed = await descriptor();
+    const path = expandBackendRoute(parsed.routes.catalog_item as BackendPath, { id: "nm000200" });
+    const ask = async (key?: string) => (await h.call("GET", path as string, { key })).status;
+    expect(await ask()).toBe(404);
+    expect(await ask(MEMBER_KEY)).toBe(404);
+    expect(await ask("nm_not-a-key")).toBe(401);
+    expect(await ask(OWNER_KEY)).toBe(200);
+  });
+
   test("a dataset with no version has no current manifest, and an unknown id is a 404", async () => {
     const parsed = await descriptor();
     const none = await item(parsed, "nm000200");
@@ -283,31 +308,43 @@ describe("a client reads this backend from the descriptor alone", () => {
     expect((await item(parsed, "nm000999")).status).toBe(404);
   });
 
-  test("following the pages reads every entry of the catalog once, by id and name", async () => {
-    // More than one page: the list answers 50 entries when the request names no limit.
-    for (let n = 300; n < 420; n++) seed(`nm000${n}`, `Dataset ${n}`);
-    const parsed = await descriptor();
-    const read: { id: string; name: string }[] = [];
-    let path: string | null = parsed.routes.catalog_list as string;
-    let pages = 0;
-    while (path !== null && pages < 10) {
-      const answer = await h.call("GET", path);
-      expect(answer.status, answer.text.slice(0, 200)).toBe(200);
-      const page = readCatalogListPage(parsed, answer.json, read.length);
-      if (!page.ok) throw new Error(page.reason);
-      read.push(...page.entries);
-      path = page.next;
-      pages += 1;
-    }
-    expect(path).toBeNull();
-    expect(pages).toBeGreaterThan(2);
-    const rows = h.db
-      .query<{ id: string; name: string }, []>("SELECT dataset_id AS id, name FROM datasets")
-      .all();
-    const byId = (a: { id: string }, b: { id: string }) => (a.id < b.id ? -1 : 1);
-    expect(rows).toHaveLength(122);
-    expect([...read].sort(byId)).toEqual([...rows].sort(byId));
-  });
+  test.each([
+    { limit: undefined, pages: 3 },
+    { limit: 50, pages: 6 },
+  ])(
+    "following the pages reads every entry of the catalog once, $limit at a time",
+    async ({ limit, pages }) => {
+      for (let n = 300; n < 530; n++) seed(`nm000${n}`, `Dataset ${n}`);
+      const parsed = await descriptor();
+      const entries: { id: string; name: string }[] = [];
+      let read = 0;
+      let path = catalogListPath(parsed, limit);
+      const asked: BackendPath[] = [];
+      while (path !== null && asked.length < 10) {
+        asked.push(path);
+        const answer = await h.call("GET", path);
+        expect(answer.status, answer.text.slice(0, 200)).toBe(200);
+        // The size the route used is the one the descriptor made the client ask for.
+        const size = new URL(path, "https://api.nemar.org").searchParams.get("limit");
+        expect(String(answer.json?.limit)).toBe(size as string);
+        const page = readCatalogListPage(parsed, answer.json, read, limit);
+        if (!page.ok) throw new Error(page.reason);
+        expect(page.dropped).toBe(0);
+        entries.push(...page.entries);
+        read += page.read;
+        path = page.next;
+      }
+      expect(path).toBeNull();
+      // 232 datasets: full pages of the size asked for, a short one, and the empty one that ends it.
+      expect(asked).toHaveLength(pages);
+      const rows = h.db
+        .query<{ id: string; name: string }, []>("SELECT dataset_id AS id, name FROM datasets")
+        .all();
+      const byId = (a: { id: string }, b: { id: string }) => (a.id < b.id ? -1 : 1);
+      expect(rows).toHaveLength(232);
+      expect([...entries].sort(byId)).toEqual([...rows].sort(byId));
+    },
+  );
 
   test("the OpenAPI document is where the descriptor says, open to anyone", async () => {
     const parsed = await descriptor();

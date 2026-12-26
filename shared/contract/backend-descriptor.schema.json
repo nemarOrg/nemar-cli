@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/nemarOrg/nemar-cli/shared/contract/backend-descriptor.schema.json",
   "title": "nemar-backend 1",
-  "description": "The descriptor a NEMAR backend serves at /.well-known/nemar-backend, contract nemar-backend, major version 1. For a third party's validator: shared/contract/backend.ts holds the contract's text and parseBackendDescriptor, the rule a client reads by. Two differences: this schema refuses an unknown top-level key, which a client ignores; and of datasets.id_pattern it cannot see a | outside a group, nor, in a validator that does not check formats, that it does not compile, both of which a client refuses. Unknown keys inside the other objects and unknown route names are allowed, so the descriptor of a newer minor version validates unless it adds a top-level key.",
+  "description": "The descriptor a NEMAR backend serves at /.well-known/nemar-backend, contract nemar-backend, major version 1. For a third party's validator: shared/contract/backend.ts holds the contract's text and parseBackendDescriptor, the rule a client reads by. It judges a descriptor against its own version, and gives the client's verdict except in three places: it refuses an unknown top-level key, and an unknown capability or auth method, all of which a client ignores; and it cannot see that datasets.list.paging.limit.param equals paging.param, which a client refuses. Unknown keys inside the other objects and unknown route names are allowed.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -22,6 +22,7 @@
     "contract_version": {
       "description": "The version of the contract the backend speaks, major version 1.",
       "type": "string",
+      "maxLength": 64,
       "pattern": "^1\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?![\\s\\S])"
     },
     "name": {
@@ -32,6 +33,7 @@
     "api_version": {
       "description": "The backend's own version, a semantic version with an optional pre-release; also the X-Nemar-Api-Version header of the answer.",
       "type": "string",
+      "maxLength": 64,
       "pattern": "^(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?![\\s\\S])"
     },
     "openapi": {
@@ -61,14 +63,33 @@
     "datasets": {
       "description": "The backend's dataset ids, and how its catalog reads.",
       "type": "object",
-      "required": ["id_pattern"],
+      "required": ["ids"],
       "properties": {
-        "id_pattern": {
-          "description": "The source of a regular expression every dataset id of the backend matches, compiled with the u flag. It begins with ^ and ends with an unescaped $, and has no | outside a group.",
-          "type": "string",
-          "maxLength": 256,
-          "format": "regex",
-          "pattern": "^\\^(?:[^\\\\]|\\\\[\\s\\S])*\\$(?![\\s\\S])"
+        "ids": {
+          "description": "Which ids may be the backend's: a prefix of lower-case letters, then exactly digits digits. The prefix is one of prefixes; or it is any letters, as many as one of prefix_lengths, but none of excluded_prefixes, compared whole. Exactly one of the two forms. A match is a reason to ask the backend, not a proof that it holds the id.",
+          "type": "object",
+          "required": ["digits"],
+          "properties": {
+            "digits": { "type": "integer", "minimum": 1, "maximum": 12 },
+            "prefixes": { "$ref": "#/$defs/Prefixes", "minItems": 1 },
+            "prefix_lengths": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 8,
+              "uniqueItems": true,
+              "items": { "type": "integer", "minimum": 1, "maximum": 8 }
+            },
+            "excluded_prefixes": { "$ref": "#/$defs/Prefixes" }
+          },
+          "oneOf": [
+            {
+              "required": ["prefixes"],
+              "not": {
+                "anyOf": [{ "required": ["prefix_lengths"] }, { "required": ["excluded_prefixes"] }]
+              }
+            },
+            { "required": ["prefix_lengths"], "not": { "required": ["prefixes"] } }
+          ]
         },
         "list": {
           "description": "How the catalog list answer reads: a JSON Pointer into the answer to the array of entries, two into an entry (its dataset id and its display name), and the paging.",
@@ -145,8 +166,9 @@
     "agreements": {
       "description": "The identifiers of the agreements a read requires; empty when there are none.",
       "type": "array",
+      "maxItems": 32,
       "uniqueItems": true,
-      "items": { "type": "string", "pattern": "^[!-~]{1,256}(?![\\s\\S])" }
+      "items": { "type": "string", "pattern": "^[!-~]{1,128}(?![\\s\\S])" }
     }
   },
   "allOf": [
@@ -197,26 +219,39 @@
         }
       },
       "then": { "properties": { "datasets": { "required": ["current_ref"] } } }
+    },
+    {
+      "description": "A manifest route with no {ref} at all has no place for datasets.current_ref.",
+      "if": {
+        "required": ["routes"],
+        "properties": {
+          "routes": {
+            "required": ["manifest"],
+            "properties": { "manifest": { "not": { "pattern": "\\{ref\\}" } } }
+          }
+        }
+      },
+      "then": { "properties": { "datasets": { "properties": { "current_ref": false } } } }
     }
   ],
   "$defs": {
     "Template": {
-      "description": "A path template: it starts with one /, and holds RFC 3986 path characters, percent-escapes and the placeholders {id}, {ref}, {key} and {path}, each at most once.",
+      "description": "A path template: it starts with one /, and holds RFC 3986 path characters, no %, and the placeholders {id}, {ref}, {key} and {path}.",
       "type": "string",
       "maxLength": 256,
-      "pattern": "^/(?:[A-Za-z0-9._~!$&'()*+,;=:@/-]|%[0-9A-Fa-f]{2}|\\{(?:id|ref|key|path)\\})*(?![\\s\\S])",
-      "not": { "$ref": "#/$defs/DoubledPart" }
+      "pattern": "^/(?:[A-Za-z0-9._~!$&'()*+,;=:@/-]|\\{(?:id|ref|key|path)\\})*(?![\\s\\S])",
+      "not": { "$ref": "#/$defs/RefusedPart" }
     },
     "TemplateWithRefQuery": {
       "description": "A Template that may end in exactly ?ref={ref}.",
       "type": "string",
       "maxLength": 256,
-      "pattern": "^/(?:[A-Za-z0-9._~!$&'()*+,;=:@/-]|%[0-9A-Fa-f]{2}|\\{(?:id|ref|key|path)\\})*(?:\\?ref=\\{ref\\})?(?![\\s\\S])",
-      "not": { "$ref": "#/$defs/DoubledPart" }
+      "pattern": "^/(?:[A-Za-z0-9._~!$&'()*+,;=:@/-]|\\{(?:id|ref|key|path)\\})*(?:\\?ref=\\{ref\\})?(?![\\s\\S])",
+      "not": { "$ref": "#/$defs/RefusedPart" }
     },
-    "DoubledPart": {
-      "description": "// anywhere, or one placeholder twice.",
-      "pattern": "//|(\\{(?:id|ref|key|path)\\})[\\s\\S]*\\1"
+    "RefusedPart": {
+      "description": "// anywhere, one placeholder twice, or a segment that is . or ..",
+      "pattern": "//|(\\{(?:id|ref|key|path)\\})[\\s\\S]*\\1|/\\.{1,2}(?:[/?]|(?![\\s\\S]))"
     },
     "NoPlaceholder": { "not": { "pattern": "\\{" } },
     "HasId": { "pattern": "\\{id\\}" },
@@ -229,26 +264,42 @@
       ]
     },
     "JsonPointer": {
-      "description": "A JSON Pointer (RFC 6901).",
+      "description": "A JSON Pointer (RFC 6901), in printable ASCII.",
       "type": "string",
       "maxLength": 256,
-      "pattern": "^(?:/(?:[^~/]|~[01])*)*(?![\\s\\S])"
+      "pattern": "^(?:/(?:[ -.0-}]|~[01])*)*(?![\\s\\S])"
     },
     "QueryParam": {
       "type": "string",
       "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}(?![\\s\\S])"
     },
+    "Prefixes": {
+      "type": "array",
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[a-z]{1,8}(?![\\s\\S])" }
+    },
+    "PageLimit": {
+      "description": "How to ask for a page size: param set to an integer from 1 to max. A parameter other than the paging's own.",
+      "type": "object",
+      "required": ["param", "max"],
+      "properties": {
+        "param": { "$ref": "#/$defs/QueryParam" },
+        "max": { "type": "integer", "minimum": 1, "maximum": 1000 }
+      }
+    },
     "Paging": {
-      "description": "none: one answer holds the whole list. offset: ask again with param set to the entries read so far; an empty page ends the list. cursor: ask again with param set to the string at the pointer next of the answer; null or nothing there ends the list.",
+      "description": "none: one answer holds the whole list. offset: ask again with param set to the entries read so far; an answer with no entry ends the list. cursor: ask again with param set to the string at the pointer next of the answer; null or nothing there ends the list. A page shorter than was asked for does not.",
       "type": "object",
       "required": ["style"],
       "oneOf": [
-        { "properties": { "style": { "const": "none" } } },
+        { "properties": { "style": { "const": "none" }, "limit": false } },
         {
           "required": ["param"],
           "properties": {
             "style": { "const": "offset" },
-            "param": { "$ref": "#/$defs/QueryParam" }
+            "param": { "$ref": "#/$defs/QueryParam" },
+            "limit": { "$ref": "#/$defs/PageLimit" }
           }
         },
         {
@@ -256,7 +307,8 @@
           "properties": {
             "style": { "const": "cursor" },
             "param": { "$ref": "#/$defs/QueryParam" },
-            "next": { "$ref": "#/$defs/JsonPointer" }
+            "next": { "$ref": "#/$defs/JsonPointer" },
+            "limit": { "$ref": "#/$defs/PageLimit" }
           }
         }
       ]

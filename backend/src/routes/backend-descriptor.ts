@@ -37,13 +37,15 @@ const DESCRIPTOR: BackendDescriptor = {
   openapi: { path: "/openapi.json", auth: "none" },
   auth: { methods: ["api_key", "session"] },
   datasets: {
-    // The ids `isValidDatasetId` accepts: six digits, at most 99999.
-    id_pattern: `^(?:${DATASET_ID_PREFIXES.join("|")})0[0-9]{5}$`,
+    // Six digits, as `formatDatasetId` writes them. `isValidDatasetId` also stops at 99999, which this
+    // does not say: a match is a reason to ask, and the item route answers a number above it with a 400.
+    ids: { prefixes: DATASET_ID_PREFIXES, digits: 6 },
     list: {
       items: "/datasets",
       id: "/dataset_id",
       name: "/name",
-      paging: { style: "offset", param: "offset" },
+      // 200 is the list's own ceiling (`GET /datasets`, routes/datasets/catalog.ts).
+      paging: { style: "offset", param: "offset", limit: { param: "limit", max: 200 } },
     },
     // A published version's tag, `v1.0.0`; null for a dataset that has none.
     current_ref: "/dataset/latest_version",
