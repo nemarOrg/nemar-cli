@@ -428,6 +428,8 @@ export class AccessRuns {
     args: readonly string[],
     hosts: readonly { origin: string }[],
     answer: "y" | "n",
+    /** What happens elsewhere while the question stands. */
+    meanwhile: () => void = () => {},
   ): Promise<{ readonly screen: string; readonly code: number }> {
     const decoder = new TextDecoder();
     let screen = "";
@@ -441,6 +443,7 @@ export class AccessRuns {
           screen += decoder.decode(chunk, { stream: true });
           if (isAnswered || !screen.includes("(y/N)")) return;
           isAnswered = true;
+          meanwhile();
           terminal.write(`${answer}\r`);
         },
       },

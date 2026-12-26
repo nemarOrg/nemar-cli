@@ -221,7 +221,9 @@
  * sends that backend no credential, ever. Another major is `unsupported_contract`, which a client
  * reports with {@link unsupportedContractSentence}. A member or a grant whose role, kind, permission or
  * source is a word the client does not know is shown with that word and never left out: the list would
- * otherwise say that fewer people have access than do.
+ * otherwise say that fewer people have access than do. For the same reason an entry of a grant list that
+ * it cannot read, as one whose `expiresAt` is no such time, hides neither the others nor itself:
+ * {@link readGrantList} gives those it can read, and for whom the rest are, and a client says so.
  *
  * The functions here take answers that have been read already, and this contract caps the size of the
  * descriptor alone. So the caller bounds the bytes it reads of every answer, the list, the item and the
@@ -1205,13 +1207,36 @@ function readGrantEntry(value: unknown): BackendGrant | null {
   return { kind, id, permission, source, expiresAt };
 }
 
-/** The answer of the `grant_list` route. */
-export function readGrantList(
-  answer: unknown,
-): { readonly grants: readonly BackendGrant[]; readonly truncated: boolean } | null {
-  const grants = readEach(resolveJsonPointer(answer, "/entries"), readGrantEntry);
+/** An entry of a dataset's grants that cannot be read: whom it is for, where it says that. */
+export interface BackendUnreadGrant {
+  readonly kind: string | null;
+  readonly id: number | null;
+}
+
+/** The answer of the `grant_list` route. Who shows `grants` says that there are `unread` ones as well. */
+export interface BackendGrantList {
+  readonly grants: readonly BackendGrant[];
+  readonly unread: readonly BackendUnreadGrant[];
+  readonly truncated: boolean;
+}
+
+export function readGrantList(answer: unknown): BackendGrantList | null {
+  const entries = resolveJsonPointer(answer, "/entries");
   const truncated = readTruncated(answer);
-  return grants === null || truncated === null ? null : { grants, truncated };
+  if (!Array.isArray(entries) || truncated === null) return null;
+  const grants: BackendGrant[] = [];
+  const unread: BackendUnreadGrant[] = [];
+  for (const entry of entries) {
+    const grant = readGrantEntry(entry);
+    if (grant !== null) {
+      grants.push(grant);
+      continue;
+    }
+    const kind = resolveJsonPointer(entry, "/principal/kind");
+    const id = resolveJsonPointer(entry, "/principal/id");
+    unread.push({ kind: isAccessWord(kind) ? kind : null, id: isAccessId(id) ? id : null });
+  }
+  return { grants, unread, truncated };
 }
 
 /** The `grant` of the answer to a write that gives one. */

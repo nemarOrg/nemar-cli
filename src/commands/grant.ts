@@ -6,24 +6,33 @@
  * `list` shows every entry the backend gives, those that this CLI cannot change included: a list that
  * left one out would say that fewer people have the dataset than do. `add` and `revoke` read that list
  * first, and say what the change takes away: it is gone once they are done, and `admin` this CLI cannot
- * even give back, so that takes a word of its own.
+ * even give back, so that takes a word of its own. They read it again after the answer to the question,
+ * which was about what it said before. When it cannot be read, nothing is given in the place of what
+ * nobody saw; but access can be ended all the same, with that word, because a list that is broken must
+ * not keep a dataset open.
  */
 
 import chalk from "chalk";
 import { Command, InvalidArgumentError, Option } from "commander";
-import { BACKEND_GRANT_SOURCES, type BackendGrant } from "../../shared/contract/backend.js";
 import {
+  BACKEND_GRANT_SOURCES,
+  type BackendGrant,
+  type BackendUnreadGrant,
+} from "../../shared/contract/backend.js";
+import {
+  AccessRefusedError,
   type GivenPermission,
   type Principal,
   type TeamReference,
   backendAt,
   fetchGroup,
   giveGrant,
-  isGivable,
+  hasPassed,
+  heldBy,
+  isLostForGood,
   listGrants,
   named,
   nextCommand,
-  ownGrant,
   requireDatasetId,
   revokeGrant,
   teamOf,
@@ -41,6 +50,7 @@ import {
   parseUser,
   printRows,
   reportCutShort,
+  reportNotWhole,
   sayBackend,
   withBackend,
   withBackendToChange,
@@ -110,8 +120,10 @@ const teamToRevokeOption = (): Option =>
   new Option("--team <team>", "A team, by its number in 'nemar grant list', or as <group>/<team>")
     .argParser(parseTeamToRevoke)
     .conflicts("user");
-const dropAdminOption = (): Option =>
-  new Option("--drop-admin", "Go on though they lose admin, which this CLI cannot give back");
+const DROP_ADMIN = "Go on though they lose admin, which this CLI cannot give back";
+const dropAdminOption = (): Option => new Option("--drop-admin", DROP_ADMIN);
+const dropUnreadOption = (): Option =>
+  new Option("--drop-admin", `${DROP_ADMIN}, or though what they have cannot be read`);
 
 /** Refuses a command that names nobody, before its action asks a backend anything. */
 function requirePrincipal({ user, team }: PrincipalOptions, command: Command): void {
@@ -120,15 +132,20 @@ function requirePrincipal({ user, team }: PrincipalOptions, command: Command): v
   }
 }
 
+/** Whom a grant is for, and what the question and the result call them. */
+type Whom = Principal & { readonly text: string };
+
 /**
  * Whom the options name, and what they are called. A team of a group is looked up in it first: a grant
  * names a team by its number alone, so a wrong group would otherwise go unnoticed. A number alone is asked
- * of no group, because who keeps a dataset need not be in the team's.
+ * of no group, because who keeps a dataset need not be in the team's; `instead` is what a stop says of
+ * that, when the group cannot be read.
  */
 async function principalOf(
   backend: UsableBackend,
   { user, team }: PrincipalOptions,
-): Promise<Principal & { readonly text: string }> {
+  instead: readonly string[] = [],
+): Promise<Whom> {
   if (team === undefined) {
     if (user === undefined) throw new BackendError("Neither a user nor a team was named.");
     return { kind: "user", id: user, text: `user ${user}` };
@@ -138,29 +155,100 @@ async function principalOf(
     return { kind: "team", id, text: `team ${id}` };
   }
   if (!backend.descriptor.capabilities.includes("groups")) {
-    throw new BackendError(`${backendAt(backend)} serves no groups, so it has no team to name.`);
+    const sentence = `${backendAt(backend)} serves no groups, so it has no team to name.`;
+    throw new BackendError(sentence, instead);
   }
-  const group = await fetchGroup(backend, team.group);
+  const group = await fetchGroup(backend, team.group).catch((error: unknown) => {
+    // A key that is not accepted ends nothing by a number either.
+    const isKey = error instanceof AccessRefusedError && error.status === 401;
+    if (!(error instanceof BackendError) || isKey) throw error;
+    throw new BackendError(error.message, [...error.hints, ...instead]);
+  });
   const { id, name } = teamOf(backend, group, team.team);
   const text = `team ${named(id, name)} of group ${named(group.id, group.name)}`;
   return { kind: "team", id, text };
 }
 
-const endText = (end: string | null): string => (end === null ? "no end" : `until ${end}`);
-const heldText = ({ permission, expiresAt }: BackendGrant): string =>
-  `${permission}, ${endText(expiresAt)}`;
+const passedText = (end: string): string =>
+  hasPassed({ expiresAt: end }) ? `${end} (passed)` : end;
+const endText = (end: string | null): string =>
+  end === null ? "no end" : `until ${passedText(end)}`;
+const heldText = (grant: BackendGrant | null): string =>
+  grant === null ? "no grant" : `${grant.permission}, ${endText(grant.expiresAt)}`;
+
+/** What a change is about: whom, on which dataset, and where. */
+interface Target {
+  readonly backend: UsableBackend;
+  readonly dataset: string;
+  readonly whom: Whom;
+  /** `on hb000001 at host-b (https://host-b.example)`. */
+  readonly on: string;
+}
+
+const targetOf = (backend: UsableBackend, dataset: string, whom: Whom): Target => ({
+  backend,
+  dataset,
+  whom,
+  on: `on ${dataset} at ${backendAt(backend)}`,
+});
 
 /** Stops a change that would take away what this CLI cannot give back, unless that was asked for. */
 function requireGivable(
-  present: BackendGrant,
+  grant: BackendGrant,
+  { whom, on }: Target,
   { dropAdmin }: PrincipalOptions,
-  who: string,
-  on: string,
 ): void {
-  if (isGivable(present.permission) || dropAdmin === true) return;
+  if (!isLostForGood(grant) || dropAdmin === true) return;
   throw new BackendError(
-    `${who} has ${present.permission} ${on}, ${endText(present.expiresAt)}, and this CLI cannot give that back. Nothing was changed.`,
+    `${whom.text} has ${grant.permission} ${on}, ${endText(grant.expiresAt)}, and this CLI cannot give that back. Nothing was changed.`,
     ["--drop-admin goes on, and they lose it."],
+  );
+}
+
+/** What they have before something takes its place, or null for nothing; a stop when nobody can say. */
+async function grantToReplace(
+  target: Target,
+  options: PrincipalOptions,
+): Promise<BackendGrant | null> {
+  const held = await heldBy(target.backend, target.dataset, target.whom);
+  if ("unread" in held) throw held.unread;
+  if (held.grant !== null) requireGivable(held.grant, target, options);
+  return held.grant;
+}
+
+/** What they have before it ends: there must be something, or the word for ending what nobody can see. */
+async function grantToEnd(
+  target: Target,
+  options: PrincipalOptions,
+): Promise<BackendGrant | "unread"> {
+  const { backend, dataset, whom } = target;
+  const held = await heldBy(backend, dataset, whom);
+  if ("unread" in held) {
+    if (options.dropAdmin === true) return "unread";
+    throw new BackendError(held.unread.message, [
+      "--drop-admin ends it all the same, admin included, which this CLI cannot give back.",
+    ]);
+  }
+  if (held.grant === null) {
+    throw new BackendError(
+      `${dataset} at ${backendAt(backend)} has no grant for ${whom.text}. Nothing was changed.`,
+      [`${nextCommand(backend, `nemar grant list ${dataset}`)} shows every entry.`],
+    );
+  }
+  requireGivable(held.grant, target, options);
+  return held.grant;
+}
+
+/** Stops when what they have is not what the question said: the answer to it was about that. */
+function requireAsAsked(
+  { whom, on }: Target,
+  asked: BackendGrant | null,
+  now: BackendGrant | null,
+): void {
+  if (asked?.permission === now?.permission && asked?.expiresAt === now?.expiresAt) return;
+  throw new BackendError(
+    `${whom.text} has ${heldText(now)}${now === null ? "" : ","} ${on} now, and the question said ${heldText(asked)}. Nothing was changed.`,
+    ["Run the command again to decide on what they have now."],
   );
 }
 
@@ -188,6 +276,18 @@ const GROUP_NOTE =
 const NO_SOURCE_NOTE =
   "An entry for a group with no source does not say which of its people it is for.";
 
+/** Says that entries are missing from what is shown, and for whom, and makes the exit code 1. */
+function reportUnread(unread: readonly BackendUnreadGrant[], backend: UsableBackend): void {
+  const whose = unread.map(({ kind, id }) =>
+    kind === null || id === null ? "somebody it does not name" : `${kind} ${id}`,
+  );
+  const [first = "", ...others] = [...new Set(whose)];
+  const last = others.pop();
+  const all = last === undefined ? first : `${[first, ...others].join(", ")} and for ${last}`;
+  const count = `${unread.length} ${unread.length === 1 ? "entry" : "entries"}`;
+  reportNotWhole(`${backendAt(backend)} gave ${count} that this CLI cannot read, for ${all}.`);
+}
+
 grantCommand
   .command("list")
   .description("List who may do what with a dataset")
@@ -210,15 +310,11 @@ Description:
   )
   .action((dataset: string, options: ReadOptions) =>
     withBackend("grants", options, async (backend) => {
-      const { entries, truncated } = await listGrants(backend, dataset);
+      const { grants: entries, unread, truncated } = await listGrants(backend, dataset);
       if (options.json) await writeUntrustedJson(entries, 2);
       else {
         sayBackend(backend);
-        const now = Date.now();
-        const until = (end: string | null): string =>
-          end === null ? "no end" : Date.parse(end) <= now ? `${end} (passed)` : end;
-        if (entries.length === 0) console.log(`${dataset} has no grants.`);
-        else {
+        if (entries.length > 0) {
           printRows(
             ["KIND", "NUMBER", "PERMISSION", "SOURCE", "UNTIL"],
             entries.map(({ kind, id, permission, source, expiresAt }) => [
@@ -226,10 +322,10 @@ Description:
               String(id),
               permission,
               source ?? "-",
-              until(expiresAt),
+              expiresAt === null ? "no end" : passedText(expiresAt),
             ]),
           );
-        }
+        } else if (unread.length === 0) console.log(`${dataset} has no grants.`);
       }
       const ofGroups = entries.flatMap(({ kind, source }) => (kind === "group" ? [source] : []));
       if (!options.json) {
@@ -238,6 +334,7 @@ Description:
         }
         if (ofGroups.includes(null)) console.error(chalk.dim(NO_SOURCE_NOTE));
       }
+      if (unread.length > 0) reportUnread(unread, backend);
       if (truncated) reportCutShort("grants", backend);
     }),
   );
@@ -267,7 +364,7 @@ grantCommand
 Description:
   It takes the place of what the same person or team was given on the dataset
   before, the end included: without --until, there is no end. What that was is
-  read first, and said.
+  read first, and said; if it cannot be read, nothing is given.
 
 Examples:
   $ nemar grant add hb000001 --user 42 --permission read --until 2027-01-31
@@ -284,17 +381,18 @@ Examples:
         const { permission, until = null } = options;
         requireDatasetId(backend, dataset);
         const principal = await principalOf(backend, options);
-        const present = await ownGrant(backend, dataset, principal);
-        const on = `on ${dataset} at ${backendAt(backend)}`;
-        if (present !== undefined) requireGivable(present, options, principal.text, on);
-        const given = `${principal.text} ${permission} ${on}, ${endText(until)}`;
+        const target = targetOf(backend, dataset, principal);
+        const present = await grantToReplace(target, options);
+        const given = `${principal.text} ${permission} ${target.on}, ${endText(until)}`;
         const now =
-          present === undefined
+          present === null
             ? "They have no grant on it now."
             : `It takes the place of ${heldText(present)}.`;
         if (!(await isConfirmed(`Give ${given}? ${now}`, options))) return;
+        if (!options.yes) requireAsAsked(target, present, await grantToReplace(target, options));
         await giveGrant(backend, dataset, principal, permission, until);
-        const before = present === undefined ? "had no grant on it" : `was ${heldText(present)}`;
+        const before =
+          present === null ? "had no grant on it when read" : `was ${heldText(present)}, when read`;
         console.log(`Gave ${given} (${before}).`);
       });
     },
@@ -306,7 +404,7 @@ grantCommand
   .argument("<dataset>", "Dataset ID (e.g., hb000001)")
   .addOption(userOption())
   .addOption(teamToRevokeOption())
-  .addOption(dropAdminOption())
+  .addOption(dropUnreadOption())
   .addOption(backendOption())
   .option(YES_OPTION, YES_DESCRIPTION)
   .addHelpText(
@@ -315,7 +413,7 @@ grantCommand
 Description:
   Ends one entry of 'nemar grant list' whose source is a grant, and one that is
   there. A person may still have the dataset through another entry, a team or
-  a group.
+  a group. If the list cannot be read, only --drop-admin ends what they have.
 
 Examples:
   $ nemar grant revoke hb000001 --user 42
@@ -326,21 +424,32 @@ Examples:
     requirePrincipal(options, command);
     return withBackendToChange("grants", options, async (backend) => {
       requireDatasetId(backend, dataset);
-      const principal = await principalOf(backend, options);
       const list = nextCommand(backend, `nemar grant list ${dataset}`);
-      const present = await ownGrant(backend, dataset, principal);
-      if (present === undefined) {
-        throw new BackendError(
-          `${dataset} at ${backendAt(backend)} has no grant for ${principal.text}. Nothing was changed.`,
-          [`${list} shows every entry.`],
-        );
+      const { team } = options;
+      const byNumber =
+        team !== undefined && "id" in team.team
+          ? `--team ${team.team.id} alone needs no group.`
+          : `--team with the team's number alone needs no group; ${list} shows it.`;
+      const principal = await principalOf(backend, options, [byNumber]);
+      const target = targetOf(backend, dataset, principal);
+      const present = await grantToEnd(target, options);
+      const what = `what ${principal.text} was given ${target.on}`;
+      const question =
+        present === "unread"
+          ? `End ${what}? What they have could not be read.`
+          : `End ${what}: ${heldText(present)}?`;
+      if (!(await isConfirmed(question, options))) return;
+      if (!options.yes && present !== "unread") {
+        const now = await grantToEnd(target, options);
+        // Who passed --drop-admin has said that it ends whatever nobody can see.
+        if (now !== "unread") requireAsAsked(target, present, now);
       }
-      const on = `on ${dataset} at ${backendAt(backend)}`;
-      requireGivable(present, options, principal.text, on);
-      const what = `what ${principal.text} was given ${on}`;
-      if (!(await isConfirmed(`End ${what}: ${heldText(present)}?`, options))) return;
       await revokeGrant(backend, dataset, principal);
-      console.log(`Ended ${what} (was ${heldText(present)}).`);
+      const before =
+        present === "unread"
+          ? "what they have could not be read"
+          : `was ${heldText(present)}, when read`;
+      console.log(`Ended ${what} (${before}).`);
       console.error(chalk.dim(`Another entry may still give it: ${list} shows them all.`));
     });
   });

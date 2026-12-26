@@ -67,6 +67,8 @@ const NOT_FOUND = "nothing-of-yours-is-here";
 /** A group of the reader's alone, and one that the stranger is in too. */
 const GROUP = 12;
 const SHARED_GROUP = 13;
+/** The reader's alone, as GROUP is, in the tests that name it; it has no team. */
+const LONE_GROUP = 14;
 const TEAM = { id: 7, name: "Analysts", memberIds: [42] };
 const MEMBERS: readonly Json[] = [
   { userId: 3, role: "owner", since: "2026-12-01T00:00:00Z", account: { name: "Ana" } },
@@ -411,8 +413,24 @@ const isTeam: Match = ({ path }) => /^\/api\/groups\/[^/]+\/teams\/[^/]+$/.test(
 const isGrants: Match = ({ path }) => path.endsWith("/grants");
 const isInvitations: Match = ({ path }) => path.endsWith("/invitations");
 const isTeams: Match = ({ path }) => path.endsWith("/teams");
+/** The reader's list of these groups, in this order; each of them is there, and any but GROUP has no team. */
+const inGroups = (...ids: readonly number[]): Change =>
+  oneOf(
+    when(by("reader", isGroupList), () =>
+      json({ groups: ids.map((id) => ({ id, name: "Test lab", role: "owner" })) }),
+    ),
+    ...ids
+      .filter((id) => id !== GROUP)
+      .map((id) =>
+        when(
+          by("reader", ({ path }) => path === `/api/groups/${id}`),
+          () => json(groupOf(id, { teams: [] })),
+        ),
+      ),
+  );
 /** Of the group that is the reader's alone, and of the one that is not there. */
 const isTheirs = (matches: Match) => about(`/${GROUP}`, matches);
+const teamToStrangers = when(isTheirs(by("stranger", isTeam)), () => json({ team: TEAM }));
 const isNoGroup = (matches: Match) => about(`/${BACKEND_ACCESS_ID_MAX}`, matches);
 const isManifest = by("reader", isAnyManifest);
 /** A manifest at a ref that does not exist. */
@@ -462,6 +480,8 @@ const DEPEND_ON_ENTRIES = [
 ];
 
 const DEPEND_ON_GROUP = ["groups.team", "groups.foreign-team"];
+/** The cases that ask for a team of the reader's one group that a stranger is not in. */
+const DEPEND_ON_TEAM = [...DEPEND_ON_GROUP, "errors.group"];
 const DEPEND_ON_GROUPS = [
   "groups.item",
   ...DEPEND_ON_GROUP,
@@ -1155,7 +1175,7 @@ const ROWS: readonly Row[] = [
     what: `a group ${what}`,
     change: when(isTheirs(by("reader", isGroup)), () => json(groupOf(GROUP, more))),
     fails: { "groups.item": /^200 at group_item, but a client cannot read the answer$/ },
-    skips: DEPEND_ON_GROUP,
+    skips: DEPEND_ON_TEAM,
   })),
   {
     what: "a group with a role the contract does not name",
@@ -1183,6 +1203,28 @@ const ROWS: readonly Row[] = [
     what: "a group with no team, which shows nothing of one",
     change: when(isTheirs(by("reader", isGroup)), () => json(groupOf(GROUP, { teams: [] }))),
     fails: {},
+    skips: DEPEND_ON_TEAM,
+  },
+  {
+    what: "a reader's list whose first group has a team, and whose next has none",
+    change: inGroups(GROUP, LONE_GROUP, SHARED_GROUP),
+    fails: {},
+  },
+  {
+    what: "a reader's list whose first group has no team, and whose next has one",
+    change: inGroups(LONE_GROUP, GROUP, SHARED_GROUP),
+    fails: {},
+    skips: DEPEND_ON_GROUP,
+  },
+  {
+    what: "a team that a stranger reads, of the first group of the reader's list",
+    change: oneOf(inGroups(GROUP, LONE_GROUP, SHARED_GROUP), teamToStrangers),
+    fails: { "errors.group": /^200 at GET team_item with another account, which is no refusal$/ },
+  },
+  {
+    what: "a team that a stranger reads, of a group behind one with no team",
+    change: oneOf(inGroups(LONE_GROUP, GROUP, SHARED_GROUP), teamToStrangers),
+    fails: { "errors.group": /^200 at GET team_item with another account, which is no refusal$/ },
     skips: DEPEND_ON_GROUP,
   },
   {
@@ -2051,6 +2093,47 @@ describe("a backend that does what its descriptor says", () => {
       }),
     );
     expect(asked).toBe(2);
+  });
+
+  test("a door that no group of the reader's has is said to be left out, and the others are judged", async () => {
+    const said = "404 to another account, 401 to no credential";
+    const detail = async (change: Change) => {
+      const host = startHostB(change);
+      const results = await conform(host);
+      expect(idsOf(results, "skipped")).toContain("errors.group");
+      const looked = host.log.filter(
+        ({ path, caller }) => caller === "reader" && /^\/api\/groups\/(?:14|1\d\d)$/.test(path),
+      );
+      const judged = host.log.filter(by("anyone", isInvitations)).length;
+      expect(judged).toBeGreaterThan(0);
+      return {
+        detail: detailOf(results, "errors.group"),
+        looked: new Set(looked.map((a) => a.path)).size,
+      };
+    };
+    expect(await detail(inGroups(LONE_GROUP, SHARED_GROUP))).toEqual({
+      detail: `${said}; no group that the other account is not in shows a team, so no team was asked for`,
+      looked: 1,
+    });
+    // Each group is a request, so it stops after twenty; the one with a team is behind them here.
+    const many = Array.from({ length: 25 }, (_, index) => 100 + index);
+    expect(await detail(inGroups(SHARED_GROUP, ...many, GROUP))).toEqual({
+      detail: `${said}; none of the first 20 groups that the other account is not in shows a team, so no team was asked for`,
+      looked: 20,
+    });
+    const everywhere = oneOf(
+      when(by("stranger", isGroupList), () =>
+        json({ groups: [{ id: LONE_GROUP, name: "", role: "member" }] }),
+      ),
+      inGroups(LONE_GROUP),
+    );
+    expect((await detail(everywhere)).detail).toBe(
+      "401 to no credential; the other account's list has every group of the reader's, so it was not judged; no group of the reader's shows a team, so no team was asked for",
+    );
+    const readme = readFileSync(join(SUITE, "README.md"), "utf8");
+    expect(readme).toContain(
+      "A group list that says it was cut short may count more than it shows, and a key that runs the word together, as `totalcount`, is not seen as a count: look at both by eye.",
+    );
   });
 
   test("a stranger who is in every group of the reader's: the README says what that can hide", async () => {

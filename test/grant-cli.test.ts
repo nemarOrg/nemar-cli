@@ -230,16 +230,47 @@ describe("whom a grant is for", () => {
     expect(host.writes).toEqual([]);
   });
 
-  test("what a list that was cut short leaves out is not taken for nothing", async () => {
-    const host = runs.host();
-    host.override = (_route, method) =>
-      method === "GET" ? Response.json({ entries: [], truncated: true }) : undefined;
-    for (const args of [ADD_USER, REVOKE_USER]) {
-      const run = await runs.cli([...args, "--yes"], [host]);
+  test("a team whose group cannot be read can be ended by its number alone, and the stop says so", async () => {
+    for (const [answer, team, says] of [
+      [
+        Response.json({ error: "forbidden" }, { status: 403 }),
+        "12/7",
+        "--team 7 alone needs no group.",
+      ],
+      [
+        Response.json({ error: "not_found" }, { status: 404 }),
+        "12/7",
+        "--team 7 alone needs no group.",
+      ],
+      [
+        Response.json({ error: "broken" }, { status: 500 }),
+        "12/7",
+        "--team 7 alone needs no group.",
+      ],
+      [
+        Response.json({ error: "not_found" }, { status: 404 }),
+        "12/Analysts",
+        "--team with the team's number alone needs no group; 'nemar grant list",
+      ],
+    ] as const) {
+      const host = runs.host();
+      host.override = (route) => (route === "group_item" ? answer.clone() : undefined);
+      const run = await runs.cli(["grant", "revoke", DATASET, "--team", team, "--yes"], [host]);
       expect(run).toMatchObject({ code: 1, stdout: "" });
-      expect(run.stderr).toContain("cut the list of grants short, and what came has none for user");
+      expect(run.stderr).toContain(says);
+      expect(host.writes).toEqual([]);
+      const give = ["grant", "add", DATASET, "--team", team, "--permission", "read", "--yes"];
+      expect((await runs.cli(give, [host])).stderr).not.toContain("needs no group");
     }
-    expect(host.writes).toEqual([]);
+    // Neither a key that is not accepted nor a group without that team is helped by it.
+    const host = runs.host();
+    const wrong = await runs.cli(["grant", "revoke", DATASET, "--team", "12/9", "--yes"], [host]);
+    expect(wrong.stderr).toContain("has no team 9.");
+    expect(wrong.stderr).not.toContain("needs no group");
+    host.override = () => Response.json({ error: "unauthenticated" }, { status: 401 });
+    const out = await runs.cli([...REVOKE_TEAM, "--yes"], [host]);
+    expect(out.stderr).toContain("sign in again");
+    expect(out.stderr).not.toContain("needs no group");
   });
 
   test("an id that cannot be the backend's is not asked about", async () => {
@@ -283,7 +314,7 @@ describe("a change is confirmed, or not made", () => {
     [ADD_USER, `Give user 42 read on ${DATASET} at HOST, no end? They have no grant on it now.`],
     [
       REVOKE_USER,
-      `End what user 77 was given on ${DATASET} at HOST: read, until 2026-01-31T23:59:59Z?`,
+      `End what user 77 was given on ${DATASET} at HOST: read, until 2026-01-31T23:59:59Z (passed)?`,
     ],
     [
       REVOKE_TEAM,
@@ -334,14 +365,43 @@ describe("admin, which this CLI cannot give back", () => {
     const lowered = await runs.cli([...ADD_USER, "--drop-admin", "--yes"], [host]);
     expect(lowered).toMatchObject({
       code: 0,
-      stdout: `Gave user 42 read on ${DATASET} at host-b (${host.origin}), no end (was admin, no end).\n`,
+      stdout: `Gave user 42 read on ${DATASET} at host-b (${host.origin}), no end (was admin, no end, when read).\n`,
     });
     const other = withAdmin();
     const no = await runs.onTerminal([...REVOKE_ADMIN, "--drop-admin"], [other], "n");
     expect(no.screen).toContain(`at host-b (${other.origin}): admin, no end?`);
     expect(other.writes).toEqual([]);
     const ended = await runs.cli([...REVOKE_ADMIN, "--drop-admin", "--yes"], [other]);
-    expect(ended.stdout).toContain("(was admin, no end).");
+    expect(ended.stdout).toContain("(was admin, no end, when read).");
+  });
+
+  test("gives nothing once its end has passed, so it needs no word for it", async () => {
+    const past = "2026-01-31T23:59:59Z";
+    const host = runs.host();
+    const principal = { kind: "user", id: 42 };
+    const ended = { source: "grant" as const, principal, permission: "admin", expiresAt: past };
+    host.grants = [ended];
+    const no = await runs.onTerminal(ADD_USER, [host], "n");
+    expect(no.screen).toContain(`It takes the place of admin, until ${past} (passed).`);
+    const given = await runs.cli([...ADD_USER, "--yes"], [host]);
+    expect(given.stdout).toContain(`(was admin, until ${past} (passed), when read).`);
+    host.grants = [ended];
+    const asked = await runs.onTerminal(REVOKE_ADMIN, [host], "n");
+    expect(asked.screen).toContain(`: admin, until ${past} (passed)?`);
+    const revoked = await runs.cli([...REVOKE_ADMIN, "--yes"], [host]);
+    expect(revoked.stdout).toContain(`(was admin, until ${past} (passed), when read).`);
+
+    // Beside one that holds, it is not what they have; and a stop marks it as well.
+    host.grants = [ended, { ...ended, permission: "write", expiresAt: null }];
+    expect((await runs.cli([...REVOKE_ADMIN, "--yes"], [host])).stdout).toContain(
+      "(was write, no end, when read).",
+    );
+    host.grants = [{ ...ended, permission: "write", expiresAt: null }];
+    const stop = await runs.onTerminal(REVOKE_ADMIN, [host], "y", () => {
+      host.grants = [ended];
+    });
+    expect(stop.screen).toContain(`has admin, until ${past} (passed), on`);
+    expect(stop.code).toBe(1);
   });
 
   test("a permission that a later version names is one of those", async () => {
@@ -352,6 +412,209 @@ describe("admin, which this CLI cannot give back", () => {
     expect(run.code).toBe(1);
     expect(run.stderr).toContain("user 42 has audit on");
     expect(host.writes).toEqual([]);
+  });
+});
+
+describe("what they have, when it cannot be read", () => {
+  const principal = { kind: "user", id: 77 };
+  const theirs = { source: "grant", principal, permission: "read", expiresAt: null };
+  const badEnd = (of: object) => ({ ...theirs, principal: of, expiresAt: "next year" });
+  const UNREAD: readonly (readonly [string, () => Response, string])[] = [
+    [
+      "a list that was cut short without them",
+      () => Response.json({ entries: [], truncated: true }),
+      "cut the list of grants short, and what came has none for user 77.",
+    ],
+    [
+      "their own entry with an end that is no time",
+      () => Response.json({ entries: [badEnd(principal)] }),
+      "gave an entry for user 77 that this CLI cannot read.",
+    ],
+    [
+      "one of two entries of theirs with such an end",
+      () => Response.json({ entries: [theirs, badEnd(principal)] }),
+      "gave an entry for user 77 that this CLI cannot read.",
+    ],
+    [
+      "an entry that does not say for whom it is",
+      () => Response.json({ entries: [badEnd({ kind: "user" })] }),
+      "gave an entry that this CLI cannot read, and that may be for user 77.",
+    ],
+    [
+      "a 503",
+      () => Response.json({ error: "unavailable" }, { status: 503 }),
+      "answered unavailable (status 503).",
+    ],
+    ["no list at all", () => new Response("<html>"), "that this CLI cannot read."],
+  ];
+  const instead = (list: () => Response) => {
+    const host = runs.host();
+    host.override = (_route, method) => (method === "GET" ? list() : undefined);
+    return host;
+  };
+
+  test.each(UNREAD)(
+    "%s: ending it needs --drop-admin, which the stop names",
+    async (_, list, why) => {
+      const host = instead(list);
+      const stop = await runs.cli([...REVOKE_USER, "--yes"], [host]);
+      expect(stop).toMatchObject({ code: 1, stdout: "" });
+      expect(stop.stderr).toContain(why);
+      expect(stop.stderr).toContain("What they have could not be read. Nothing was changed.");
+      expect(stop.stderr).toContain("--drop-admin ends it all the same, admin included");
+      expect(host.writes).toEqual([]);
+
+      const ended = await runs.cli([...REVOKE_USER, "--drop-admin", "--yes"], [host]);
+      expect(ended.stderr).not.toContain("Error");
+      expect(ended).toMatchObject({
+        code: 0,
+        stdout: `Ended what user 77 was given on ${DATASET} at host-b (${host.origin}) (what they have could not be read).\n`,
+      });
+      expect(host.writes.map(({ method, path }) => [method, path])).toEqual([
+        ["DELETE", `${GRANTS}/user/77`],
+      ]);
+    },
+  );
+
+  test.each(UNREAD)(
+    "%s: nothing is given in its place, whatever is passed",
+    async (_, list, why) => {
+      const host = instead(list);
+      const give = ["grant", "add", DATASET, "--user", "77", "--permission", "read"];
+      for (const args of [give, [...give, "--drop-admin"]]) {
+        const run = await runs.cli([...args, "--yes"], [host]);
+        expect(run).toMatchObject({ code: 1, stdout: "" });
+        expect(run.stderr).toContain(why);
+        expect(run.stderr).not.toContain("--drop-admin");
+      }
+      expect(host.writes).toEqual([]);
+    },
+  );
+
+  test("the question says it too, and then the list is not asked again", async () => {
+    const host = instead(() => Response.json({ entries: [], truncated: true }));
+    const no = await runs.onTerminal([...REVOKE_USER, "--drop-admin"], [host], "n");
+    expect(no.screen).toContain(
+      `End what user 77 was given on ${DATASET} at host-b (${host.origin})? What they have could not be read.`,
+    );
+    expect(host.writes).toEqual([]);
+    const before = host.asked.length;
+    const yes = await runs.onTerminal([...REVOKE_USER, "--drop-admin"], [host], "y");
+    expect(yes.screen).toContain("(what they have could not be read).");
+    expect(host.asked.slice(before).map(({ method }) => method)).toEqual(["GET", "DELETE"]);
+  });
+
+  test("a backend that says 401, 403 or 404 is obeyed, with the flag too", async () => {
+    for (const status of [401, 403, 404]) {
+      const host = instead(() => Response.json({ error: "no" }, { status }));
+      const run = await runs.cli([...REVOKE_USER, "--drop-admin", "--yes"], [host]);
+      expect(run).toMatchObject({ code: 1, stdout: "" });
+      expect(run.stderr).toContain(`(status ${status})`);
+      expect(run.stderr).not.toContain("--drop-admin");
+      expect(host.writes).toEqual([]);
+    }
+  });
+
+  test("an entry of somebody else's that cannot be read is in nobody's way", async () => {
+    const other = badEnd({ kind: "team", id: 8 });
+    const host = instead(() => Response.json({ entries: [other, theirs] }));
+    const ended = await runs.cli([...REVOKE_USER, "--yes"], [host]);
+    expect(ended).toMatchObject({ code: 0 });
+    expect(ended.stdout).toContain("(was read, no end, when read).");
+    const given = await runs.cli([...ADD_USER, "--yes"], [host]);
+    expect(given).toMatchObject({ code: 0 });
+    expect(given.stdout).toContain("(had no grant on it when read).");
+
+    // The list shows the rest, and says for whom one is missing.
+    for (const more of [[], ["--json"]]) {
+      const list = await runs.cli(["grant", "list", DATASET, ...more], [host]);
+      expect(list.code).toBe(1);
+      expect(list.stdout).toContain("77");
+      expect(list.stderr).toContain(
+        `host-b (${host.origin}) gave 1 entry that this CLI cannot read, for team 8.`,
+      );
+      expect(list.stderr).not.toContain("attach the log");
+    }
+    const alone = instead(() => Response.json({ entries: [other, badEnd({ kind: "user" })] }));
+    const list = await runs.cli(["grant", "list", DATASET], [alone]);
+    expect(list).toMatchObject({ code: 1, stdout: "" });
+    expect(list.stderr).toContain(
+      "gave 2 entries that this CLI cannot read, for team 8 and for somebody it does not name.",
+    );
+  });
+});
+
+describe("what they have, when it changes while the question stands", () => {
+  const give = (permission: string, expiresAt: string | null = null) => ({
+    source: "grant" as const,
+    principal: { kind: "user", id: 77 },
+    permission,
+    expiresAt,
+  });
+  const ADD_77 = ["grant", "add", DATASET, "--user", "77", "--permission", "read"];
+  const REVOKE_77 = [...REVOKE_USER];
+  const END = "2090-01-31T23:59:59Z";
+
+  test.each([
+    [ADD_77, give("write"), give("read"), "has read, no end, on", "said write, no end."],
+    [
+      ADD_77,
+      give("write"),
+      give("write", END),
+      `has write, until ${END}, on`,
+      "said write, no end.",
+    ],
+    [ADD_77, undefined, give("write"), "has write, no end, on", "said no grant."],
+    [ADD_77, give("write"), undefined, "has no grant on", "said write, no end."],
+    [ADD_77, give("write"), give("admin"), "has admin on", "--drop-admin"],
+    [
+      [...REVOKE_77, "--drop-admin"],
+      give("read"),
+      give("admin"),
+      "has admin, no end, on",
+      "said read",
+    ],
+    [REVOKE_77, give("read"), give("write"), "has write, no end, on", "said read, no end."],
+    [REVOKE_77, give("read"), give("admin"), "has admin on", "--drop-admin"],
+    [REVOKE_77, give("read"), undefined, "has no grant for user 77.", "Nothing was changed."],
+  ])("%j, from %j to %j, is not made", async (args, before, after, ...says) => {
+    const host = runs.host();
+    host.grants = before === undefined ? [] : [before];
+    const run = await runs.onTerminal(args, [host], "y", () => {
+      host.grants = after === undefined ? [] : [after];
+    });
+    expect(run.code).toBe(1);
+    const said = run.screen.slice(run.screen.lastIndexOf("(y/N)"));
+    for (const words of [...says, "Nothing was changed."]) expect(said).toContain(words);
+    expect(host.writes).toEqual([]);
+  });
+
+  test("a list that is gone by then needs the flag as well", async () => {
+    for (const [args, code] of [
+      [REVOKE_77, 1],
+      [[...REVOKE_77, "--drop-admin"], 0],
+      [[...ADD_77, "--drop-admin"], 1],
+    ] as const) {
+      const host = runs.host();
+      host.grants = [give("read")];
+      const run = await runs.onTerminal(args, [host], "y", () => {
+        host.override = (_route, method) =>
+          method === "GET" ? Response.json({ error: "unavailable" }, { status: 503 }) : undefined;
+      });
+      expect(run.code, args.join(" ")).toBe(code);
+      expect(host.writes).toHaveLength(1 - code);
+    }
+  });
+
+  test("what somebody else is given in the meantime stops nothing", async () => {
+    const host = runs.host();
+    host.grants = [give("read")];
+    const run = await runs.onTerminal(REVOKE_77, [host], "y", () => {
+      host.grants = [give("read"), { ...give("admin"), principal: { kind: "user", id: 5 } }];
+    });
+    expect(run.code).toBe(0);
+    expect(run.screen).toContain("(was read, no end, when read).");
+    expect(host.asked.map(({ method }) => method)).toEqual(["GET", "GET", "DELETE"]);
   });
 });
 
@@ -422,14 +685,14 @@ describe("what is printed", () => {
     const says = async (args: readonly string[]) =>
       (await runs.cli([...args, "--yes"], [host])).stdout;
     expect(await says([...ADD_USER, "--until", "2090-01-31T12:00:00Z"])).toBe(
-      `Gave user 42 read ${at}, until 2090-01-31T12:00:00Z (had no grant on it).\n`,
+      `Gave user 42 read ${at}, until 2090-01-31T12:00:00Z (had no grant on it when read).\n`,
     );
     // Again without an end: it takes the place of the one before.
     expect(await says(ADD_USER)).toBe(
-      `Gave user 42 read ${at}, no end (was read, until 2090-01-31T12:00:00Z).\n`,
+      `Gave user 42 read ${at}, no end (was read, until 2090-01-31T12:00:00Z, when read).\n`,
     );
     expect(await says(REVOKE_TEAM)).toBe(
-      `Ended what team 7 ("Analysts") of group 12 ("Test lab") was given ${at} (was write, no end).\n`,
+      `Ended what team 7 ("Analysts") of group 12 ("Test lab") was given ${at} (was write, no end, when read).\n`,
     );
     expect(
       host.grants.map(({ principal, expiresAt }) => [principal.kind, principal.id, expiresAt]),

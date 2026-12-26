@@ -1416,7 +1416,11 @@ async function grantsList(run: Run, descriptor: BackendDescriptor): Promise<stri
   if (answer.status === 403) {
     return skip("403 at grant_list: needs the credential of an account that may read the grants");
   }
-  const { grants } = readAccess(answer, "grant_list", readGrantList);
+  const { grants } = readAccess(answer, "grant_list", (list) => {
+    // A client makes do with the entries it can read; a backend gives none that it cannot.
+    const read = readGrantList(list);
+    return read?.unread.length === 0 ? read : null;
+  });
   expectWords(
     grants.map(({ kind }) => kind),
     BACKEND_GRANT_KINDS,
@@ -1845,38 +1849,51 @@ async function errorsGrants(run: Run, descriptor: BackendDescriptor): Promise<st
   return expectRefusals(run, known, [GET, HEAD], door);
 }
 
-/** The first team of a group as the reader is given it, or undefined when the group cannot be read. */
+/** How many groups are looked through for one that has a team: each of them is a request. */
+const GROUPS_LOOKED_THROUGH = 20;
+
+/** The first team of the first group that shows the reader one, or undefined when none of them does. */
 async function firstTeam(
   run: Run,
   descriptor: BackendDescriptor,
-  group: number,
-): Promise<number | undefined> {
-  if (run.group?.id === group) return run.group.teams[0]?.id;
-  const url = routeAddress(run, descriptor, "group_item", { group });
-  const answer = await askForAccess(run, "group_item with the reader", url);
-  const text = answer.status === 200 ? textOf(answer.bytes) : undefined;
-  try {
-    return readGroup(JSON.parse(text ?? "null"))?.teams[0]?.id;
-  } catch {
-    // What is wrong with it, the case goes on to say, or groups.item has said.
-    return undefined;
+  groups: readonly BackendGroupSummary[],
+): Promise<{ readonly group: number; readonly team: number } | undefined> {
+  for (const { id: group } of groups.slice(0, GROUPS_LOOKED_THROUGH)) {
+    let read = run.group?.id === group ? run.group : null;
+    if (read === null) {
+      const url = routeAddress(run, descriptor, "group_item", { group });
+      const answer = await askForAccess(run, "group_item with the reader", url);
+      const text = answer.status === 200 ? textOf(answer.bytes) : undefined;
+      try {
+        read = readGroup(JSON.parse(text ?? "null"));
+      } catch {
+        // A group that cannot be read shows no team. What is wrong with it is not this case's to say.
+      }
+    }
+    const [team] = read?.teams ?? [];
+    if (team !== undefined) return { group, team: team.id };
   }
+  return undefined;
 }
 
 /**
  * A group of the reader's that the other account is not in, by the other account's own list, asked at every
  * route with its id as someone who may not read it. In a group that both are in, the other account is no
- * outsider; a caller with no credential is one everywhere, and is judged all the same.
+ * outsider; a caller with no credential is one everywhere, and is judged all the same. The group is one
+ * with a team where there is any, and what no group let the case ask is said by a skip: a pass is that
+ * every route was asked.
  */
 async function errorsGroup(run: Run, descriptor: BackendDescriptor): Promise<string> {
   const known = accounts(run, "api");
   const groups = needs(run.groups, "groups.list");
   const what = "group_list with another account";
   const theirs = await ownGroups(run, descriptor, what, known.stranger, true);
-  const apart = groups.find(({ id }) => !theirs.some((one) => one.id === id));
-  const group = (apart ?? groups[0])?.id;
+  const apart = groups.filter(({ id }) => !theirs.some((one) => one.id === id));
+  const isJudged = apart.length > 0;
+  const among = isJudged ? apart : groups;
+  const shown = await firstTeam(run, descriptor, among);
+  const group = shown?.group ?? among[0]?.id;
   if (group === undefined) return skip("needs groups.list");
-  const team = await firstTeam(run, descriptor, group);
   const doorAt = (
     name: BackendRouteName,
     values: BackendRouteValues,
@@ -1888,19 +1905,26 @@ async function errorsGroup(run: Run, descriptor: BackendDescriptor): Promise<str
     isUnlisted,
   });
   const doors = [
-    ...(team === undefined ? [] : [doorAt("team_item", { team })]),
+    ...(shown === undefined ? [] : [doorAt("team_item", { team: shown.team })]),
     // The contract names no GET of these two: whether they take one is the backend's own affair, whom
     // it tells what they hold is not.
     doorAt("group_invitations", {}, true),
     doorAt("group_teams", {}, true),
   ];
-  const judged = apart === undefined ? { reader: known.reader } : known;
+  const judged = isJudged ? known : { reader: known.reader };
   const said = await expectRefusals(run, judged, [GET, HEAD], doorAt("group_item", {}), ...doors);
-  return apart === undefined
-    ? skip(
-        `${said}; the other account's list has every group of the reader's, so it was not judged`,
-      )
-    : said;
+  const whose = isJudged ? "that the other account is not in" : "of the reader's";
+  const looked =
+    among.length > GROUPS_LOOKED_THROUGH
+      ? `none of the first ${GROUPS_LOOKED_THROUGH} groups ${whose}`
+      : `no group ${whose}`;
+  const notAsked = [
+    ...(isJudged
+      ? []
+      : ["the other account's list has every group of the reader's, so it was not judged"]),
+    ...(shown === undefined ? [`${looked} shows a team, so no team was asked for`] : []),
+  ];
+  return notAsked.length === 0 ? said : skip([said, ...notAsked].join("; "));
 }
 
 // ---------------------------------------------------------------------------------------------------

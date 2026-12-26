@@ -143,7 +143,7 @@ They run in this order, because a later one uses what an earlier one read.
 | `errors.object` | `objects` | The same as `errors.item`, of an object. |
 | `errors.file` | `manifest` | The same of a file that git tracks, when the descriptor names a `files` route. |
 | `errors.git` | `git` | The same of the advertisement of `git-upload-pack`, and of `info/refs` with no `service`, which git's older protocol asks. |
-| `errors.group` | `groups` | A group of the reader's that the other account's own list does not have refuses both of them, by the answer for a group that is not there: at its own route, at that of its first team, and at a `GET` of its invitations and its teams, where any error is a refusal. When the other account's list has every group of the reader's, only a caller with no credential is judged, and the case is `skipped`. |
+| `errors.group` | `groups` | A group of the reader's that the other account's own list does not have refuses both of them, by the answer for a group that is not there: at its own route, at that of its first team, and at a `GET` of its invitations and its teams, where any error is a refusal. The group is the first of them, of at most 20, that shows the reader a team; when none does, no team is asked for, the other routes are judged, and the case is `skipped`. When the other account's list has every group of the reader's, only a caller with no credential is judged, and the case is `skipped` too. |
 | `errors.grants` | `grants` | The same as `errors.item`, of the grants of a dataset. |
 
 ### How the `errors` cases judge
@@ -169,6 +169,7 @@ What this cannot see, or sees as a failure on purpose:
   The suite takes a number for a count when it is at the top of the answer and its key has the word `count` or `total`, as `total_count`, `datasetCount` and `totalBytes` have, and `accountId` has not.
   One that is deeper, in a header, or under another name, such as `size`, passes, so look at the answer by eye.
   The contract gives those two words to counts of what the list lists, so a number under one of them that counts something else, such as `totalBytes` or `total_pages`, may fail.
+  A group list that says it was cut short may count more than it shows, and a key that runs the word together, as `totalcount`, is not seen as a count: look at both by eye.
 - **Whether another account's group list is its own.**
   A list that shows an account groups it is not in looks like that of an account that is in them, so `errors.group` is then `skipped`: that skip can itself be a leak.
   Use an account that you know to be in none of the reader's groups, and read a skip as a failure.

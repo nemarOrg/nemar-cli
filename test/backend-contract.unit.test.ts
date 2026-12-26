@@ -1174,20 +1174,43 @@ describe("a client reads groups and grants, and only what the contract names of 
         },
         { kind: "robot", id: 9, permission: "audit", source: null, expiresAt: null },
       ],
+      unread: [],
       truncated: true,
     });
     refuses(readGrantList, { entries, truncated: false }, [
       ["entries", null],
       ["truncated", "no"],
-      ["entries.1.permission", ABSENT],
-      ["entries.1.permission", "Read"],
-      ["entries.1.principal.kind", "a user"],
-      ["entries.1.source", "The holder"],
-      ["entries.1.principal.id", "42"],
-      ["entries.1.expiresAt", "2027-01-31"],
-      ["entries.1.expiresAt", "2027-01-31T23:59:59Z\n"],
-      ["entries.1.expiresAt", 1_800_000_000],
     ]);
+  });
+
+  test("an entry of a dataset's grants that cannot be read does not spoil the others", () => {
+    const { principal } = grant;
+    const known = { kind: "user", id: 42 };
+    for (const [entry, whose] of [
+      [{ principal }, known],
+      [{ ...grant, permission: "Read" }, known],
+      [{ ...grant, source: "The holder" }, known],
+      [{ ...grant, expiresAt: "2027-01-31" }, known],
+      [{ ...grant, expiresAt: "2027-01-31T23:59:59Z\n" }, known],
+      [{ ...grant, expiresAt: 1_800_000_000 }, known],
+      [
+        { ...grant, principal: { kind: "a user", id: 42 } },
+        { kind: null, id: 42 },
+      ],
+      [
+        { ...grant, principal: { kind: "user", id: "42" } },
+        { kind: "user", id: null },
+      ],
+      [{ permission: "read" }, { kind: null, id: null }],
+      [null, { kind: null, id: null }],
+    ] as const) {
+      const other = { principal: { kind: "team", id: 7 }, permission: "write" };
+      const read = readGrantList({ entries: [entry, other] });
+      expect(read?.grants, JSON.stringify(entry)).toEqual([
+        { kind: "team", id: 7, permission: "write", source: null, expiresAt: null },
+      ]);
+      expect(read?.unread, JSON.stringify(entry)).toEqual([whose]);
+    }
   });
 
   test("a write is done by an object with no error in it that does not deny being ok", () => {

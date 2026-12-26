@@ -16,12 +16,14 @@
 import {
   type BackendDescriptor,
   type BackendGrant,
+  type BackendGrantList,
   type BackendGroup,
   type BackendGroupSummary,
   type BackendPath,
   type BackendRouteName,
   type BackendRouteValues,
   type BackendTeam,
+  type BackendUnreadGrant,
   expandBackendRoute,
   matchesDatasetId,
   readErrorCode,
@@ -154,6 +156,17 @@ function saidBy(status: number, text: string): string {
   return code === null ? `status ${status}` : `${code} (status ${status})`;
 }
 
+/** The stop for a refusal that is about the caller: a 401, a 403 or a 404. */
+export class AccessRefusedError extends BackendError {
+  constructor(
+    readonly status: number,
+    message: string,
+    hints: readonly string[] = [],
+  ) {
+    super(message, hints);
+  }
+}
+
 /** The stop for a refusal. `missing` is what a 404 says is not there. */
 function refusal(
   backend: UsableBackend,
@@ -163,13 +176,16 @@ function refusal(
   const { status, text, retryAfterSeconds } = answer;
   const answered = `${theBackend(backend)} answered ${saidBy(status, text)}`;
   if (status === 401) {
-    return new BackendError(`${answered}: it did not accept your API key.`, [
+    return new AccessRefusedError(status, `${answered}: it did not accept your API key.`, [
       "Run 'nemar auth login' to sign in again.",
     ]);
   }
-  if (status === 403) return new BackendError(`${answered}: your account may not do this.`);
+  if (status === 403) {
+    return new AccessRefusedError(status, `${answered}: your account may not do this.`);
+  }
   if (status === 404) {
-    return new BackendError(`${answered}: ${missing}, or your account may not see it.`);
+    const sentence = `${answered}: ${missing}, or your account may not see it.`;
+    return new AccessRefusedError(status, sentence);
   }
   const later = retryAfterSeconds === undefined ? "" : `; try again in ${retryAfterSeconds} s`;
   return new BackendError(`${answered}${later}.`);
@@ -269,15 +285,11 @@ export function requireDatasetId(backend: UsableBackend, dataset: string): strin
 }
 
 /** Who may do what with a dataset, by the backend's own list. */
-export async function listGrants(
-  backend: UsableBackend,
-  dataset: string,
-): Promise<AccessList<BackendGrant>> {
+export function listGrants(backend: UsableBackend, dataset: string): Promise<BackendGrantList> {
   const path = routeTo(backend, "grant_list", { id: requireDatasetId(backend, dataset) });
   const missing = `it has no dataset ${dataset}`;
   const about = `the grants of ${dataset}`;
-  const list = await readAccess(backend, path, about, missing, readGrantList);
-  return { entries: list.grants, truncated: list.truncated };
+  return readAccess(backend, path, about, missing, readGrantList);
 }
 
 /** Whom these commands give a dataset to. */
@@ -289,31 +301,68 @@ export interface Principal {
 export type GivenPermission = "read" | "write";
 
 /** Whether this CLI can give a permission, and so give it back. */
-export const isGivable = (permission: string): permission is GivenPermission =>
+const isGivable = (permission: string): permission is GivenPermission =>
   permission === "read" || permission === "write";
 
+/** Whether a grant has ended: it gives nothing, though a list may still have it. */
+export const hasPassed = ({ expiresAt }: Pick<BackendGrant, "expiresAt">): boolean =>
+  expiresAt !== null && Date.parse(expiresAt) <= Date.now();
+
+/** Whether a grant gives what this CLI cannot give back once it is gone. */
+export const isLostForGood = (grant: BackendGrant): boolean =>
+  !isGivable(grant.permission) && !hasPassed(grant);
+
+/** What a principal was given on a dataset, null for nothing, or why that could not be read. */
+export type Held = { readonly grant: BackendGrant | null } | { readonly unread: BackendError };
+
 /**
- * What a principal was given on a dataset, by the dataset's own list, or undefined for nothing. That it
- * holds the dataset is no grant, and no request ends it. Somebody else can change it between this and a
- * change that rests on it. A list that was cut short and does not have it says nothing, and is a stop.
+ * What a principal was given on a dataset, by the dataset's own list. That it holds the dataset is no
+ * grant, and no request ends it. An entry that cannot be read matters when it is this principal's, or may
+ * be, and so does what a list that was cut short leaves out. A backend that refuses the list to this
+ * account throws, as it would refuse the change.
  */
-export async function ownGrant(
+export async function heldBy(
   backend: UsableBackend,
   dataset: string,
   { kind, id }: Principal,
-): Promise<BackendGrant | undefined> {
-  const { entries, truncated } = await listGrants(backend, dataset);
-  const own = entries.filter(
+): Promise<Held> {
+  const unread = (why: string, hints: readonly string[]): Held => ({
+    unread: new BackendError(
+      `${why} What they have could not be read. Nothing was changed.`,
+      hints,
+    ),
+  });
+  let list: BackendGrantList;
+  try {
+    list = await listGrants(backend, dataset);
+  } catch (error) {
+    if (!(error instanceof BackendError) || error instanceof AccessRefusedError) throw error;
+    return unread(error.message, error.hints);
+  }
+  const at = backendAt(backend);
+  const elsewhere = ["Make this change on the backend itself."];
+  if (list.unread.some((entry) => entry.kind === kind && entry.id === id)) {
+    return unread(`${at} gave an entry for ${kind} ${id} that this CLI cannot read.`, elsewhere);
+  }
+  const own = list.grants.filter(
     (entry) =>
       entry.kind === kind && entry.id === id && (entry.source === null || entry.source === "grant"),
   );
-  // Where there are two, what cannot be given back is what a change must not lose unsaid.
-  const grant = own.find(({ permission }) => !isGivable(permission)) ?? own[0];
-  if (grant !== undefined || !truncated) return grant;
-  throw new BackendError(
-    `${backendAt(backend)} cut the list of grants short, and what came has none for ${kind} ${id}, so it is not known what they have. Nothing was changed.`,
-    ["Make this change on the backend itself."],
-  );
+  // Where there are two, what a change must not lose unsaid is the one that is lost for good, and then
+  // one that still holds.
+  const grant = own.find(isLostForGood) ?? own.find((entry) => !hasPassed(entry)) ?? own[0];
+  if (grant !== undefined) return { grant };
+  const mayBeTheirs = (entry: BackendUnreadGrant): boolean =>
+    (entry.kind ?? kind) === kind && (entry.id ?? id) === id;
+  if (list.unread.some(mayBeTheirs)) {
+    const why = `${at} gave an entry that this CLI cannot read, and that may be for ${kind} ${id}.`;
+    return unread(why, elsewhere);
+  }
+  if (list.truncated) {
+    const why = `${at} cut the list of grants short, and what came has none for ${kind} ${id}.`;
+    return unread(why, elsewhere);
+  }
+  return { grant: null };
 }
 
 /** A change to make on a backend. */

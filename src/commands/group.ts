@@ -174,12 +174,15 @@ export function printRows(heading: readonly string[], rows: readonly (readonly s
 export const sayBackend = (backend: UsableBackend): void =>
   console.error(chalk.dim(`From ${backendAt(backend)}`));
 
-/** Says that a list is not whole, and makes the exit code 1: a script must not take it for one. */
-export function reportCutShort(what: string, backend: UsableBackend): void {
-  console.error(chalk.yellow(`${backendAt(backend)} cut the list short: there are more ${what}.`));
+/** Says how a list is not whole, and makes the exit code 1: a script must not take it for one. */
+export function reportNotWhole(sentence: string): void {
+  console.error(chalk.yellow(sentence));
   markReportedExit();
   process.exitCode = 1;
 }
+
+export const reportCutShort = (what: string, backend: UsableBackend): void =>
+  reportNotWhole(`${backendAt(backend)} cut the list short: there are more ${what}.`);
 
 const printTeams = (teams: readonly BackendTeam[]): void =>
   printRows(
