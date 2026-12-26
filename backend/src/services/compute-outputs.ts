@@ -50,7 +50,8 @@
  * carved out of the bucket policy (`isDerivativesPrivate`), D6's `directRule` lists the recipe version, the folder
  * can be derived, and the size rules hold (a file over 1 GiB, and a derivative signal `.bzx` of any size, only with a
  * signed checksum, ADR 0176 decision 8; a `checked` job's public
- * `.json` and `.tsv` files at most 64 MiB together). Anything else goes to the results bucket as before. The
+ * `.json` and `.tsv` files at most `DIRECT_CHECK_MAX_BYTES` each). Anything else goes to the results bucket as
+ * before. The
  * decision is written into `declared.json` (`product_location`, `product_records`, `product_rule`), which a replay
  * and every reader then follow, and the stamp's `product_signed_until` is raised to the addresses' expiry BEFORE
  * any address is signed, so the store's keying waits out every address it handed (decision 3). Every key is
@@ -99,6 +100,7 @@ import {
 import { toSqlDatetime } from "../lib/sql-time.js";
 import type { Bindings } from "../types/bindings.js";
 import { isDerivativesPrivate } from "./bucket-policy.js";
+import { DIRECT_CHECK_MAX_BYTES } from "./compute-direct-verify.js";
 import { type ComputeJobRow, TERMINAL_STATES_SQL, getJob } from "./compute-jobs.js";
 import { pipelineEligibleSql } from "./compute-pipeline-eligibility.js";
 import { getPolicy } from "./compute-policy.js";
@@ -267,9 +269,6 @@ export function directRuleOf(recipe: string, recipeVersion: string): DirectRule 
 /** A direct product file over this many bytes is accepted only with a signed checksum (decision 16). */
 export const DIRECT_UNCHECKED_FILE_MAX_BYTES = 1024 ** 3;
 
-/** The most a `checked` job's public `.json` and `.tsv` files may take together: the check reads them (decision 21). */
-export const CHECKED_TEXT_MAX_BYTES = 64 * 1024 * 1024;
-
 /** The stamp of a job, as the decision reads it. */
 interface ProductStamp {
   dataset_id: string;
@@ -347,14 +346,17 @@ async function decideProduct(
   // A signal is verified by S3's own checksum and never read back (ADR 0176 decision 8): one goes direct only from
   // a launcher that is offered signed checksums.
   if (!checksums && product.some((o) => isSignalFile(o.path))) return null;
-  if (rule === "checked") {
-    const text = product
-      .filter((o) => {
-        const p = o.path.slice(RECIPE_PRODUCT_OUTPUT_PREFIX.length);
-        return isText(p) && !isPrivate(p);
-      })
-      .reduce((sum, o) => sum + o.size, 0);
-    if (text > CHECKED_TEXT_MAX_BYTES) return null;
+  // The store reads a checked job's public text to check it, each file in one read, so each has a bound: the check's
+  // own, since a file over it could only fail there. Their sum has none here: a pass of the store bounds what it reads
+  // (`DIRECT_HASH_BYTES_PER_PASS` a row's turn, and its files), and a large job takes more passes.
+  if (
+    rule === "checked" &&
+    product.some((o) => {
+      const path = o.path.slice(RECIPE_PRODUCT_OUTPUT_PREFIX.length);
+      return isText(path) && !isPrivate(path) && o.size > DIRECT_CHECK_MAX_BYTES;
+    })
+  ) {
+    return null;
   }
   // A dataset goes direct without a carve-out only when its license tier is one that permits a public
   // derivative; any other value (`noderiv`, `unknown`, a tier this code does not know) goes direct only into a

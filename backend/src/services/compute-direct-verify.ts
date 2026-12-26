@@ -64,7 +64,10 @@ export const DIRECT_UNREAD_STOP = 5;
 /** The longest pause before a try, times the number of the try that failed. */
 const RETRY_PAUSE_MS = 200;
 
-/** The most a checked row's public `.json` and `.tsv` files are read for the runner-fact check, each and all. */
+/**
+ * The most a checked row's public `.json` or `.tsv` file is read for the runner-fact check. The outputs route sends no
+ * job with a larger one direct, so one here is not what the job declared.
+ */
 export const DIRECT_CHECK_MAX_BYTES = 64 * 1024 * 1024;
 
 /** A file of the product: its path in the derivative, its size and its SHA-256, as the manifest says. */
