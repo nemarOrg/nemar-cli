@@ -186,7 +186,7 @@
     "backend/test/compute-policy-routes.test.ts": 528,
     "backend/test/compute-pool-routes.test.ts": 766,
     "backend/test/compute-product-direct-flag.test.ts": 8,
-    "backend/test/compute-product-direct.test.ts": 22000,
+    "backend/test/compute-product-direct.test.ts": 26000,
     "backend/test/compute-product-location-migration.test.ts": 723,
     "backend/test/compute-product-location.test.ts": 6000,
     "backend/test/compute-progress-reconcile.test.ts": 5159,
