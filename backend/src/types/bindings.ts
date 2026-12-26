@@ -100,7 +100,8 @@ export interface Bindings {
    * 2026-12-10). Exactly "1": the 30-minute tick and the daily pass key finished stamps and copy their
    * objects. Absent or anything but "1": no automatic keying or copying; storing is done with
    * `POST /admin/compute/derivatives/sync`, and expiry and deletion cleanup stay automatic in the daily pass.
-   * Set nowhere in `wrangler-sccn.toml` (`test/compute-derivatives-cron-switch-flag.test.ts`).
+   * Set to "1" in production's `[vars]` and in no other table of `wrangler-sccn.toml`
+   * (`test/compute-derivatives-cron-switch-flag.test.ts`).
    */
   COMPUTE_DERIVATIVES_CRON?: string;
   /**

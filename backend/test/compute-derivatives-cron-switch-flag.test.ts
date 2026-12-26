@@ -5,13 +5,15 @@
  * `COMPUTE_DERIVATIVES_CRON` gates the automatic keying and copying of the two derivative crons: exactly
  * "1" and the 30-minute tick and the daily pass key finished stamps and copy their objects; anything else and
  * storing is done by hand with `POST /admin/compute/derivatives/sync`, while expiry and deletion cleanup stay
- * automatic in the daily pass. ONLY THE OWNER TURNS IT ON, in a reviewed pull request that edits this test:
- * it appears in no table of `backend/wrangler-sccn.toml`, and a line that adds it fails here.
+ * automatic in the daily pass. ONLY THE OWNER CHANGES IT, in a reviewed pull request that edits this test:
+ * the owner's pull request of 2026-12-26 set it to "1" in the production `[vars]` table of
+ * `backend/wrangler-sccn.toml`, and a line that removes it, changes its value or adds it to another table fails
+ * here.
  *
  * The test reads the real file, parses it with Bun's TOML parser and walks every table of the parsed
  * document, not only the vars blocks, so the name misplaced under another table fails too. It covers the
  * file and nothing else: a Worker secret or dashboard variable of the same name also takes effect and does
- * not show in the file, so a green run here is not proof the switch is off in an environment.
+ * not show in the file, so a green run here is not proof of what an environment runs with.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -60,7 +62,8 @@ describe("backend/wrangler-sccn.toml and the derivative cron switch", () => {
     ]);
   });
 
-  test("COMPUTE_DERIVATIVES_CRON appears in no table of the file", () => {
-    expect(pathsOf(SWITCH, config)).toEqual([]);
+  test('COMPUTE_DERIVATIVES_CRON is exactly "1" in the production vars and in no other table', () => {
+    expect(pathsOf(SWITCH, config)).toEqual([`vars.${SWITCH}`]);
+    expect(config.vars?.[SWITCH]).toBe("1");
   });
 });

@@ -326,6 +326,11 @@ COMPUTE_DERIVATIVES_BUCKET_NAME = "nemar-compute-derivatives"
 # backend/test/compute-switches-flag.test.ts pins exactly the two lines below.
 COMPUTE_ENABLED = "1"
 COMPUTE_RUNNERS_ENABLED = "1"
+# Owner's switch: the 30-minute storing tick and the daily pass key finished pipeline runs and copy their products
+# into the derivative store (ADR 0123, amendments of 2026-12-10 and 2026-12-26). Turned on by the owner's pull
+# request of 2026-12-26. Production only: both crons refuse elsewhere. Without this line storing is manual
+# (`POST /admin/compute/derivatives/sync`). backend/test/compute-derivatives-cron-switch-flag.test.ts pins it.
+COMPUTE_DERIVATIVES_CRON = "1"
 # Dataset pull-request review (ADR 0092). On in production from 2026-10-13. It lives in this
 # file because `wrangler deploy` drops dashboard-only variables (see [env.dev.vars]).
 # Not a casual switch: once any repository carries the review ruleset (ADR 0107), an unset or 0
