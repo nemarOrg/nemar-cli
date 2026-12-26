@@ -36,6 +36,7 @@ import {
   computeBucketOf,
   derivativeFileRef,
   effectiveDerivativeLocation,
+  hashStoreObject,
   headStoreObject,
   jobOutputRef,
   legacyDerivativeLocation,
@@ -641,5 +642,48 @@ describe("checkPublicText", () => {
     } finally {
       seams.NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS = undefined;
     }
+  }, 10_000);
+});
+
+describe("hashStoreObject on a public object", () => {
+  const seams = globalThis as { NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS?: unknown };
+  const ref = jobOutputRef({ id: JOB }, product, "product/big.bin", NO_PRIVATE_FULL);
+
+  /** Hash a body that sends `parts` 100 ms apart and then ends, or never does; the limit is 300 ms. */
+  async function dripped(parts: string[], ends: boolean): Promise<unknown> {
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () =>
+        new Response(
+          new ReadableStream({
+            async start(controller) {
+              for (const part of parts) {
+                controller.enqueue(new TextEncoder().encode(part));
+                await Bun.sleep(100);
+              }
+              if (ends) controller.close();
+            },
+          }),
+        ),
+    });
+    seams.NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS = 300;
+    try {
+      const env = envOf({ S3_ENDPOINT_URL: `http://127.0.0.1:${server.port}/${PUBLIC_BUCKET}` });
+      return await hashStoreObject(env, ref).catch((err: Error) => err.name);
+    } finally {
+      seams.NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS = undefined;
+      server.stop(true);
+    }
+  }
+
+  test("a slow body is read to its end, however long, and one that stops is given up (MUTATION: limit the whole read; no limit)", async () => {
+    const parts = ["a", "b", "c", "d", "e", "f", "g"];
+    expect(await dripped(parts, true)).toEqual({
+      kind: "ok",
+      size: parts.length,
+      sha256: createHash("sha256").update(parts.join("")).digest("hex"),
+    });
+    expect(await dripped(["a"], false)).toBe("TimeoutError");
   }, 10_000);
 });

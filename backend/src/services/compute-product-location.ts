@@ -53,9 +53,12 @@ import type { Bindings } from "../types/bindings.js";
 import { DERIVATIVE_OBJECT_PREFIX } from "./compute-derivative-constants.js";
 import type { ComputeBucket } from "./compute-s3.js";
 import {
+  type DerivativeHead,
+  derivativeRequestLimitMs,
   derivativeRequestSignal,
   fetchS3Object,
   headDerivativeChecksum,
+  isContentEncoded,
   listDerivativeObjects,
   s3OptionsFromEnv,
 } from "./s3.js";
@@ -611,7 +614,9 @@ export const HASH_CHUNK_BYTES = 16 * 1024 * 1024;
  * chunk in memory, whatever its size. For `public`, the body of a signed GET as it streams; for an R2 store, ranged
  * reads of `HASH_CHUNK_BYTES` through its binding (a binding's body stream cannot be read under the local R2 the
  * tests use, and a ranged read is the same bytes; the records bucket holds only a job's small runner file). A
- * refusal other than an absence throws.
+ * refusal other than an absence throws, and so does a signed GET from which nothing arrives for
+ * `DERIVATIVE_REQUEST_TIMEOUT_MS`: the limit is on the wait for the next bytes and not on the whole read, because the
+ * file may be a gigabyte.
  */
 export async function hashStoreObject(env: StoreEnv, ref: StoreRef): Promise<StoreHash> {
   if (ref.store !== "public") {
@@ -631,11 +636,14 @@ export async function hashStoreObject(env: StoreEnv, ref: StoreRef): Promise<Sto
     }
     return { kind: "ok", size, sha256: hash.digest("hex") };
   }
-  let body: ReadableStream<Uint8Array> | null;
-  {
-    const options = publicOptions(env);
-    if (options === null) return { kind: "later" };
-    const response = await fetchS3Object(options, ref.key, { method: "GET" });
+  const options = publicOptions(env);
+  if (options === null) return { kind: "later" };
+  const stall = new AbortController();
+  const limit = derivativeRequestLimitMs();
+  const abandon = () => stall.abort(new DOMException("no bytes arrived in time", "TimeoutError"));
+  let timer = setTimeout(abandon, limit);
+  try {
+    const response = await fetchS3Object(options, ref.key, { method: "GET", signal: stall.signal });
     if (response.status === 404) {
       await release(() => response.body);
       return { kind: "absent" };
@@ -644,26 +652,30 @@ export async function hashStoreObject(env: StoreEnv, ref: StoreRef): Promise<Sto
       await release(() => response.body);
       throw new StoreReadError(response.status);
     }
-    body = response.body;
-  }
-  const hash = createHash("sha256");
-  let size = 0;
-  if (body !== null) {
-    const reader = body.getReader();
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      hash.update(value);
+    const hash = createHash("sha256");
+    let size = 0;
+    if (response.body !== null) {
+      const reader = response.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        clearTimeout(timer);
+        timer = setTimeout(abandon, limit);
+        size += value.byteLength;
+        hash.update(value);
+      }
     }
+    return { kind: "ok", size, sha256: hash.digest("hex") };
+  } finally {
+    clearTimeout(timer);
   }
-  return { kind: "ok", size, sha256: hash.digest("hex") };
 }
 
 /**
  * What one read of a public text file found: `checked` with the runner-fact verdict of its bytes, given only when
  * their size and SHA-256 are the expected ones; `mismatch` when they are not, or when the object is served under a
- * content encoding (nothing is said of facts, because the bytes are not the product's); `absent`; or `later` when the store cannot be reached.
+ * content encoding (nothing is said of facts, because the bytes are not the product's); `absent`; or `later` when the
+ * store cannot be reached.
  */
 export type PublicTextRead =
   | { kind: "checked"; verdict: RunnerFactVerdict }
@@ -701,10 +713,7 @@ export async function checkPublicText(
     await release(() => response.body);
     throw new StoreReadError(response.status);
   }
-  // The upload's address signs no Content-Encoding, so an uploader may have set one. The bytes are then not what a
-  // client reads: this runtime decodes some encodings and hands over others as they are.
-  const encoding = response.headers.get("Content-Encoding");
-  if (encoding !== null && encoding.trim().toLowerCase() !== "identity") {
+  if (isContentEncoded(response.headers)) {
     await release(() => response.body);
     return { kind: "mismatch" };
   }
@@ -736,14 +745,13 @@ export async function checkPublicText(
 
 /**
  * A public object's size and the SHA-256 S3 verified at its upload (a HEAD in checksum mode, card D2 decision
- * 15), null when it was uploaded without a checksum; `absent`; or `later`. Only a derivative file's key.
+ * 15), null when it was uploaded without a checksum, and whether it is served under a content encoding; `absent`; or
+ * `later`. Only a derivative file's key.
  */
 export async function headPublicChecksum(
   env: StoreEnv,
   key: string,
-): Promise<
-  { kind: "ok"; size: number; sha256: string | null } | { kind: "absent" } | { kind: "later" }
-> {
+): Promise<DerivativeHead | { kind: "later" }> {
   const options = publicOptions(env);
   if (options === null) return { kind: "later" };
   return headDerivativeChecksum(options, key);
