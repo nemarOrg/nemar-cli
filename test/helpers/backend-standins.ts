@@ -5,9 +5,9 @@
  *
  * {@link NemarApiStandin} serves the descriptor that the Worker serves, from the Worker's own
  * route, and answers `GET /datasets/<id>`, and its catalog list and search, with the body a test
- * gives it or with the API's 404. The
- * data host itself is `DataHostStandin` (`data-host-standin.ts`); {@link hostDescriptor} is what it
- * says of itself by default, under the neutral name `host-b`.
+ * gives it or with the API's 404. The data host itself is `DataHostStandin`
+ * (`data-host-standin.ts`); {@link hostDescriptor} is what it says of itself by default, under the
+ * neutral name `host-b`.
  */
 
 import type { Server } from "bun";

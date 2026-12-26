@@ -196,15 +196,20 @@ describe("nemar dataset list", () => {
     expect(run.code).toBe(0);
     expect(JSON.parse(run.stdout)).toEqual({
       datasets: [
-        ...API_ROWS.map((row) => ({ ...row, backend: "nemar" })),
-        ...HOST_ROWS.map(({ id, name }) => ({ dataset_id: id, name, backend: "host-b" })),
+        ...API_ROWS.map((row) => ({ ...row, backend: "nemar", origin: api.origin })),
+        ...HOST_ROWS.map(({ id, name }) => ({
+          dataset_id: id,
+          name,
+          backend: "host-b",
+          origin: host.origin,
+        })),
       ],
       total_count: 45,
       limit: 2,
       offset: 0,
       backends: [
-        { name: "nemar", origin: api.origin, count: 2 },
-        { name: "host-b", origin: host.origin, count: 2 },
+        { name: "nemar", label: "nemar", origin: api.origin, count: 2 },
+        { name: "host-b", label: "host-b", origin: host.origin, count: 2 },
       ],
     });
   });
@@ -247,7 +252,7 @@ describe("nemar dataset list", () => {
     const json = await dataset(["list", "--backend", "host-b", "--json"], [host]);
     expect(JSON.parse(json.stdout)).toMatchObject({
       total_count: null,
-      backends: [{ name: "host-b", origin: host.origin, count: 2 }],
+      backends: [{ name: "host-b", label: "host-b", origin: host.origin, count: 2 }],
     });
 
     host.dataSeen.length = 0;
@@ -285,7 +290,7 @@ describe("nemar dataset list", () => {
     const asked: string[] = [];
     const answer = pages(
       HOST_ROWS,
-      [{ id: "hb000001", name: "Sleep staging" }],
+      [{ id: "hb000001", name: "A later name" }],
       [{ id: "hb000003", name: "Third" }],
     );
     const host = dataHost({
@@ -298,6 +303,104 @@ describe("nemar dataset list", () => {
     expect(run.code).toBe(0);
     expect(rows(run)).toEqual([...ALL_ROWS, "hb000003 host-b"]);
     expect(asked).toEqual(["?limit=200", "?limit=200&cursor=1", "?limit=200&cursor=2"]);
+    expect(run.stdout).toContain("Sleep staging");
+    expect(run.stdout).not.toContain("A later name");
+  });
+
+  test("another backend that pages by offset is asked from the entries read so far", async () => {
+    const described = hostDescriptor() as { datasets: { list: object } };
+    const paging = { style: "offset", param: "offset", limit: { param: "limit", max: 2 } };
+    const all = [...HOST_ROWS, { id: "hb000003", name: "Third" }, { id: "hb000004", name: "4" }];
+    const asked: string[] = [];
+    const host = dataHost({
+      descriptor: hostDescriptor({
+        datasets: { ...described.datasets, list: { ...described.datasets.list, paging } },
+      }),
+      list: (url) => {
+        asked.push(url.search);
+        const at = Number(url.searchParams.get("offset") ?? "0");
+        return Response.json({ datasets: all.slice(at, at + 2) });
+      },
+    });
+    const run = await dataset(["list"], [host]);
+    expect(run.code).toBe(0);
+    expect(rows(run)).toEqual([...ALL_ROWS, "hb000003 host-b", "hb000004 host-b"]);
+    expect(asked).toEqual(["?limit=2", "?limit=2&offset=2", "?limit=2&offset=4"]);
+  });
+
+  test("the API's list does not wait for a data host's descriptor", async () => {
+    let release = (): void => {};
+    const listed = new Promise<boolean>((resolve) => {
+      release = () => resolve(true);
+      setTimeout(() => resolve(false), 5000);
+    });
+    let first: boolean | undefined;
+    api.catalog = () => {
+      release();
+      return apiList();
+    };
+    // Its descriptor ends only once the API's list has been asked for, or after five seconds.
+    const host = dataHost({
+      descriptor: () =>
+        new Response(
+          new ReadableStream({
+            async pull(controller) {
+              first = await listed;
+              controller.enqueue(new TextEncoder().encode(JSON.stringify(hostDescriptor())));
+              controller.close();
+            },
+          }),
+        ),
+    });
+    const run = await dataset(["list"], [host]);
+    expect(run.code).toBe(0);
+    expect(rows(run)).toEqual(ALL_ROWS);
+    expect(first).toBe(true);
+  });
+
+  test("another backend's row says nothing of visibility, which it did not give", async () => {
+    const run = await dataset(["list"], [dataHost()]);
+    const last = (id: string) =>
+      run.stdout
+        .split("\n")
+        .find((line) => line.startsWith(id))
+        ?.split(/ +/)
+        .at(-1);
+    expect([last("nm000901"), last("hb000001")]).toEqual(["pub", "-"]);
+  });
+
+  test("a count that is not a number is not printed", async () => {
+    const row = apiDataset("nm000901", "Oddball", { participants: "\u001b[2Jmany" });
+    answerCatalog(
+      Response.json({ datasets: [row], count: "\u001b[2Jall", total_count: "x\u001b" }),
+    );
+    const run = await dataset(["list"], []);
+    expect(run.code).toBe(0);
+    expect(rows(run)).toEqual(["nm000901 nemar"]);
+    expect(run.stdout).toContain("Datasets (1-1):");
+    expect(run.stdout).not.toContain("\u001b");
+    expect(run.stdout).not.toContain("many");
+  });
+
+  test("--json: every row names one entry of backends, whatever the backends are called", async () => {
+    api.descriptor = null;
+    const [one, two] = [dataHost(), dataHost({ list: pages([{ id: "hb000007", name: "Other" }]) })];
+    for (const args of [["list"], ["search", "o"]]) {
+      const run = await dataset([...args, "--json"], [one, two]);
+      const answer = JSON.parse(run.stdout) as {
+        datasets?: { backend: string; origin: string }[];
+        results?: { backend: string; origin: string }[];
+        backends: { label: string; origin: string; count: number }[];
+      };
+      const found = answer.datasets ?? answer.results ?? [];
+      expect(answer.backends.map(({ label }) => label)).toEqual(["nemar", "host-b", "host-b"]);
+      for (const { label, origin, count } of answer.backends) {
+        const own = found.filter((row) => row.origin === origin);
+        expect(own.map((row) => row.backend)).toEqual(Array(count).fill(label));
+        expect(count).toBeGreaterThan(0);
+      }
+      expect(answer.backends.reduce((sum, { count }) => sum + count, 0)).toBe(found.length);
+    }
   });
 
   test("a backend with no catalog is not read, and --backend naming it says why", async () => {
@@ -366,9 +469,10 @@ describe("a backend that cannot be read whole", () => {
     const answer = JSON.parse(json.stdout);
     expect(answer.datasets).toHaveLength(2);
     expect(answer.backends).toEqual([
-      { name: "nemar", origin: api.origin, count: 2 },
+      { name: "nemar", label: "nemar", origin: api.origin, count: 2 },
       {
         name: "host-b",
+        label: "host-b",
         origin: host.origin,
         error: `The backend host-b at ${host.origin} answered status 500: it broke.`,
       },
@@ -394,11 +498,60 @@ describe("a backend that cannot be read whole", () => {
     for (const answer of [() => new Response("<p>"), () => Response.json({ rows: [] })]) {
       const host = dataHost({ list: answer });
       await fails(host, `The backend host-b at ${host.origin} gave no usable answer (`, API_ONLY);
-      answerCatalog(answer());
-      const sentence = `The backend nemar at ${api.origin} gave no usable answer (it is not `;
-      await fails(dataHost(), sentence, HOST_ONLY);
-      answerCatalog(apiList());
     }
+    answerCatalog(new Response("<p>"));
+    const sentence = `The backend nemar at ${api.origin} gave no usable answer (it is not JSON).`;
+    await fails(dataHost(), sentence, HOST_ONLY);
+  });
+
+  test("an error of the CLI's own says what it was, and how to report it", async () => {
+    // A list with no rows to go through is a TypeError in the API client.
+    answerCatalog(Response.json({ rows: [] }));
+    const run = await dataset(["list"], [dataHost()]);
+    expect(run.code).toBe(1);
+    expect(rows(run)).toEqual(HOST_ONLY);
+    expect(run.stderr).toMatch(
+      /gave no usable answer \(it is not a list that this CLI can read: \S.*\)\./,
+    );
+    expect(run.stderr).toContain("Run again with --debug");
+  });
+
+  test("a list that is slow to end is given up on, and what was read prints", async () => {
+    let asked = 0;
+    const host = dataHost({
+      list: async () => {
+        asked += 1;
+        await Bun.sleep(300);
+        return Response.json({ datasets: HOST_ROWS, nextCursor: `p${asked}` });
+      },
+    });
+    const sentence = `The list of host-b at ${host.origin} is incomplete: it did not end in 1.5 s.`;
+    await fails(host, sentence, ALL_ROWS, { NEMAR_DATA_HOST_TIMEOUT_MS: "1500" });
+    expect(asked).toBeLessThan(8);
+  });
+
+  test("a list of more bytes than the CLI reads of one is given up on", async () => {
+    let asked = 0;
+    const pad = "x".repeat(15 * 1024 * 1024);
+    const host = dataHost({
+      list: () => {
+        asked += 1;
+        return Response.json({ datasets: HOST_ROWS, nextCursor: `p${asked}`, pad });
+      },
+    });
+    const sentence = `The list of host-b at ${host.origin} is incomplete: it goes on after 67108864 bytes.`;
+    await fails(host, sentence, ALL_ROWS);
+    expect(asked).toBe(5);
+  });
+
+  test("the completion cache is refreshed after an API that answered, and not after one that failed", async () => {
+    const facets = () => api.paths.filter((path) => path === "/datasets/facets").length;
+    await dataset(["list"], []);
+    expect(facets()).toBe(1);
+    answerCatalog(Response.json({ error: "it broke" }, { status: 500 }));
+    await dataset(["list"], []);
+    await dataset(["search", "x"], []);
+    expect(facets()).toBe(1);
   });
 
   test("one that never answers, of either", async () => {
@@ -519,6 +672,22 @@ describe("names that nobody vetted", () => {
     }
   });
 
+  test("what the NEMAR API says about a list or a search is cleaned", async () => {
+    const said = { warning: HOSTILE, corrected_query: HOSTILE, modality_boost: [HOSTILE] };
+    answerCatalog(
+      Response.json({ datasets: API_ROWS, count: 2, total_count: 2, ...said }),
+      Response.json({ ...((await apiSearch(API_ROWS).json()) as object), ...said }),
+    );
+    for (const [args, times] of [
+      [["list"], 1],
+      [["search", "x"], 3],
+    ] as const) {
+      const run = await dataset([...args], []);
+      expect([args, run.code, isClean(run)]).toEqual([args, 0, true]);
+      expect(run.stdout.split("Sleep[2J studygnp")).toHaveLength(times + 1);
+    }
+  });
+
   test("--json holds them as they came, escaped", async () => {
     const from = [host()];
     const list = await dataset(["list", "--json"], from);
@@ -528,7 +697,13 @@ describe("names that nobody vetted", () => {
     const names = (answer: { name: string }[]) => answer.slice(-2).map(({ name }) => name);
     expect(names(JSON.parse(list.stdout).datasets)).toEqual([HOSTILE, NOTHING]);
     expect(names(JSON.parse(search.stdout).results)).toEqual([HOSTILE, NOTHING]);
-    expect(JSON.parse(status.stdout).dataset.name).toBe(HOSTILE);
+    expect(JSON.parse(status.stdout).name).toBe(HOSTILE);
+
+    const row = apiDataset("nm000901", HOSTILE);
+    api.items.set("nm000901", () => Response.json({ dataset: row }));
+    const own = await dataset(["status", "nm000901", "--json"], []);
+    expect(isClean(own)).toBe(true);
+    expect(JSON.parse(own.stdout).name).toBe(HOSTILE);
   });
 });
 
@@ -540,7 +715,7 @@ describe("signed out", () => {
       expect(run.code).toBe(0);
       expect(rows(run)).toEqual(API_ONLY);
       expect(run.stderr).toContain(
-        `The data hosts need sign-in and were not read (${host.origin}): run 'nemar auth login'.`,
+        `Not read, because they need sign-in: ${host.origin}. If you have a NEMAR account, 'nemar auth login' adds the datasets that you may read there.\n`,
       );
     }
     expect(host.dataSeen).toEqual([]);
@@ -573,12 +748,16 @@ describe("nemar dataset search", () => {
       count: 2,
       method: "semantic",
       backends: [
-        { name: "nemar", origin: api.origin, count: 2 },
-        { name: "host-b", origin: host.origin, count: 1 },
+        { name: "nemar", label: "nemar", origin: api.origin, count: 2 },
+        { name: "host-b", label: "host-b", origin: host.origin, count: 1 },
       ],
     });
     expect(answer.results[0]).toMatchObject({ id: "nm000901", score: 0.9, backend: "nemar" });
-    expect(answer.results[2]).toEqual({ ...HOST_ROWS[0], backend: "host-b" });
+    expect(answer.results[2]).toEqual({
+      ...HOST_ROWS[0],
+      backend: "host-b",
+      origin: host.origin,
+    });
   });
 
   test("--backend searches one only, and a failure of either names it", async () => {
@@ -601,6 +780,48 @@ describe("nemar dataset search", () => {
     expect(rows(rest)).toEqual(API_ONLY);
     expect(rest.stderr).toContain(`The backend host-b at ${broken.origin} answered status 500.`);
   });
+});
+
+describe("nemar dataset search, when it finds nothing or cannot search", () => {
+  test("a blank query matches nothing on the client", async () => {
+    const run = await dataset(["search", "  ", "--json"], [dataHost()]);
+    expect(run.code).toBe(0);
+    expect(JSON.parse(run.stdout).results).toHaveLength(2);
+    expect(JSON.parse(run.stdout).backends[1].count).toBe(0);
+  });
+
+  test("no match is said only when every backend was searched", async () => {
+    answerCatalog(apiSearch([]));
+    const none = await dataset(["search", "zebra"], [dataHost()]);
+    expect(none.code).toBe(0);
+    expect(none.stdout).toContain("No datasets match your search.");
+    const broken = dataHost({ list: () => new Response("no", { status: 500 }) });
+    const failed = await dataset(["search", "zebra"], [broken]);
+    expect(failed.code).toBe(1);
+    expect(failed.stdout).not.toContain("No datasets match");
+  });
+
+  test("the API's search is read within the bound and the deadline", async () => {
+    const found = (await apiSearch(API_ROWS).json()) as object;
+    answerCatalog(Response.json({ ...found, pad: OVER_THE_BOUND }));
+    const long = await dataset(["search", "motor"], [dataHost()]);
+    expect([long.code, rows(long)]).toEqual([1, ["hb000002 host-b"]]);
+    expect(long.stderr).toContain("the answer is longer than 16777216 bytes");
+    api.catalog = () => new Promise<Response>(() => {});
+    const env = { NEMAR_DATA_HOST_TIMEOUT_MS: "1500" };
+    const silent = await dataset(["search", "motor"], [dataHost()], { env });
+    expect([silent.code, rows(silent)]).toEqual([1, ["hb000002 host-b"]]);
+    expect(silent.stderr).toContain("it did not answer in time");
+  });
+});
+
+test("a refused NEMAR_DATA_HOSTS entry is reported by each command", async () => {
+  api.items.set("nm000901", () => Response.json({ dataset: API_ROWS[0] }));
+  for (const args of [["list"], ["search", "x"], ["status", "nm000901"]]) {
+    const run = await dataset(args, [], { env: { NEMAR_DATA_HOSTS: "http://host.example" } });
+    expect(run.code).toBe(0);
+    expect(run.stderr).toContain("Ignoring NEMAR_DATA_HOSTS entry http://host.example");
+  }
 });
 
 describe("a filter that only the NEMAR API understands", () => {
@@ -656,10 +877,29 @@ describe("nemar dataset status", () => {
 
     const json = await dataset(["status", "hb000001", "--backend", "host-b", "--json"], [host]);
     expect(JSON.parse(json.stdout)).toEqual({
-      ok: true,
-      dataset: { id: "hb000001", name: "Fixture dataset" },
-      permission: "read",
+      dataset_id: "hb000001",
+      name: "Fixture dataset",
       backend: "host-b",
+      answer: {
+        ok: true,
+        dataset: { id: "hb000001", name: "Fixture dataset" },
+        permission: "read",
+      },
+    });
+    // With --backend, the clone it names is of the same backend.
+    const named = await dataset(["status", "hb000001", "--backend", "host-b"], [host]);
+    expect(named.stdout).toContain(`  nemar dataset clone hb000001 --backend ${host.origin}\n`);
+  });
+
+  test("--json gives an empty name when the backend's is not text", async () => {
+    const host = dataHost({ item: (id) => Response.json({ dataset: { id, name: 7 } }) });
+    const run = await dataset(["status", "hb000001", "--json"], [host]);
+    expect(run.code).toBe(0);
+    expect(JSON.parse(run.stdout)).toEqual({
+      dataset_id: "hb000001",
+      name: "",
+      backend: "host-b",
+      answer: { dataset: { id: "hb000001", name: 7 } },
     });
   });
 
@@ -695,6 +935,7 @@ describe("a NEMAR API that serves no descriptor", () => {
     const json = await dataset(["list", "--json"], [host]);
     expect(JSON.parse(json.stdout).backends[0]).toEqual({
       name: null,
+      label: "nemar",
       origin: api.origin,
       count: 2,
     });
@@ -714,10 +955,20 @@ describe("a NEMAR API that serves no descriptor", () => {
   });
 
   test("the wait it asked for passes before its list is asked for", async () => {
-    api.descriptor = () => new Response("busy", { status: 429, headers: { "Retry-After": "1" } });
+    let refusedAt = 0;
+    let listedAt = 0;
+    api.descriptor = () => {
+      refusedAt = performance.now();
+      return new Response("busy", { status: 429, headers: { "Retry-After": "1" } });
+    };
+    api.catalog = () => {
+      listedAt = performance.now();
+      return apiList();
+    };
     const run = await dataset(["list"], []);
     expect(run.code).toBe(0);
     expect(run.stderr).toContain("NEMAR answered 429; asking again in 1 s.");
+    expect(listedAt - refusedAt).toBeGreaterThanOrEqual(1000);
     expect(rows(run)).toEqual(API_ONLY);
   });
 });

@@ -22,12 +22,13 @@ import {
 } from "../../shared/contract/backend.js";
 import { getApiUrl } from "./api/client.js";
 import type { CatalogReadLimits } from "./api/datasets.js";
-import { ApiError, MaintenanceError } from "./api/errors.js";
+import { ApiError, MaintenanceError, errorDetail } from "./api/errors.js";
 import {
   BACKEND_ANSWER_MAX_BYTES,
   type Backend,
   type BackendAnswer,
   BackendError,
+  BackendSilentError,
   type UsableBackend,
   apiTakesKey,
   backendLabel,
@@ -39,11 +40,17 @@ import {
   sharedNames,
 } from "./backends.js";
 import { isAuthenticated } from "./config.js";
-import { allowedDataHosts, dataHostTimeoutMs } from "./data-hosts.js";
+import { DATA_HOST_TIMEOUT_ENV, allowedDataHosts, dataHostTimeoutMs } from "./data-hosts.js";
 import { clip, plain } from "./terminal-text.js";
 
 /** How long the NEMAR API may take to give a page of its list, or a search that it ranks. */
 const API_CATALOG_TIMEOUT_MS = 60_000;
+
+/** How long another backend's whole list may take, whatever each of its pages takes. */
+const LIST_TIMEOUT_MS = 60_000;
+
+/** How many bytes of one list are read before no further page of it is asked for. */
+const LIST_MAX_BYTES = 64 * 1024 * 1024;
 
 /** What is shown for a display name with nothing in it that can be shown. */
 const NO_NAME = "(no name)";
@@ -85,6 +92,12 @@ function refusedCatalog(
   );
 }
 
+/**
+ * An error that is neither the API's answer nor the lack of one: the client could not go through what
+ * it was given. That may be a fault of this CLI, so whoever reports it asks for the debug log.
+ */
+export class UnreadableAnswerError extends BackendError {}
+
 /** What was read of one backend's catalog list, and why that is not all of it, if it is not. */
 export interface CatalogReading {
   readonly backend: Backend;
@@ -95,8 +108,9 @@ export interface CatalogReading {
 
 /**
  * The catalog list of `backend`, every page of it, at the largest page it gives. The pages that were
- * read whole before one that failed are kept, and the error says so. A backend this run cannot use is
- * asked nothing, and its reason is the error.
+ * read whole before one that failed are kept, and the error says so. The list as a whole has a
+ * deadline and a bound beside those of each page, and past either it is incomplete. A backend this run
+ * cannot use is asked nothing, and its reason is the error.
  */
 export async function readCatalog(backend: Backend): Promise<CatalogReading> {
   const entries = new Map<string, BackendCatalogEntry>();
@@ -127,6 +141,10 @@ export async function readCatalog(backend: Backend): Promise<CatalogReading> {
   }
   const asked = new Set<string>();
   const missing: string[] = [];
+  const limitMs = dataHostTimeoutMs(LIST_TIMEOUT_MS);
+  const endsAt = performance.now() + limitMs;
+  const late = `it did not end in ${limitMs / 1000} s`;
+  let bytes = 0;
   let read = 0;
   let dropped = 0;
   while (path !== null) {
@@ -138,15 +156,33 @@ export async function readCatalog(backend: Backend): Promise<CatalogReading> {
       missing.push(`it goes on after ${BACKEND_LIST_PAGES_MAX} pages`);
       break;
     }
+    if (bytes >= LIST_MAX_BYTES) {
+      missing.push(`it goes on after ${LIST_MAX_BYTES} bytes`);
+      break;
+    }
+    const left = Math.ceil(endsAt - performance.now());
+    if (left <= 0) {
+      missing.push(late);
+      break;
+    }
     asked.add(path);
     let answer: BackendAnswer;
     try {
-      answer = await readFromBackend(usable, path);
+      // A page has the deadline of any answer, or what is left of the list's when that is less.
+      answer = await readFromBackend(usable, path, {
+        env: { ...process.env, [DATA_HOST_TIMEOUT_ENV]: String(left) },
+      });
     } catch (error) {
       if (!(error instanceof BackendError)) throw error;
+      const listIsLate = asked.size > 1 && performance.now() >= endsAt;
+      if (listIsLate && error instanceof BackendSilentError) {
+        missing.push(late);
+        break;
+      }
       return failed(error);
     }
     if (answer.status !== 200) return failed(refusedCatalog(backend, answer));
+    bytes += Buffer.byteLength(answer.text);
     let body: unknown;
     try {
       body = JSON.parse(answer.text);
@@ -184,12 +220,6 @@ export interface CatalogRequest {
   readonly laterPage?: boolean;
 }
 
-/** Which backends a command reads, in order, and what it says of those it does not. */
-export interface CatalogPlan {
-  readonly backends: readonly Backend[];
-  readonly notes: readonly string[];
-}
-
 /** The NEMAR API's backend, with no data host asked anything. */
 function apiBackend(): Promise<Backend> {
   let origin = "";
@@ -202,52 +232,13 @@ function apiBackend(): Promise<Backend> {
 }
 
 /**
- * Whether a command that reads every backend reads this one: not a data host of a signed-out run, nor
+ * Whether a command that reads every backend reads this data host: not a data host of a signed-out run, nor
  * one that says it has no catalog. One that this run cannot use counts, because its reason is part
  * of the answer.
  */
 const isRead = (backend: Backend): boolean =>
-  backend.api ||
-  (backend.refusal?.kind !== "signed_out" &&
-    (backend.descriptor === null || backend.descriptor.capabilities.includes("catalog")));
-
-/** Decides what is read. Throws a {@link BackendError} for a request that no backend can answer. */
-export async function planCatalogRead(request: CatalogRequest): Promise<CatalogPlan> {
-  const { filters } = request;
-  const flags = filters.join(", ");
-  const verb = filters.length === 1 ? "filters" : "filter";
-  if (request.backend !== undefined) {
-    const backend = await selectBackend(request.backend);
-    if (!backend.api && filters.length > 0) {
-      throw new BackendError(
-        `${flags} ${verb} the NEMAR API's datasets only, and --backend names ${backendLabel(backend)}.`,
-      );
-    }
-    return { backends: [backend], notes: [] };
-  }
-  if (filters.length > 0 || request.laterPage) {
-    const api = await apiBackend();
-    const others = allowedDataHosts().filter((origin) => origin !== api.origin);
-    if (others.length === 0) return { backends: [api], notes: [] };
-    const why =
-      filters.length > 0
-        ? `${flags} ${verb} the NEMAR API's datasets only`
-        : `their datasets are on the first page${isAuthenticated() ? "" : ", for a signed-in account"}`;
-    return {
-      backends: [api],
-      notes: [`The other backends were not read (${others.join(", ")}): ${why}.`],
-    };
-  }
-  const backends = await resolveBackends();
-  const signedOut = backends.filter(({ refusal }) => refusal?.kind === "signed_out");
-  const notes =
-    signedOut.length === 0
-      ? []
-      : [
-          `The data hosts need sign-in and were not read (${signedOut.map(({ origin }) => origin).join(", ")}): run 'nemar auth login'.`,
-        ];
-  return { backends: backends.filter(isRead), notes };
-}
+  backend.refusal?.kind !== "signed_out" &&
+  (backend.descriptor === null || backend.descriptor.capabilities.includes("catalog"));
 
 /** What the NEMAR API answered, or why there is no answer. */
 export type ApiReading<Answer> =
@@ -258,8 +249,10 @@ export type ApiReading<Answer> =
 function apiStop(api: Backend, error: unknown): BackendError {
   const unusable = (why: string): BackendError =>
     new BackendError(`${nameAndOrigin(api)} gave no usable answer (${clip(why, 200)}).`);
-  // The answer was JSON, and not of the shape that the client reads.
-  if (!(error instanceof ApiError)) return unusable("it is not a list that this CLI can read");
+  if (!(error instanceof ApiError)) {
+    const why = `it is not a list that this CLI can read: ${clip(shownText(errorDetail(error)), 200)}`;
+    return new UnreadableAnswerError(`${nameAndOrigin(api)} gave no usable answer (${why}).`);
+  }
   const { statusCode: status, message, rawBody, retryAfterSeconds } = error;
   if (status === 0) {
     const silent = error.cause instanceof Error && error.cause.name === "TimeoutError";
@@ -300,42 +293,98 @@ async function readApi<Answer>(
   }
 }
 
-/** The catalogs of one plan, as far as each could be read. */
+/** The catalogs that a command read, as far as each could be read. */
 export interface CatalogRead<Answer> {
-  /** Null when the plan leaves the NEMAR API out. */
+  /** Null when `--backend` names another backend. */
   readonly api: ApiReading<Answer> | null;
   /** The other backends, in order. */
   readonly others: readonly CatalogReading[];
   readonly errors: readonly BackendError[];
-  /** The plan's notes, and one for each name that two of the backends go by. */
+  /** What was not read on purpose, and each name that two of the backends go by. */
   readonly notes: readonly string[];
 }
 
-/** Reads every backend of `plan` at the same time: the NEMAR API with `ask`, the others whole. */
+function catalogRead<Answer>(
+  api: ApiReading<Answer> | null,
+  others: readonly CatalogReading[],
+  notes: readonly string[],
+): CatalogRead<Answer> {
+  const readings = [...(api === null ? [] : [api]), ...others];
+  const shared = sharedNames(readings.map(({ backend }) => backend));
+  return {
+    api,
+    others,
+    errors: readings.flatMap(({ error }) => error ?? []),
+    notes: [...notes, ...shared.map(({ message, hints }) => [message, ...hints].join(" "))],
+  };
+}
+
+/**
+ * Reads what `request` asks for: the NEMAR API with `ask`, and every other backend whole, all at the
+ * same time. Throws a {@link BackendError} for a request that no backend can answer.
+ */
 export async function readCatalogs<Answer>(
-  plan: CatalogPlan,
+  request: CatalogRequest,
   ask: (limits: CatalogReadLimits) => Promise<Answer>,
 ): Promise<CatalogRead<Answer>> {
-  const api = plan.backends.find((backend) => backend.api);
-  const [apiReading, ...others] = await Promise.all([
-    api === undefined ? null : readApi(api, ask),
-    ...plan.backends.filter((backend) => !backend.api).map(readCatalog),
+  const { filters } = request;
+  const flags = filters.join(", ");
+  const verb = filters.length === 1 ? "filters" : "filter";
+  if (request.backend !== undefined) {
+    const backend = await selectBackend(request.backend);
+    if (backend.api) return catalogRead(await readApi(backend, ask), [], []);
+    if (filters.length > 0) {
+      throw new BackendError(
+        `${flags} ${verb} the NEMAR API's datasets only, and --backend names ${backendLabel(backend)}.`,
+      );
+    }
+    return catalogRead<Answer>(null, [await readCatalog(backend)], []);
+  }
+
+  const api = await apiBackend();
+  if (filters.length > 0 || request.laterPage) {
+    const others = allowedDataHosts().filter((origin) => origin !== api.origin);
+    const why =
+      filters.length > 0
+        ? `${flags} ${verb} the NEMAR API's datasets only`
+        : `their datasets are on the first page${isAuthenticated() ? "" : ", for a signed-in account"}`;
+    return catalogRead(
+      await readApi(api, ask),
+      [],
+      others.length === 0
+        ? []
+        : [`The other backends were not read (${others.join(", ")}): ${why}.`],
+    );
+  }
+
+  // The API's own descriptor is in, so its answer waits for no data host's.
+  const [reading, { others, signedOut }] = await Promise.all([
+    readApi(api, ask),
+    resolveBackends().then(async (backends) => ({
+      others: await Promise.all(
+        backends.filter((backend) => !backend.api && isRead(backend)).map(readCatalog),
+      ),
+      signedOut: backends.filter(({ refusal }) => refusal?.kind === "signed_out"),
+    })),
   ]);
-  return {
-    api: apiReading,
+  return catalogRead(
+    reading,
     others,
-    errors: [apiReading, ...others].flatMap((reading) => reading?.error ?? []),
-    notes: [
-      ...plan.notes,
-      ...sharedNames(plan.backends).map(({ message, hints }) => [message, ...hints].join(" ")),
-    ],
-  };
+    signedOut.length === 0
+      ? []
+      : [
+          `Not read, because they need sign-in: ${signedOut.map(({ origin }) => origin).join(", ")}. If you have a NEMAR account, 'nemar auth login' adds the datasets that you may read there.`,
+        ],
+  );
 }
 
 /** One backend of a `--json` answer: how many of its datasets are in it, or why it is not whole. */
 export type BackendSummary = {
   /** Null when its descriptor could not be read. */
   readonly name: string | null;
+  /** What its rows call it in `backend`, which another backend may be called too. */
+  readonly label: string;
+  /** What its rows have in `origin`, and no other backend's. */
   readonly origin: string;
 } & ({ readonly count: number } | { readonly error: string });
 
@@ -344,5 +393,8 @@ export function summarize(
   count: number,
 ): BackendSummary {
   const { name, origin } = backend;
-  return error === null ? { name, origin, count } : { name, origin, error: error.message };
+  const label = backendLabel(backend);
+  return error === null
+    ? { name, label, origin, count }
+    : { name, label, origin, error: error.message };
 }

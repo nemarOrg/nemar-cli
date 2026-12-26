@@ -111,6 +111,7 @@ import {
   requestUploadCredentials,
 } from "../lib/api/data.js";
 import {
+  type CatalogReadLimits,
   type Collaborator,
   type Dataset,
   type DatasetSearchResult,
@@ -148,17 +149,17 @@ import { isAwsCliAvailable } from "../lib/aws-cli.js";
 import { isCiEnvironment } from "../lib/aws-credential-source.js";
 import {
   type BackendSummary,
-  type CatalogPlan,
   type CatalogRead,
   type CatalogRequest,
+  UnreadableAnswerError,
   matchesQuery,
-  planCatalogRead,
   readCatalogs,
   shownName,
   shownText,
   summarize,
 } from "../lib/backend-catalog.js";
 import {
+  type Backend,
   BackendError,
   type DatasetHome,
   type UsableBackend,
@@ -217,7 +218,7 @@ import {
   writeLocalConfig,
 } from "../lib/dataset-config.js";
 import { markLocalOnly, runDatasetScreen } from "../lib/dataset-screen.js";
-import { markReportedExit, markUsageExit } from "../lib/debug-log.js";
+import { markReportedExit, markUsageExit, unmarkReportedExit } from "../lib/debug-log.js";
 import {
   FacetEnumCliError,
   RANGE_FORMS_HELP,
@@ -2197,9 +2198,10 @@ Description:
   creation date, GitHub repository, and DOI information, and the backend
   that holds it.
 
-  The backend is found as 'nemar dataset clone' finds it. For a dataset of
-  the NEMAR API, --json prints the dataset; for one of another backend, that
-  backend's whole answer. Both have a 'backend' field.
+  The backend is found as 'nemar dataset clone' finds it. --json prints
+  'dataset_id', 'name' and 'backend' for every dataset. One of the NEMAR API
+  has its other fields beside them; one of another backend has that backend's
+  whole answer under 'answer'.
 
 Examples:
   $ nemar dataset status nm000104
@@ -2346,16 +2348,25 @@ async function showBackendDataset(
   datasetId: string,
   options: { backend?: string; json?: boolean },
 ): Promise<void> {
-  if (options.json) {
-    await writeUntrustedJson({ ...(item as object), backend: backendLabel(backend) }, 2);
-    return;
-  }
   // The item holds what an entry of the list does, in `dataset` (`resolveDataset` found the id there).
   const pointer = backend.descriptor.datasets.list?.name ?? "";
+  const name = resolveJsonPointer(item, `/dataset${pointer}`);
+  if (options.json) {
+    await writeUntrustedJson(
+      {
+        dataset_id: datasetId,
+        name: typeof name === "string" ? name : "",
+        backend: backendLabel(backend),
+        answer: item,
+      },
+      2,
+    );
+    return;
+  }
   console.log();
   console.log(chalk.bold(`Dataset: ${datasetId}`));
   console.log();
-  console.log(`  Name:        ${shownName(resolveJsonPointer(item, `/dataset${pointer}`))}`);
+  console.log(`  Name:        ${shownName(name)}`);
   console.log(`  Backend:     ${backendLabel(backend)} (${backend.origin})`);
   if (backend.descriptor.routes.git === undefined) return;
   // Without --backend a clone reads the first backend that holds the id, as this command did.
@@ -2431,6 +2442,10 @@ function colorizeStatus(status: string): string {
  */
 type DatasetRow = Pick<Dataset, "dataset_id" | "name"> & Partial<Dataset> & { backend: string };
 
+/** A count of a server for a terminal, if it is a number at all. */
+const shownCount = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isFinite(value) ? value : undefined;
+
 /** A dataset of the NEMAR API as the list prints it. */
 function shownDatasetRow(dataset: Dataset, backend: string): DatasetRow {
   const id = dataset.dataset_id || (dataset as unknown as { id?: string }).id;
@@ -2440,6 +2455,7 @@ function shownDatasetRow(dataset: Dataset, backend: string): DatasetRow {
     name: shownName(dataset.name),
     modalities: shownText(dataset.modalities),
     owner_username: shownText(dataset.owner_username),
+    participants: shownCount(dataset.participants),
     backend,
   };
 }
@@ -2462,7 +2478,13 @@ function countsByBackend(read: CatalogRead<unknown>, counts: readonly number[]):
  */
 function renderDatasetTable(
   datasets: readonly DatasetRow[],
-  page: { rows: number; limit: number; offset: number; totalCount: number; backend: string } | null,
+  page: {
+    rows: number;
+    limit: number;
+    offset: number;
+    totalCount: number | undefined;
+    backend: string;
+  } | null,
   others: readonly string[],
 ) {
   const pageEnd = page === null ? 0 : page.offset + page.rows;
@@ -2470,9 +2492,11 @@ function renderDatasetTable(
     page === null
       ? []
       : [
-          page.totalCount > page.rows
-            ? `${page.offset + 1}-${pageEnd} of ${page.totalCount}`
-            : `${page.totalCount}`,
+          page.totalCount === undefined
+            ? `${page.offset + 1}-${pageEnd}`
+            : page.totalCount > page.rows
+              ? `${page.offset + 1}-${pageEnd} of ${page.totalCount}`
+              : `${page.totalCount}`,
         ];
   const counts = [
     ...pageInfo.map((info) => (others.length === 0 ? info : `${info} on ${page?.backend}`)),
@@ -2558,7 +2582,7 @@ function renderDatasetTable(
 
   console.log();
   // Pagination footer
-  if (page !== null && page.totalCount > pageEnd) {
+  if (page?.totalCount !== undefined && page.totalCount > pageEnd) {
     const currentPage = Math.floor(page.offset / page.limit) + 1;
     const totalPages = Math.ceil(page.totalCount / page.limit);
     console.log(
@@ -2847,13 +2871,14 @@ function filtersGiven(command: Command, options: Record<string, unknown>): strin
     .map((option) => option.long ?? option.flags);
 }
 
-/** Which backends `list` or `search` reads; a request that no backend can answer ends the run. */
-async function planCatalogReadOrExit(
+/** The catalogs `list` or `search` reads; a request that no backend can answer ends the run. */
+async function readCatalogsOrExit<Answer>(
   request: CatalogRequest,
   spinner: ReturnType<typeof ora>,
-): Promise<CatalogPlan> {
+  ask: (limits: CatalogReadLimits) => Promise<Answer>,
+): Promise<CatalogRead<Answer>> {
   try {
-    return await planCatalogRead(request);
+    return await readCatalogs(request, ask);
   } catch (error) {
     if (!(error instanceof BackendError)) throw error;
     spinner.stop();
@@ -2881,16 +2906,12 @@ function endCatalogSpinner(
  * Says on standard error what an answer leaves out, after the answer: what was not read on purpose,
  * then each backend that could not be read whole, which makes the exit code 1.
  */
-function reportCatalogRead(
-  { plan, notes, errors }: CatalogRead<unknown> & { plan: CatalogPlan },
-  command: Command,
-): void {
+function reportCatalogRead({ api, notes, errors }: CatalogRead<unknown>, command: Command): void {
   // Paging and sorting are the NEMAR API's, so they do nothing when `--backend` names another.
-  const [only, ...rest] = plan.backends;
   const unused = ["limit", "page", "offset", "all", "sort"].filter(
     (name) => command.getOptionValueSource(name) === "cli",
   );
-  if (only !== undefined && rest.length === 0 && !only.api && unused.length > 0) {
+  if (api === null && unused.length > 0) {
     const flags = unused.map((name) => `--${name}`).join(", ");
     console.error(
       chalk.dim(
@@ -2899,12 +2920,27 @@ function reportCatalogRead(
     );
   }
   for (const note of notes) console.error(chalk.dim(note));
-  for (const error of errors) reportBackendError(error);
+  for (const error of errors) {
+    // It may be a fault of this CLI, so the invitation to attach a debug log stays.
+    if (error instanceof UnreadableAnswerError) unmarkReportedExit();
+    reportBackendError(error);
+  }
 }
 
 /** Refreshes the completion cache from an API that has just answered and may be sent the key. */
 function refreshAfter({ api }: CatalogRead<unknown>): void {
   if (api !== null && api.error === null && apiTakesKey(api.backend)) triggerOpportunisticRefresh();
+}
+
+/** What each row of a `--json` answer says of its backend: the `label` and `origin` of `backends`. */
+const rowSource = (backend: Backend) => ({
+  backend: backendLabel(backend),
+  origin: backend.origin,
+});
+
+/** The rows of the NEMAR API with their backend, or none when it gave no answer. */
+function withSource<Row extends object>(api: CatalogRead<unknown>["api"], rows: readonly Row[]) {
+  return api === null ? [] : rows.map((row) => ({ ...row, ...rowSource(api.backend) }));
 }
 
 /** How many of each backend's datasets are in the answer, for `--json`. */
@@ -2977,8 +3013,11 @@ Description:
   later page or a filter reads no other backend, and says so.
 
   Exits 1 when a backend could not be read whole; the others still print.
-  In --json, 'total_count' is the NEMAR API's (null when it was not read),
-  and 'backends' lists each backend read with its count or its error.
+  In --json, 'total_count' is the NEMAR API's (null when it gave none), and
+  'backends' lists each backend read: 'count' is how many of its datasets are
+  in this answer, and one that failed has 'error' and no 'count', so a script
+  checks the exit code or .backends[].error. A row's 'origin' is that of its
+  entry in 'backends', and its 'backend' is that entry's 'label'.
 
   Run 'nemar dataset list --help' for the full list of facet filters
   (--subjects, --channels, --age, --source, ...).
@@ -3041,11 +3080,8 @@ Examples:
     warnRejectedDataHosts();
     const filters = filtersGiven(listCommand, options);
     const spinner = ora("Fetching datasets...").start();
-    const plan = await planCatalogReadOrExit(
-      { backend: options.backend, filters, laterPage: offset > 0 },
-      spinner,
-    );
-    const read = await readCatalogs(plan, (limits) =>
+    const request = { backend: options.backend, filters, laterPage: offset > 0 };
+    const read = await readCatalogsOrExit(request, spinner, (limits) =>
       listDatasets(
         {
           mine: !!options.mine,
@@ -3082,13 +3118,9 @@ Examples:
       await writeUntrustedJson(
         {
           datasets: [
-            ...datasets.map((dataset) => ({ ...dataset, backend: apiLabel })),
+            ...withSource(read.api, datasets),
             ...read.others.flatMap(({ backend, entries }) =>
-              entries.map(({ id, name }) => ({
-                dataset_id: id,
-                name,
-                backend: backendLabel(backend),
-              })),
+              entries.map(({ id, name }) => ({ dataset_id: id, name, ...rowSource(backend) })),
             ),
           ],
           total_count: totalCount,
@@ -3102,7 +3134,7 @@ Examples:
         },
         2,
       );
-      reportCatalogRead({ ...read, plan }, listCommand);
+      reportCatalogRead(read, listCommand);
       // Epic #1144 phase 5b (#1149), D3: fire-and-forget, after output is
       // rendered, never awaited -- this list call just proved the API is
       // reachable, so refreshing the completion cache costs one extra
@@ -3148,9 +3180,15 @@ Examples:
     if (rows.length > 0) {
       renderDatasetTable(
         rows,
-        totalCount === null
+        response === null
           ? null
-          : { rows: datasets.length, limit, offset, totalCount, backend: apiLabel },
+          : {
+              rows: datasets.length,
+              limit,
+              offset,
+              totalCount: shownCount(totalCount),
+              backend: apiLabel,
+            },
         countsByBackend(read, counts),
       );
     } else if (read.errors.length === 0) {
@@ -3178,7 +3216,7 @@ Examples:
       // looks the same as an empty catalog; say what the values are.
       if (options.modality) console.log(chalk.dim(MODALITY_VOCABULARY_NOTE));
     }
-    reportCatalogRead({ ...read, plan }, listCommand);
+    reportCatalogRead(read, listCommand);
     refreshAfter(read);
   });
 
@@ -3261,8 +3299,11 @@ Description:
   API's, so with one no other backend is searched, and the command says so.
 
   Exits 1 when a backend could not be read whole; the others still print.
-  In --json, 'backends' lists each backend read with its count or its error,
-  and the other fields beside 'results' are the NEMAR API's.
+  In --json, 'backends' lists each backend read: 'count' is how many of its
+  datasets are in this answer, and one that failed has 'error' and no 'count',
+  so a script checks the exit code or .backends[].error. A row's 'origin' is
+  that of its entry in 'backends', and its 'backend' is that entry's 'label'.
+  The other fields beside 'results' are the NEMAR API's.
 
 Examples:
   $ nemar dataset search "motor imagery EEG"
@@ -3280,8 +3321,8 @@ Examples:
     warnRejectedDataHosts();
     const filters = filtersGiven(searchCommand, options);
     const spinner = ora("Searching datasets...").start();
-    const plan = await planCatalogReadOrExit({ backend: options.backend, filters }, spinner);
-    const read = await readCatalogs(plan, (limits) =>
+    const request = { backend: options.backend, filters };
+    const read = await readCatalogsOrExit(request, spinner, (limits) =>
       searchDatasets(
         query,
         {
@@ -3312,19 +3353,19 @@ Examples:
     );
     const counts = matches.map(({ length }) => length);
     const matched = read.others.flatMap(({ backend }, at) =>
-      (matches[at] ?? []).map(({ id, name }) => ({ id, name, backend: backendLabel(backend) })),
+      (matches[at] ?? []).map(({ id, name }) => ({ id, name, ...rowSource(backend) })),
     );
 
     if (options.json) {
       await writeUntrustedJson(
         {
           ...(response ?? { count: null }),
-          results: [...results.map((result) => ({ ...result, backend: apiLabel })), ...matched],
+          results: [...withSource(read.api, results), ...matched],
           backends: backendSummaries(read, results.length, counts),
         },
         2,
       );
-      reportCatalogRead({ ...read, plan }, searchCommand);
+      reportCatalogRead(read, searchCommand);
       refreshAfter(read);
       return;
     }
@@ -3373,6 +3414,7 @@ Examples:
         ...result,
         id: shownText(result.id),
         name: shownName(result.name),
+        participants: shownCount(result.participants),
         modalities: shownText(result.modalities),
         backend: apiLabel,
       })),
@@ -3404,7 +3446,7 @@ Examples:
       );
       if (options.modality) console.log(theme.muted(MODALITY_VOCABULARY_NOTE));
     }
-    reportCatalogRead({ ...read, plan }, searchCommand);
+    reportCatalogRead(read, searchCommand);
     refreshAfter(read);
   });
 
