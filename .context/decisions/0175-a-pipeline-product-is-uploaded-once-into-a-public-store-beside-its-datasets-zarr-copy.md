@@ -72,7 +72,7 @@ A public bucket brings two constraints: some product files carry facts about the
    A direct job's files that are not yet stored, half verified or orphaned, are publicly readable by anyone who has their address, unless a carve-out covers them, and nothing lists or advertises them.
    A decided orphan's files stay readable until the first daily sweep after its 7 days; a product that no sync has examined is never deleted (decision 6), so its files stay readable by address indefinitely.
    The public host, decided in its own ADR ([ADR 0178](0178-the-public-derivative-host-is-the-zarr-hosts-twin-and-lists-only-stored-derivatives.md), plan card D5), redirects plain reads to S3 as the Zarr host does and lists stored rows only, never a row of a `noderiv` or `unknown` dataset.
-   A `canary` derivative is public, labeled unreviewed.
+   A `canary` derivative is public, labeled beta (the owner's decision of 2026-12-26, [ADR 0174](0174-in-production-a-stored-derivative-is-kept.md)'s amendment; until then, unreviewed).
    In production nothing expires a stored derivative (ADR 0174).
 8. **A derivative of a dataset that is not public is never public.**
    Nor is a derivative of a dataset whose license tier is `noderiv` or `unknown`: for each such public dataset the bucket policy carves out `{bucket}/{id}/nemar-derivatives/*`, an entry kept current at every policy write and every change of the tier (an amendment of ADR 0145, plan card POL1), so its derivatives are stored in S3 like any other and are not publicly readable.
