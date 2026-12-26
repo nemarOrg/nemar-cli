@@ -20,6 +20,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "bun";
+import { BACKEND_DESCRIPTOR_PATH } from "../shared/contract/backend";
 
 const CLI_ENTRY = join(import.meta.dir, "..", "src", "index.ts");
 const REPO_ROOT = join(import.meta.dir, "..");
@@ -54,6 +55,8 @@ function startCaptureServer(body: unknown, status = 200): CaptureServer {
           headers: { "content-type": "application/json" },
         });
       }
+      // The backend's descriptor, read before every catalog read (ADR 0197); this stand-in has none.
+      if (url.pathname === BACKEND_DESCRIPTOR_PATH) return new Response("{}", { status: 404 });
       requests.push(url);
       return new Response(JSON.stringify(body), {
         status,

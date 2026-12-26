@@ -4,7 +4,8 @@
  * CLI is replaced.
  *
  * {@link NemarApiStandin} serves the descriptor that the Worker serves, from the Worker's own
- * route, and answers `GET /datasets/<id>` with the body a test gives it or with the API's 404. The
+ * route, and answers `GET /datasets/<id>`, and its catalog list and search, with the body a test
+ * gives it or with the API's 404. The
  * data host itself is `DataHostStandin` (`data-host-standin.ts`); {@link hostDescriptor} is what it
  * says of itself by default, under the neutral name `host-b`.
  */
@@ -81,6 +82,8 @@ export class NemarApiStandin {
   readonly origin: string;
   /** What `GET /datasets/<id>` answers for an id; the API's 404 for any other. */
   readonly items = new Map<string, () => Response | Promise<Response>>();
+  /** What `GET /datasets` and `GET /datasets/search` answer; the API's 404 until it is set. */
+  catalog: ((url: URL) => Response | Promise<Response>) | undefined;
   /** In place of the Worker's own descriptor, until it is undefined again. */
   descriptor: DescriptorAnswer | undefined;
   private readonly server: Server<undefined>;
@@ -112,6 +115,9 @@ export class NemarApiStandin {
         : answerDescriptor(this.descriptor);
     }
     if (pathname === "/notices") return Response.json({ notices: [] });
+    if (this.catalog && (pathname === "/datasets" || pathname === "/datasets/search")) {
+      return await this.catalog(new URL(req.url));
+    }
     const id = /^\/datasets\/([^/]+)$/.exec(pathname)?.[1];
     const item = id === undefined ? undefined : this.items.get(id);
     if (item !== undefined) return await item();

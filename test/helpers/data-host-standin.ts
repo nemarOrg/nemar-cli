@@ -42,6 +42,8 @@ export interface StandinOptions {
   descriptor?: DescriptorAnswer;
   /** Answer a lookup of a dataset that carries the key instead of the default. */
   item?: (datasetId: string) => Response | Promise<Response>;
+  /** Answer a catalog list request that carries the key; without it the list is a 404. */
+  list?: (url: URL) => Response | Promise<Response>;
   /** Objects by git-annex key. */
   objects?: Map<string, Uint8Array>;
   /** An object longer than this is redirected to the storage server; default 1 KiB. */
@@ -142,6 +144,8 @@ export class DataHostStandin {
         headers: { "Content-Type": "application/json" },
       });
     }
+
+    if (url.pathname === "/api/datasets" && this.options.list) return this.options.list(url);
 
     const lookup = url.pathname.match(/^\/api\/datasets\/([^/]+)$/);
     if (lookup) {
