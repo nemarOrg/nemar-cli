@@ -40,17 +40,20 @@ import {
   DIRECT_KEYING_MARGIN_MINUTES,
   DIRECT_UNREAD_SPACING_MINUTES,
   DIRECT_UNREAD_TURNS,
+  type DerivativeRow,
   ORPHAN_DAYS,
   PRODUCT_LIST_AUDIT_ACTION,
   TOUCH_ROW_SQL,
   derivativeTickWorstCase,
   derivativeTickWorstCaseD1,
+  getDerivative,
   syncDerivatives,
 } from "../src/services/compute-derivatives";
 import { directGroupEnd } from "../src/services/compute-direct-verify";
 import { readInputStores } from "../src/services/compute-input-stores";
 import { CHECKSUM_RUNNER_VERSION } from "../src/services/compute-outputs";
 import { dispatchPipelineJob, syncPipelineStamps } from "../src/services/compute-pipeline";
+import { writeProductList } from "../src/services/compute-product-list";
 import { declaredKey, readJobProduct } from "../src/services/compute-product-location";
 import { sha256Hex } from "../src/services/compute-records";
 import { signComputeToken } from "../src/services/compute-tokens";
@@ -2966,12 +2969,101 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
       await ended(env, job, ORPHAN_DAYS + 1);
       const r = await sync(env);
       expect([what, results, r.failed, r.stored, r.verified]).toEqual([what, results, 1, 0, 0]);
-      expect((await stateOf(env, job)).state).toBe("failed");
+      const { state, failure } = await stateOf(env, job);
+      expect([what, results, state, failure]).toEqual([what, results, "failed", "source_missing"]);
       // The orphan sweep runs in the same pass, after the row has ended.
       expect([r.orphans_deleted, await keysOf(pub(), publicPrefix(job))]).toEqual([1, []]);
       expect(await keysOf(fx.harness.records, recordsPrefix(job).slice(0, -1))).toEqual([]);
     }
   }, 60_000);
+
+  /** Make `text` the row's kept list, its digest in D1 with it: what no code writes, so only the other guards see it. */
+  const forgeList = async (env: Bindings, job: Job, text: string) => {
+    await fx.harness.records.put(listKey(job), text);
+    await sql(
+      env,
+      "UPDATE audit_log SET details = ?1 WHERE action = ?2",
+      JSON.stringify({ job_id: job.jobId, sha256: sha(enc(text)) }),
+      PRODUCT_LIST_AUDIT_ACTION,
+    );
+  };
+  const listText = async (job: Job) =>
+    new TextDecoder().decode((await keptList(job)) as Uint8Array);
+
+  test("a list D1 has the digest of is still not used when it names another folder or is over 64 MiB (MUTATION: drop either check)", async () => {
+    for (const [what, forged] of [
+      ["another folder", (t: string, job: Job) => t.replaceAll(`${job.id}/`, "nm000001/")],
+      ["over 64 MiB", (t: string) => t.padEnd(64 * 1024 * 1024 + 1)],
+    ] as [string, (text: string, job: Job) => string][]) {
+      const env = envOf();
+      const { job } = await checkedJob(env, texts(8));
+      expect((await sync(env, { max_objects: 4 })).verified).toBe(3);
+      const text = await listText(job);
+      expect(forged(text, job)).not.toBe(text);
+      await forgeList(env, job, forged(text, job));
+      await resultsExpired(job);
+      const r = await sync(env);
+      expect([what, r.failed, r.stored, r.verified]).toEqual([what, 1, 0, 0]);
+      expect([what, (await stateOf(env, job)).failure]).toEqual([what, "source_missing"]);
+    }
+    // At the bound it is read: the size alone refused the one above.
+    const env = envOf();
+    const { job } = await checkedJob(env, texts(8));
+    expect((await sync(env, { max_objects: 4 })).verified).toBe(3);
+    await forgeList(env, job, (await listText(job)).padEnd(64 * 1024 * 1024));
+    await resultsExpired(job);
+    expect((await sync(env)).stored).toBe(1);
+  }, 60_000);
+
+  test("a row with no list is not checked against a declaration that names another folder (MUTATION: drop the folder check)", async () => {
+    const env = envOf();
+    const { job } = await checkedJob(env, texts(8));
+    expect((await sync(env, { max_objects: 4 })).verified).toBe(3);
+    await sql(env, "DELETE FROM audit_log WHERE action = ?1", PRODUCT_LIST_AUDIT_ACTION);
+    const declared = declaredKey(job.jobId);
+    const text = new TextDecoder().decode(
+      (await bytesOf(fx.harness.results, declared)) as Uint8Array,
+    );
+    const other = text.replaceAll(job.id, "nm000001");
+    expect((JSON.parse(other) as { product_location: string }).product_location).not.toBe(
+      publicPrefix(job),
+    );
+    await fx.harness.results.put(declared, other);
+    const r = await sync(env);
+    expect([r.failed, r.stored, (await stateOf(env, job)).failure]).toEqual([
+      1,
+      0,
+      "upload_mismatch",
+    ]);
+  }, 30_000);
+
+  test("only the audit rows of kept lists give a row its digest (MUTATION: drop the action from the scan's lookup)", async () => {
+    const env = envOf();
+    const { job } = await checkedJob(env, texts(8));
+    expect((await sync(env, { max_objects: 4 })).verified).toBe(3);
+    await sql(
+      env,
+      `INSERT INTO audit_log (action, resource_type, resource_id, details)
+       VALUES ('compute.derivative.other', 'compute_derivative', ?1, ?2)`,
+      ((await rowOf(env, job.stampId)) as Row).key,
+      JSON.stringify({ job_id: job.jobId, sha256: "0".repeat(64) }),
+    );
+    await resultsExpired(job);
+    expect((await sync(env)).stored).toBe(1);
+  }, 30_000);
+
+  test("R2 refuses a list whose bytes are not of the digest it is written with (MUTATION: put it without the digest)", async () => {
+    const env = envOf();
+    const { job } = await checkedJob(env, texts(4));
+    await sync(env, { max_objects: 3 });
+    const { key } = (await rowOf(env, job.stampId)) as Row;
+    const row = (await getDerivative(env.DB, key)) as DerivativeRow;
+    const text = await listText(job);
+    await expect(
+      writeProductList(fx.harness.records, row, { text: `${text} `, sha256: sha(enc(text)) }),
+    ).rejects.toThrow();
+    expect(await listText(job)).toBe(text);
+  }, 30_000);
 
   test("no row is made without its list, and a list that cannot be deleted leaves the row stored (MUTATION: insert before the list; throw on the delete)", async () => {
     const env = envOf();
