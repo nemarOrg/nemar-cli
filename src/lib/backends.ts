@@ -36,12 +36,8 @@ import {
   resolveJsonPointer,
   unsupportedContractSentence,
 } from "../../shared/contract/backend.js";
-import {
-  getApiUrl,
-  request,
-  retryAfterSecondsOf,
-  transientRetryWaitSeconds,
-} from "./api/client.js";
+import { getApiUrl, retryAfterSecondsOf, transientRetryWaitSeconds } from "./api/client.js";
+import { getDatasetAnswer } from "./api/datasets.js";
 import { ApiError, MaintenanceError } from "./api/errors.js";
 import { BodyTooLongError, readBoundedText } from "./bounded-body.js";
 import { getConfig, isAuthenticated } from "./config.js";
@@ -598,14 +594,11 @@ export async function askApi(
   }
   let item: unknown;
   try {
-    item = await request<unknown>(
-      `/datasets/${encodeURIComponent(datasetId)}`,
-      { redirect: "manual", maxBodyBytes: BACKEND_ANSWER_MAX_BYTES },
-      apiTakesKey(api) ? "optional" : false,
-      undefined,
-      "json",
-      dataHostTimeoutMs(ANSWER_TIMEOUT_MS, options.env),
-    );
+    item = await getDatasetAnswer(datasetId, {
+      sendKey: apiTakesKey(api),
+      maxBodyBytes: BACKEND_ANSWER_MAX_BYTES,
+      timeoutMs: dataHostTimeoutMs(ANSWER_TIMEOUT_MS, options.env),
+    });
   } catch (error) {
     if (!(error instanceof ApiError)) throw error;
     throw apiRefusal(datasetId, api, error, named, options);

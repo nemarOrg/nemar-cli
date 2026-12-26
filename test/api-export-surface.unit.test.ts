@@ -43,7 +43,9 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "checkHealth",
     "getApiUrl",
     "request",
+    "retryAfterSecondsOf",
     "setTransientRetrySleepForTests",
+    "transientRetryWaitSeconds",
   ],
   auth: [
     "checkGitHubUsername",
@@ -81,6 +83,7 @@ const MODULE_EXPORTS: Record<string, string[]> = {
     "denyAccessRequest",
     "finalizeDataset",
     "getDataset",
+    "getDatasetAnswer",
     "getFacets",
     "getManifest",
     "getUserCiStatus",
@@ -376,6 +379,9 @@ const INTERNAL_WIRING = ["request", "setTransientRetrySleepForTests"];
 const POST_SPLIT_ADDITIONS = [
   "askObjectsPlace", // #3321, ADR 0194: where POST /datasets/:id/download-credentials says the objects are
   "deleteVersionTag", // POST /admin/datasets/:id/version-tag/delete (`admin rework delete-version-tag`)
+  "getDatasetAnswer", // #2739, ADR 0197: GET /datasets/:id within limits, for lib/backends.ts
+  "retryAfterSecondsOf", // #2739, ADR 0197: what a backend's Retry-After says (lib/backends.ts)
+  "transientRetryWaitSeconds", // #2739, ADR 0153: the one rule of which short wait is waited out
   "purgeDatasetGate", // #2975, ADR 0173: POST /admin/datasets/:id/purge-gate (`admin dataset doctor purge-gate`)
   "reconcileCollaborators", // #2196: POST /admin/collaborators/reconcile (`admin users collaborations`)
   "listIamCleanup", // #1267: GET /admin/users/iam-cleanup (`admin users iam-cleanup`)
