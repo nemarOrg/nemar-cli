@@ -560,6 +560,34 @@ describe("checkPublicText", () => {
     expect(await check(whole, true, longer)).toEqual(mismatch);
   });
 
+  test("an object served under any content encoding is a mismatch, whatever its bytes (MUTATION: drop the check)", async () => {
+    const fact = '{"threads":1}';
+    const check = (encoding: string, body: string | Uint8Array, expected = expectedOf(fact)) =>
+      answering(
+        {
+          headers: [`Content-Length: ${body.length}`, `Content-Encoding: ${encoding}`],
+          body,
+          close: true,
+        },
+        (env) => checkPublicText(env, refOf("a.json"), expected),
+      );
+    const zipped = Bun.gzipSync(fact);
+    const mismatch = { kind: "mismatch" } as const;
+    // truly gzip: the expected size is the one S3 states, so only the encoding is wrong
+    const stored = createHash("sha256").update(zipped).digest("hex");
+    expect(await check("gzip", zipped, { size: zipped.length, sha256: stored })).toEqual(mismatch);
+    // plain bytes under a label: a client that believes the label reads something else, or nothing
+    for (const label of ["gzip", "GZIP", "deflate", "br", "zstd", "gzip, identity", "x-other"]) {
+      expect([label, await check(label, fact)]).toEqual([label, mismatch]);
+    }
+    for (const label of ["identity", "Identity"]) {
+      expect([label, await check(label, fact)]).toEqual([
+        label,
+        { kind: "checked", verdict: { kind: "fact", count: 1 } },
+      ]);
+    }
+  });
+
   // Each body stays open, so the connection closes only when the reader lets go of it: a read that did not would
   // hold one of the six connections a Worker may have waiting.
   const plain = "{}";
@@ -574,6 +602,11 @@ describe("checkPublicText", () => {
       "a refusal",
       { ...open, status: "503 Slow Down", headers: ["Content-Length: 100"] },
       new StoreReadError(503),
+    ],
+    [
+      "an encoding",
+      { ...open, headers: ["Content-Length: 100", "Content-Encoding: x-other"] },
+      { kind: "mismatch" },
     ],
     ["another stated size", { ...open, headers: ["Content-Length: 100"] }, { kind: "mismatch" }],
     [

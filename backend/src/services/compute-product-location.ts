@@ -662,8 +662,8 @@ export async function hashStoreObject(env: StoreEnv, ref: StoreRef): Promise<Sto
 
 /**
  * What one read of a public text file found: `checked` with the runner-fact verdict of its bytes, given only when
- * their size and SHA-256 are the expected ones; `mismatch` when they are not (nothing is said of facts, because the
- * bytes are not the product's); `absent`; or `later` when the store cannot be reached.
+ * their size and SHA-256 are the expected ones; `mismatch` when they are not, or when the object is served under a
+ * content encoding (nothing is said of facts, because the bytes are not the product's); `absent`; or `later` when the store cannot be reached.
  */
 export type PublicTextRead =
   | { kind: "checked"; verdict: RunnerFactVerdict }
@@ -700,6 +700,13 @@ export async function checkPublicText(
   if (!response.ok) {
     await release(() => response.body);
     throw new StoreReadError(response.status);
+  }
+  // The upload's address signs no Content-Encoding, so an uploader may have set one. The bytes are then not what a
+  // client reads: this runtime decodes some encodings and hands over others as they are.
+  const encoding = response.headers.get("Content-Encoding");
+  if (encoding !== null && encoding.trim().toLowerCase() !== "identity") {
+    await release(() => response.body);
+    return { kind: "mismatch" };
   }
   const stated = objectSizeOf(response);
   if (stated !== null && stated !== expected.size) {
