@@ -34,6 +34,7 @@ import ora from "ora";
 import { upstreamSourceDerivedLine } from "../../shared/attestation-upstream.js";
 import { formatBytesCli } from "../../shared/bytes.js";
 import { accountCopy, fillCopy } from "../../shared/contract/account-copy.js";
+import { expandBackendRoute, resolveJsonPointer } from "../../shared/contract/backend.js";
 import {
   COLLABORATOR_ACCESS,
   COLLABORATOR_ATTESTATION_VERSION,
@@ -133,6 +134,7 @@ import {
   requestDatasetAccess,
   resolveSourceId,
   searchDatasets,
+  validateDataset,
 } from "../lib/api/datasets.js";
 import { ApiError, errorDetail, isRouteNotFound } from "../lib/api/errors.js";
 import {
@@ -144,6 +146,15 @@ import {
 import { type DepositAttestation, resolveAttestation } from "../lib/attestation.js";
 import { isAwsCliAvailable } from "../lib/aws-cli.js";
 import { isCiEnvironment } from "../lib/aws-credential-source.js";
+import {
+  BackendError,
+  type DatasetHome,
+  type UsableBackend,
+  backendLabel,
+  requireUsable,
+  resolveDataset,
+  selectBackend,
+} from "../lib/backends.js";
 import { type BidsFilterResult, buildBidsFilterArgs, chooseGetFilter } from "../lib/bids-filter.js";
 import {
   type BidsValidationResult,
@@ -178,21 +189,13 @@ import {
 } from "../lib/confirm.js";
 import {
   CredentialHelperError,
-  type DataHostLookup,
   cloneFromDataHost,
   credentialHelperCommand,
   declaresNemarRemote,
   detectDataHostClone,
-  findDatasetOnDataHosts,
   specialRemoteOnPath,
 } from "../lib/data-host-clone.js";
-import {
-  type VettedOrigin,
-  allowedDataHosts,
-  isDataHostDatasetId,
-  rejectedDataHostEntries,
-  vetDataHostOrigin,
-} from "../lib/data-hosts.js";
+import { vetDataHostOrigin } from "../lib/data-hosts.js";
 import {
   type LocalDatasetConfig,
   readLocalConfig,
@@ -399,6 +402,7 @@ import {
 import { requireUserDatasetArgs } from "../lib/user-dataset-args.js";
 import { isMirror, refuseMirrorMajor } from "../lib/version-policy.js";
 import { version as cliVersion } from "../lib/version.js";
+import { reportBackendError, warnRejectedDataHosts } from "./backend.js";
 
 /**
  * What to call a failed dataset lookup.
@@ -5990,87 +5994,39 @@ Examples:
 datasetCommand.addCommand(publishCommand);
 
 /**
- * When the main service could not say whether it has a dataset (an error, not a 404), the data
- * hosts are not asked: a dataset it does hold must not be looked for elsewhere on a guess.
+ * When the NEMAR API gave no descriptor, nothing says which dataset ids are its own, so it alone was
+ * asked: a dataset it may hold must not be looked for elsewhere on a guess.
  */
-function printNoDataHostFallback(datasetId: string): void {
-  if (isDataHostDatasetId(datasetId) && isAuthenticated()) {
-    console.log(
-      chalk.dim("  Data hosts were not asked: the main service did not say it lacks this dataset."),
-    );
-    console.log(chalk.dim("  Try again, or use --host <origin> to read from one data host."));
-  }
+function printOnlyApiAsked(home: DatasetHome): void {
+  if (home.backend.refusal === null) return;
+  console.error(chalk.dim(`  ${home.backend.refusal.sentence}`));
+  console.error(
+    chalk.dim(
+      "  It did not say which dataset ids are its own, so no other backend was asked; --backend <name or origin> asks one.",
+    ),
+  );
 }
 
 /**
- * Clone a dataset from an authenticated NEMAR data host (ADR 0114).
- *
- * `onlyHost` is the value of `--host`: it must be a data host this CLI allows, and only that
- * host is asked. Without it every allowed host is asked in order and the first that lets this
- * account read the dataset is used. Returns true when a host had the dataset (the clone was
- * attempted and its outcome printed, exiting non-zero on failure), false when none did.
+ * Clone a dataset from the authenticated NEMAR data host that holds it (ADR 0114), at the `git`
+ * route of its descriptor. Exits non-zero when that fails.
  */
-async function cloneViaDataHost(
+async function cloneFromBackend(
+  backend: UsableBackend,
   datasetId: string,
   options: { output?: string },
-  onlyHost?: string,
-): Promise<boolean> {
-  let only: VettedOrigin | undefined;
-  if (onlyHost !== undefined) {
-    const origin = vetDataHostOrigin(onlyHost);
-    if (origin === null) {
-      console.log(
-        chalk.red(
-          `Error: ${clip(onlyHost, 100)} is not a data host this CLI sends your API key to.`,
-        ),
-      );
-      console.log(
-        chalk.dim(`  Allowed: ${allowedDataHosts().join(", ") || "none for the API in use"}`),
-      );
-      console.log(chalk.dim("  NEMAR_DATA_HOSTS adds https origins (for staging)."));
-      process.exit(1);
-    }
-    only = origin;
-    if (!isDataHostDatasetId(datasetId)) {
-      console.log(chalk.red(`Error: ${clip(datasetId, 40)} is not a dataset id on a data host.`));
-      console.log(chalk.dim("  A dataset id is two or three letters and six digits."));
-      process.exit(1);
-    }
-  }
-
-  const apiKey = getConfig().apiKey;
-  if (!apiKey) {
-    console.error(chalk.red("Error: Reading from a data host needs your NEMAR API key."));
-    console.error(chalk.dim("  Run 'nemar auth login' first."));
-    process.exit(1);
-  }
-  for (const entry of rejectedDataHostEntries()) {
-    console.log(
-      chalk.yellow(
-        `  Ignoring NEMAR_DATA_HOSTS entry ${clip(entry, 60)}: not an https origin, or a production host while the API is not production.`,
+): Promise<void> {
+  const origin = vetDataHostOrigin(backend.origin);
+  const template = backend.descriptor.routes.git;
+  const path = template && expandBackendRoute(template, { id: datasetId });
+  if (origin === null || !path) {
+    reportBackendError(
+      new BackendError(
+        `The backend ${backendLabel(backend)} at ${backend.origin} serves no git repositories, so a dataset cannot be cloned from it.`,
       ),
     );
+    process.exit(1);
   }
-
-  const spinner = ora(`Looking for ${datasetId} on ${only ?? "NEMAR data hosts"}...`).start();
-  const lookup: DataHostLookup = await findDatasetOnDataHosts(
-    datasetId,
-    apiKey,
-    only ? [only] : allowedDataHosts(),
-  );
-  if (!lookup.found) {
-    spinner.stop();
-    for (const host of lookup.refused) {
-      console.error(chalk.yellow(`  ${host} did not accept your API key. Run 'nemar auth login'.`));
-    }
-    for (const { origin, detail } of lookup.unreachable) {
-      console.error(chalk.yellow(`  Could not get an answer from ${origin} (${detail}).`));
-    }
-    if (only) console.error(chalk.red(`Error: Dataset ${datasetId} not found on ${only}`));
-    return false;
-  }
-  const { origin, name } = lookup.found;
-  spinner.succeed(`Found: ${name ? clip(name, 100) : datasetId} (${origin})`);
 
   const outputPath = resolve(options.output || datasetId);
   if (existsSync(outputPath)) {
@@ -6088,7 +6044,7 @@ async function cloneViaDataHost(
   }
 
   const cloneSpinner = ora("Cloning dataset...").start();
-  const result = await cloneFromDataHost(lookup.found.origin, datasetId, outputPath, helper);
+  const result = await cloneFromDataHost(origin, path, outputPath, helper);
   if (!result.success) {
     cloneSpinner.fail("Clone failed");
     console.log(chalk.red(`  ${result.error}`));
@@ -6123,7 +6079,6 @@ async function cloneViaDataHost(
   console.log(chalk.dim("Data files are not downloaded yet. To get them:"));
   console.log(chalk.dim(`  cd ${outputPath}`));
   console.log(chalk.dim("  nemar dataset get"));
-  return true;
 }
 
 // Clone command
@@ -6133,8 +6088,8 @@ datasetCommand
   .argument("<dataset-id>", "Dataset ID (e.g., nm000104)")
   .option("-o, --output <path>", "Output directory (default: ./<dataset-id>)")
   .option(
-    "--host <origin>",
-    "Read the dataset from this authenticated NEMAR data host (must be on the CLI's list)",
+    "--backend <name-or-origin>",
+    "Read the dataset from this backend only (see 'nemar backend list')",
   )
   .addHelpText(
     "after",
@@ -6146,16 +6101,18 @@ Description:
   Private datasets require authentication (nemar auth login) and are
   only accessible to the owner or designated collaborators.
 
-  A dataset that NEMAR's main service does not list may be held on an
-  authenticated NEMAR data host. If you are signed in (nemar auth login; a
-  signed-out run never asks a data host), the CLI then asks each data host
-  on its list whether you can read the dataset, and clones it from the
-  first that says yes (--host asks one host only, and needs you signed in
-  too). If the main service itself fails, no data host is asked. The CLI sends
-  your API key to listed data hosts only, through a git credential helper
-  set for that host in the clone (the key itself is never stored in the
-  clone), and fetches data files with the git-annex-remote-nemar special
-  remote. NEMAR_DATA_HOSTS adds https origins to the list, for staging.
+  A dataset may also be held by an authenticated NEMAR data host. Each
+  backend says which dataset ids may be its own (see 'nemar backend list'
+  and 'nemar backend show'). An id that may be the NEMAR API's is looked up
+  there. Any other is looked up on the data hosts of the CLI's list that it
+  fits, in order, if you are signed in (nemar auth login; a signed-out run
+  never asks a data host). --backend asks one backend only.
+
+  The CLI sends your API key only to backends on its list, through a git
+  credential helper set for that host in the clone (the key itself is never
+  stored in the clone), and fetches data files with the
+  git-annex-remote-nemar special remote. NEMAR_DATA_HOSTS adds https origins
+  to the list, for staging.
 
 Requirements:
   - git-annex installed
@@ -6164,7 +6121,7 @@ Requirements:
 Examples:
   $ nemar dataset clone nm000104
   $ nemar dataset clone nm000104 -o ./my-dataset
-  $ nemar dataset clone np000001 --host https://<data host>`,
+  $ nemar dataset clone <dataset-id> --backend https://<data host>`,
   )
   .action(async (datasetId, options) => {
     // Check required tools first
@@ -6182,19 +6139,32 @@ Examples:
     }
     spinner.succeed("Prerequisites OK");
 
-    // `--host` names one data host and skips the main service.
-    if (options.host) {
-      const handled = await cloneViaDataHost(datasetId, options, options.host);
-      if (!handled) process.exit(1);
+    // Which backend holds it, then, for the NEMAR API's datasets, the repository's address.
+    warnRejectedDataHosts();
+    spinner = ora(`Resolving dataset ${datasetId}...`).start();
+    let home: DatasetHome;
+    try {
+      home = await resolveDataset(datasetId, { backend: options.backend });
+    } catch (error) {
+      if (!(error instanceof BackendError)) throw error;
+      spinner.fail(`Could not resolve ${clip(datasetId, 40)}`);
+      reportBackendError(error);
+      process.exit(1);
+    }
+    if (home.proven && !home.backend.api) {
+      spinner.succeed(
+        `Found: ${datasetId} on ${backendLabel(home.backend)} (${home.backend.origin})`,
+      );
+      await cloneFromBackend(home.backend, datasetId, options);
       return;
     }
 
-    // Resolve dataset ID to repo URL
-    spinner = ora(`Resolving dataset ${datasetId}...`).start();
     let repoUrl: string;
     let datasetVisibility: string;
     try {
-      const dataset = await getDataset(datasetId);
+      const dataset = home.proven
+        ? validateDataset(resolveJsonPointer(home.item, "/dataset") ?? {})
+        : await getDataset(datasetId);
       if (!dataset.github_repo || !/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(dataset.github_repo)) {
         spinner.fail("Dataset has no valid GitHub repository");
         console.log(chalk.red(`  Received: ${dataset.github_repo || "(empty)"}`));
@@ -6202,17 +6172,13 @@ Examples:
       }
       repoUrl = `https://github.com/${dataset.github_repo}.git`;
       datasetVisibility = dataset.visibility;
-      spinner.succeed(`Found: ${dataset.name}`);
+      spinner.succeed(`Found: ${plain(dataset.name)}`);
     } catch (error) {
       if (error instanceof ApiError && (error.statusCode === 404 || error.statusCode === 400)) {
-        // Not one the main service knows: it may be held on an authenticated data host.
-        if (isDataHostDatasetId(datasetId) && isAuthenticated()) {
-          spinner.stop();
-          if (await cloneViaDataHost(datasetId, options)) return;
-        }
         spinner.fail(`Dataset ${datasetId} not found`);
         console.log(chalk.red(`Error: Dataset ${datasetId} not found`));
         console.log(chalk.dim(`  ${error.message}`));
+        printOnlyApiAsked(home);
       } else if (
         error instanceof ApiError &&
         (error.statusCode === 401 || error.statusCode === 403)
@@ -6223,12 +6189,12 @@ Examples:
       } else if (error instanceof ApiError) {
         spinner.fail("Failed to resolve dataset");
         console.log(chalk.red(`Error: ${error.message}`));
-        printNoDataHostFallback(datasetId);
+        printOnlyApiAsked(home);
       } else {
         spinner.fail("Failed to resolve dataset");
         const msg = error instanceof Error ? error.message : String(error);
         console.log(chalk.red(`Error: ${msg}`));
-        printNoDataHostFallback(datasetId);
+        printOnlyApiAsked(home);
       }
       process.exit(1);
     }
@@ -6371,6 +6337,14 @@ Examples:
       if (!isAuthenticated()) {
         console.error(chalk.red("Error: This dataset is on an authenticated data host."));
         console.error(chalk.dim("Run 'nemar auth login' first."));
+        process.exit(1);
+      }
+      try {
+        // The special remote sends the key: whether this backend takes one is its descriptor's say.
+        requireUsable(await selectBackend(dataHostClone));
+      } catch (error) {
+        if (!(error instanceof BackendError)) throw error;
+        reportBackendError(error);
         process.exit(1);
       }
       if (!(await declaresNemarRemote(cwd))) {

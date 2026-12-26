@@ -295,7 +295,7 @@ nemar auth mail                # Show or change which mail NEMAR sends you (set 
 nemar dataset validate <path>  # Validate BIDS dataset
 nemar dataset upload <path>    # Upload new dataset
 nemar dataset download <id>    # Download dataset (with data)
-nemar dataset clone <id>       # Clone metadata only (--host <origin> for an authenticated data host)
+nemar dataset clone <id>       # Clone metadata only (--backend <name or origin> to read from one backend, see 'nemar backend list')
 nemar dataset get [files]      # Download annexed data files (--all includes historical versions)
 nemar dataset drop [files]     # Free local copies of data
 nemar dataset list             # List all datasets (--mine for own)

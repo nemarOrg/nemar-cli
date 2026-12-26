@@ -1,8 +1,9 @@
 /**
  * End to end, with real git and real git-annex: a dataset on an authenticated NEMAR data host
- * is cloned with `nemar dataset clone --host`, its data files are fetched with
+ * is found by what the backends say of themselves and cloned with `nemar dataset clone` (with
+ * `--backend` and without), its data files are fetched with
  * `nemar dataset get` through the `git-annex-remote-nemar` special remote, and `git annex fsck`
- * passes (ADR 0114).
+ * passes (ADR 0114, ADR 0197).
  *
  * The data host is a local stand-in (test/helpers/data-host-standin.ts): real HTTP on loopback,
  * smart-HTTP git served by `git http-backend` behind Basic authentication, objects behind a
@@ -30,7 +31,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { BACKEND_DESCRIPTOR_PATH } from "../shared/contract/backend";
 import { chmodTreeWritable } from "./helpers/annex-repo";
+import { NemarApiStandin } from "./helpers/backend-standins";
 import { DataHostStandin, patternBytes } from "./helpers/data-host-standin";
 import { type EgressSpy, startEgressSpy } from "./helpers/egress-spy";
 import { gitAnnexGate } from "./helpers/git-annex-gate";
@@ -69,8 +72,7 @@ describe.skipIf(!HAVE_GIT_ANNEX)("a dataset on an authenticated data host, end t
   let env: Record<string, string>;
   let host: DataHostStandin;
   let foreign: ReturnType<typeof Bun.serve>;
-  let api: ReturnType<typeof Bun.serve>;
-  let apiPaths: string[];
+  let api: NemarApiStandin;
   let spy: EgressSpy;
   let cloneResult: Run;
   let globalConfigPath: string;
@@ -139,20 +141,7 @@ describe.skipIf(!HAVE_GIT_ANNEX)("a dataset on an authenticated data host, end t
 
     // The CLI's own API (notices and the like) is somewhere else again, so nothing it is sent
     // can be mistaken for what the foreign host receives.
-    apiPaths = [];
-    api = Bun.serve({
-      port: 0,
-      hostname: "127.0.0.1",
-      fetch: (req) => {
-        const path = new URL(req.url).pathname;
-        apiPaths.push(path);
-        // The main service does not know this dataset: it is not one of its ids.
-        if (path.startsWith("/datasets/")) {
-          return Response.json({ error: "Dataset not found" }, { status: 404 });
-        }
-        return new Response('{"notices":[]}', { headers: { "Content-Type": "application/json" } });
-      },
-    });
+    api = new NemarApiStandin();
 
     // The repository on the data host: real annexed files, the special remote declared in
     // the git-annex branch, and a web URL on the foreign host for one more key.
@@ -161,7 +150,7 @@ describe.skipIf(!HAVE_GIT_ANNEX)("a dataset on an authenticated data host, end t
     mkdirSync(source);
     mkdirSync(gitRoot);
 
-    configDir = makeConfigDir(API_KEY, `http://127.0.0.1:${api.port}`);
+    configDir = makeConfigDir(API_KEY, api.origin);
     trapLog = join(root, "global-helper.log");
     const trap = join(root, "global-helper.sh");
     writeFileSync(trap, `#!/bin/sh\n{ echo "$1"; cat; } >> ${JSON.stringify(trapLog)}\n`);
@@ -261,7 +250,7 @@ describe.skipIf(!HAVE_GIT_ANNEX)("a dataset on an authenticated data host, end t
 
     clone = join(root, "clone");
     // Every test below starts from this clone, so each can run on its own.
-    cloneResult = await cli(["dataset", "clone", DATASET, "--host", host.origin, "-o", clone]);
+    cloneResult = await cli(["dataset", "clone", DATASET, "--backend", "host-b", "-o", clone]);
   }, 120_000);
 
   afterAll(() => {
@@ -270,7 +259,7 @@ describe.skipIf(!HAVE_GIT_ANNEX)("a dataset on an authenticated data host, end t
     spy?.stop();
     host?.stop();
     foreign?.stop(true);
-    api?.stop(true);
+    api?.stop();
     if (root) {
       try {
         chmodTreeWritable(root);
@@ -280,7 +269,7 @@ describe.skipIf(!HAVE_GIT_ANNEX)("a dataset on an authenticated data host, end t
     if (configDir) rmSync(configDir, { recursive: true, force: true });
   });
 
-  test("clone --host finds the dataset, clones over the credential helper and enables the special remote", async () => {
+  test("clone --backend finds the dataset, clones over the credential helper and enables the special remote", async () => {
     expect(cloneResult.code).toBe(0);
     expect(existsSync(join(clone, "README.txt"))).toBe(true);
     expect(readFileSync(join(clone, "README.txt"), "utf8")).toBe("A tracked text file.\n");
@@ -460,14 +449,14 @@ describe.skipIf(!HAVE_GIT_ANNEX)("a dataset on an authenticated data host, end t
     }
   });
 
-  test("without --host, an id the main service does not know is looked up on the data hosts", async () => {
-    const second = join(root, "clone-without-host");
-    apiPaths.length = 0;
+  test("without --backend, an id that cannot be the API's is cloned from the data host it fits", async () => {
+    const second = join(root, "clone-without-backend");
+    api.seen.length = 0;
     const result = await cli(["dataset", "clone", DATASET, "-o", second]);
     expect(result.code).toBe(0);
-    // The main service was asked first, and said it has no such dataset.
-    expect(apiPaths).toContain(`/datasets/${DATASET}`);
-    expect(result.stdout + result.stderr).toContain("Found: Fixture dataset");
+    // The API said which ids are its own, and was not asked about one that is not.
+    expect(api.paths).toEqual([BACKEND_DESCRIPTOR_PATH]);
+    expect(result.stdout + result.stderr).toContain(`Found: ${DATASET} on host-b (${host.origin})`);
     expect(readFileSync(join(second, "README.txt"), "utf8")).toBe("A tracked text file.\n");
     const remotes = await mustSh(
       ["git", "config", "--get-regexp", "^remote\\..*\\.annex-externaltype$"],
@@ -476,37 +465,37 @@ describe.skipIf(!HAVE_GIT_ANNEX)("a dataset on an authenticated data host, end t
     expect(remotes.stdout).toContain("nemar");
   });
 
-  test("an id that neither the main service nor any data host has is simply not found", async () => {
+  test("an id that no backend has is not cloned", async () => {
     const before = host.dataRequests("/api/datasets/").length;
-    const result = await cli(["dataset", "clone", "np000002", "-o", join(root, "absent")]);
+    const result = await cli(["dataset", "clone", "hb000002", "-o", join(root, "absent")]);
     expect(result.code).not.toBe(0);
-    expect(result.stdout + result.stderr).toContain("not found");
+    expect(result.stdout + result.stderr).toContain("No backend holds hb000002. Asked: host-b");
     expect(host.dataRequests("/api/datasets/").length).toBe(before + 1);
     expect(existsSync(join(root, "absent"))).toBe(false);
   });
 
-  test("an id that is not a data host id is never sent to a data host", async () => {
-    const before = host.dataSeen.length;
+  test("an id that fits no backend is never sent to a data host", async () => {
+    const before = host.dataRequests("/api/").length;
     const result = await cli(["dataset", "clone", "not-a-dataset-id", "-o", join(root, "bad-id")]);
     expect(result.code).not.toBe(0);
-    expect(host.dataSeen.length).toBe(before);
+    expect(host.dataRequests("/api/").length).toBe(before);
   });
 
   test("a clone of a dataset the host does not have, or a refused key, is not cloned", async () => {
     const missing = await cli([
       "dataset",
       "clone",
-      "np000001",
-      "--host",
+      "hb000001",
+      "--backend",
       host.origin,
       "-o",
       join(root, "missing"),
     ]);
     expect(missing.code).not.toBe(0);
     expect(existsSync(join(root, "missing"))).toBe(false);
-    expect(missing.stdout + missing.stderr).toContain("not found");
+    expect(missing.stdout + missing.stderr).toContain("No backend holds hb000001.");
 
-    const wrongKeyDir = makeConfigDir(fakeApiKey(), `http://127.0.0.1:${api.port}`);
+    const wrongKeyDir = makeConfigDir(fakeApiKey(), api.origin);
     try {
       const refused = await run(
         [
@@ -516,7 +505,7 @@ describe.skipIf(!HAVE_GIT_ANNEX)("a dataset on an authenticated data host, end t
           "dataset",
           "clone",
           DATASET,
-          "--host",
+          "--backend",
           host.origin,
           "-o",
           join(root, "refused"),
@@ -531,7 +520,7 @@ describe.skipIf(!HAVE_GIT_ANNEX)("a dataset on an authenticated data host, end t
     }
   });
 
-  test("--host names only a host on the CLI's list: any other is refused before a request", async () => {
+  test("--backend names only an origin on the CLI's list: any other is refused before a request", async () => {
     const before = host.dataSeen.length;
     for (const refusedHost of [
       "https://evil.example",
@@ -542,13 +531,13 @@ describe.skipIf(!HAVE_GIT_ANNEX)("a dataset on an authenticated data host, end t
         "dataset",
         "clone",
         DATASET,
-        "--host",
+        "--backend",
         refusedHost,
         "-o",
         join(root, "nope"),
       ]);
       expect([refusedHost, result.code === 0]).toEqual([refusedHost, false]);
-      expect(result.stdout + result.stderr).toContain("not a data host");
+      expect(result.stdout + result.stderr).toContain("is not a backend of this CLI");
     }
     expect(host.dataSeen.length).toBe(before);
     expect(existsSync(join(root, "nope"))).toBe(false);
