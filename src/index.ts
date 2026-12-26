@@ -34,6 +34,8 @@ import { createDownloadCommand, createUploadCommand, datasetCommand } from "./co
 import { derivativesCommand } from "./commands/derivatives.js";
 import { doctorCommand } from "./commands/doctor.js";
 import { engineCommand } from "./commands/engine.js";
+import { grantCommand } from "./commands/grant.js";
+import { groupCommand } from "./commands/group.js";
 import { sandboxCommand } from "./commands/sandbox.js";
 import { zarrCommand } from "./commands/zarr.js";
 import { IS_DEV_BUILD } from "./lib/api/client.js";
@@ -227,6 +229,8 @@ Support:
 program.addCommand(authCommand);
 program.addCommand(datasetCommand);
 program.addCommand(backendCommand);
+program.addCommand(groupCommand);
+program.addCommand(grantCommand);
 program.addCommand(sandboxCommand);
 program.addCommand(computeCommand);
 program.addCommand(adminCommand);

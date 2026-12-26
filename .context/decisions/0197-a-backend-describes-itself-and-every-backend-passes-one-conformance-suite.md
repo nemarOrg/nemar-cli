@@ -19,7 +19,7 @@ A third backend, or a new capability of one of the two, would be another special
 ## Decision
 
 1. **A backend describes itself at `GET /.well-known/nemar-backend`, on its own origin.**
-   The answer is a descriptor of the contract `nemar-backend`, version 1.0.0: its name and version, its OpenAPI document, the credentials it takes, which dataset ids may be its own, its capabilities, and the path of each route a client needs.
+   The answer is a descriptor of the contract `nemar-backend` (version 1.0.0 with this decision; `BACKEND_CONTRACT_VERSION` in the module is the current one): its name and version, its OpenAPI document, the credentials it takes, which dataset ids may be its own, its capabilities, and the path of each route a client needs.
    `shared/contract/backend.ts` is the contract: its text, its types and the parser a client reads by.
    It imports nothing, so a backend in another repository copies it byte for byte.
    `shared/contract/backend-descriptor.schema.json` judges a descriptor for a third party's validator; the module names the three places where the two differ.
@@ -47,7 +47,7 @@ A third backend, or a new capability of one of the two, would be another special
 5. **Every backend passes one conformance suite, and declares a capability only when the suite has cases for it.**
    The suite of a contract version lives beside the contract and is copied with it, as the Zarr suite is (ADR 0124, decision 3).
    nemar-api declares `catalog` and `manifest` and nothing else: it serves no git and no object by its key on its own origin.
-   The `git`, `objects` and `files` cases are therefore defined by the authenticated data host's conformance, and nemar-api passes them by not declaring them.
+   The `git`, `objects`, `files`, `groups` and `grants` cases are therefore defined by the authenticated data host's conformance, and nemar-api passes them by not declaring them.
    The contract states every rule the suite enforces: a case asks for nothing that `backend.ts` does not say, so a rule changes there first.
 6. **`agreements` is a slot, empty on every backend until an agreement exists.**
    It will list the agreements a read requires, for data use agreements, which open data may carry too.
