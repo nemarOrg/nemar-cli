@@ -32,6 +32,10 @@
  * `beat("<id>", () => job(env)).then(...).catch(...)`, never `beat("<id>", () => job(env).catch(...))`,
  * whose `.catch` would turn every failure into `ok`.
  *
+ * MAINTENANCE. While MAINTENANCE_MODE is on, a job that is not in `MAINTENANCE_JOBS` does not run: `beat`
+ * logs one line and rejects with `MaintenanceSkip`, which the call site's own `.catch` logs as well, and
+ * the job's ledger row keeps its last real run.
+ *
  * HANDLED. `beat` chains the ledger write onto the job's promise, which marks that promise handled: a
  * beat-wrapped job with no `.catch` of its own no longer raises an unhandled rejection, and its failure
  * is seen only in the ledger (`failed`, its class name) and the tick's `jobs_failed`.
@@ -47,8 +51,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { currentD1Counts, trackD1 } from "../lib/d1-guard";
 import { toSqlDatetime } from "../lib/sql-time";
+import { maintenanceRefuses } from "../middleware/maintenance";
 import type { NonFetchHandlers } from "../middleware/server-errors";
 import type { Bindings } from "../types/bindings";
+import { MAINTENANCE_JOBS } from "./cron-safety";
 import { type HeartbeatSource, triggerEntryFor } from "./heartbeat-registry";
 
 /**
@@ -215,12 +221,23 @@ interface TickState {
   now: () => Date;
   /** One per beat started in the tick: resolves to true when the job failed, once its row is written. */
   pending: Promise<boolean>[];
+  /** MAINTENANCE_MODE is on: only `MAINTENANCE_JOBS` run. */
+  maintenance: boolean;
 }
 
 const tick = new AsyncLocalStorage<TickState>();
 
 /** The work did not run; keep its previous ledger outcome and timestamps. */
 export const BEAT_SKIPPED: unique symbol = Symbol("beat-skipped");
+
+/** Why a job did not run while MAINTENANCE_MODE is on. No stack: a skip is not a fault. */
+export class MaintenanceSkip extends Error {
+  constructor(id: string) {
+    super(`${id} skipped: maintenance mode is on`);
+    this.name = "MaintenanceSkip";
+    this.stack = undefined;
+  }
+}
 
 function logLedgerFailure(subject: string, err: unknown): void {
   console.error(`[heartbeat] ledger write failed ${subject} error=${errorWord(err)}`);
@@ -266,6 +283,13 @@ export function beat<T>(id: string, work: () => T | Promise<T>): Promise<T> {
     } catch (err) {
       return Promise.reject(err);
     }
+  }
+  if (state.maintenance && !MAINTENANCE_JOBS.has(id)) {
+    console.log(`[maintenance] skipped job=${id}`);
+    const skipped = Promise.reject<T>(new MaintenanceSkip(id));
+    // Handled here, as every beat is: a call site with no `.catch` raises nothing.
+    skipped.catch(() => {});
+    return skipped;
   }
   const startedAt = ledgerTime(state.now());
   const { result, counts } = trackD1(work);
@@ -352,7 +376,12 @@ export function heartbeatHandlers<T extends NonFetchHandlers>(
     ...handlers,
     scheduled: async (event: ScheduledEvent, env: Bindings, ctx: ExecutionContext) => {
       const cron = cronOf(event);
-      const state: TickState = { db: env.DB, now, pending: [] };
+      const state: TickState = {
+        db: env.DB,
+        now,
+        pending: [],
+        maintenance: maintenanceRefuses(env.MAINTENANCE_MODE, "write"),
+      };
       // Sent, not awaited: the jobs start now whatever the ledger does.
       const started = startTick(state.db, cron, ledgerTime(now()));
       let thrown: { error: unknown } | null = null;
