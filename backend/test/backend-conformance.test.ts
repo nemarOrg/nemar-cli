@@ -1,26 +1,23 @@
 /**
  * nemar-api passes the backend conformance suite (ADR 0197): the whole suite, in process, through
  * `worker.fetch`, so the host fork, the routes and the global middleware are the production ones, over
- * a database with every migration and a loopback stand-in for S3 that holds a real dataset's manifest.
- * Nothing of nemar-api is replaced. The suite's own cases, each made to fail, are
+ * a database with every migration. A loopback stand-in for S3 holds a real dataset's manifest, and
+ * answers as the raw content host for the first file of it that git tracks, whose bytes are the ones its
+ * blob id names. Nothing of nemar-api is replaced. The suite's own cases, each made to fail, are
  * `test/backend-conformance.unit.test.ts`.
  *
- * No one dataset of nemar-api can be asked every case. Anyone may read a published one, so its `errors`
- * cases are skipped; the last test asks them of a pre-published one, with its owner's key and a
- * stranger's, whose manifest is a 404 for its owner too, as the data plane serves published datasets
- * only.
+ * The run is the command's own (`scripts/backend-conformance.ts`), with what it sends handed to the
+ * Worker. Anyone may read the published dataset, so the errors cases ask about a pre-published one, with
+ * its owner's key and a stranger's. The data plane serves published datasets only, to its owner as to
+ * anyone, so the cases that need that one's manifest are skipped: a refusal of everybody shows nothing.
  *
- * CI TIER: unit-pure. Offline: a local `Bun.serve` stand-in, no real S3.
+ * CI TIER: unit-pure. Offline: a local `Bun.serve` stand-in, no real S3 and no GitHub.
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-  type CaseResult,
-  type ConformanceCredential,
-  runBackendConformance,
-} from "../../shared/contract/backend-conformance/run";
+import { main } from "../../scripts/backend-conformance";
 import worker from "../src/index";
 import { ABSENT_DATASET_ID } from "../src/services/datasetId";
 import { resetManifestAnswerMemo } from "../src/services/manifest-source";
@@ -37,15 +34,14 @@ import { type S3ManifestStandin, startS3ManifestStandin } from "./helpers/s3-man
 
 const PUBLISHED = "nm000132";
 const PRE_PUBLISHED = "nm000200";
+const NO_VERSION = "nm000201";
 const MANIFEST = readFileSync(
   join(import.meta.dir, "fixtures/manifest-nm000132-v1.1.1.json"),
   "utf8",
 );
 
-const bearer = (key: string): ConformanceCredential => ({
-  header: "Authorization",
-  value: `Bearer ${key}`,
-});
+/** The first file git tracks in that manifest, and the bytes of the blob it names. */
+const TRACKED = { path: ".bidsignore", bytes: ".nemar/\n" };
 
 const ctx = {
   waitUntil: (p: Promise<unknown>) => {
@@ -60,16 +56,18 @@ let s3: S3ManifestStandin;
 beforeAll(() => {
   s3 = startS3ManifestStandin();
   s3.put(`/${PUBLISHED}/version/v1.1.1.json`, MANIFEST);
+  s3.put(`/nemarDatasets/${PUBLISHED}/v1.1.1/${TRACKED.path}`, TRACKED.bytes);
 });
 afterAll(() => s3.stop());
 
-function seed(id: string, visibility: "public" | "private", version: string): void {
+function seed(id: string, visibility: "public" | "private", version?: string): void {
   h.db
     .prepare(
       `INSERT INTO datasets (dataset_id, name, owner_user_id, status, visibility, is_sandbox)
        VALUES (?, ?, ?, 'active', ?, 0)`,
     )
     .run(id, `Dataset ${id}`, h.ids.owner, visibility);
+  if (version === undefined) return;
   h.db
     .prepare(
       "INSERT INTO dataset_versions (dataset_id, version, doi, provider) VALUES (?, ?, ?, 'ezid')",
@@ -86,9 +84,12 @@ beforeEach(async () => {
     AWS_REGION: "us-east-2",
     AWS_ACCESS_KEY_ID: "AKIATEST",
     AWS_SECRET_ACCESS_KEY: "secret",
+    GITHUB_RAW_BASE: s3.url,
+    GITHUB_ADMIN_PAT: "test-pat",
   } as Partial<Bindings>);
   seed(PUBLISHED, "public", "1.1.1");
   seed(PRE_PUBLISHED, "private", "1.0.0");
+  seed(NO_VERSION, "private");
 });
 
 interface Sent {
@@ -96,18 +97,18 @@ interface Sent {
   authorization: string | null;
 }
 
-/** One run against the Worker, and where each request went with which credential. */
-async function conform(target: {
-  dataset: string;
-  credential?: ConformanceCredential;
-  otherCredential?: ConformanceCredential;
-}): Promise<{ results: CaseResult[]; sent: Sent[] }> {
+/** One run of the command against the Worker: what it printed, and where each request went. */
+async function conform(
+  options: readonly string[],
+  env: Record<string, string>,
+): Promise<{ code: number; said: Record<string, string>; lines: string[]; sent: Sent[] }> {
   const sent: Sent[] = [];
-  const results = await runBackendConformance({
-    base: ISSUER,
-    unknown: ABSENT_DATASET_ID,
-    ...target,
-    fetch: async (request) => {
+  const lines: string[] = [];
+  const code = await main(
+    ["--base", ISSUER, "--dataset", PUBLISHED, "--unknown", ABSENT_DATASET_ID, ...options],
+    env,
+    (line) => lines.push(line),
+    async (request) => {
       sent.push({
         origin: new URL(request.url).origin,
         authorization: request.headers.get("Authorization"),
@@ -117,72 +118,106 @@ async function conform(target: {
       headers.set("X-Test-Bypass", BYPASS);
       return worker.fetch(new Request(request, { headers }), h.env, ctx);
     },
-  });
-  for (const { id, detail } of results) {
-    for (const key of [OWNER_KEY, MEMBER_KEY]) expect(detail, id).not.toContain(key);
-    expect(detail, id).not.toMatch(/https?:|\?/);
+  );
+  for (const line of lines) {
+    for (const key of [OWNER_KEY, MEMBER_KEY]) expect(line).not.toContain(key);
+    expect(line).not.toMatch(/https?:|\?/);
   }
-  return { results, sent };
+  const results = lines.flatMap((line) => {
+    const [, outcome, id, detail] =
+      /^(pass|fail|skipped) +([a-z]+\.[a-z-]+) +(.*)$/.exec(line) ?? [];
+    return id === undefined ? [] : [[id, `${outcome}: ${detail}`]];
+  });
+  return { code, said: Object.fromEntries(results), lines, sent };
 }
 
-const outcomes = (results: readonly CaseResult[]) =>
-  Object.fromEntries(results.map(({ id, outcome, detail }) => [id, `${outcome}: ${detail}`]));
-
-const NEEDS_OTHER = "skipped: needs another account's credential";
+const BOTH = { NEMAR_CONFORMANCE_KEY: OWNER_KEY, NEMAR_CONFORMANCE_OTHER_KEY: MEMBER_KEY };
+const REFUSED = "to its reader too, so another's refusal shows nothing";
 
 describe("nemar-api passes the suite of the contract it declares", () => {
-  test("every case of a published dataset passes, but those that need a dataset not everyone may read", async () => {
-    const { results } = await conform({ dataset: PUBLISHED, credential: bearer(OWNER_KEY) });
-    expect(outcomes(results)).toEqual({
+  test("one run passes every case or says why it shows nothing, and exits 0", async () => {
+    const { code, said, lines } = await conform(["--restricted", PRE_PUBLISHED], BOTH);
+    expect(said).toEqual({
       "descriptor.answers": "pass: 200",
       "descriptor.parses": "pass: a client reads it",
       "descriptor.version": "pass: 1.0.0",
-      "descriptor.words": "pass: every word is the contract's",
+      "descriptor.words": "pass: every key and word is the contract's",
       "descriptor.capabilities": "pass: 2 declared, each with cases",
       "descriptor.paths": "pass: no absolute address",
       "descriptor.headers": "pass: Cache-Control, X-Nemar-Api-Version",
+      "descriptor.head": "pass: 200",
       "descriptor.open": "pass: the same bytes with a credential",
-      "catalog.ids": "pass: datasets.ids matches both",
-      // The owner's key: the pre-published dataset is in the list too.
-      "catalog.list": "pass: 200, 2 entries",
+      "descriptor.openapi": "pass: 200",
+      "catalog.ids": "pass: datasets.ids matches each",
+      // The owner's key: the pre-published datasets are in the list too.
+      "catalog.list": "pass: 200, 3 entries",
+      "catalog.paging": "pass: 1 entries, then 1 others",
       "catalog.item": "pass: 200",
       "catalog.unknown": "pass: 404",
       "manifest.entries": `pass: 200, ${Object.keys(JSON.parse(MANIFEST).files).length} entries`,
       "manifest.git-tracked": "pass: 200",
+      "manifest.git-tracked-read": "pass: 200, as many bytes as size",
       "manifest.annexed": "pass: 200",
-      "errors.item": NEEDS_OTHER,
-      "errors.manifest": NEEDS_OTHER,
+      "errors.list": "pass: not in the list of another account, not in the list of no credential",
+      "errors.item": "pass: 404 to another account, 404 to no credential",
+      "errors.manifest": `skipped: 404 at manifest ${REFUSED}`,
+      "errors.git-tracked": `skipped: 404 at manifest of restricted ${REFUSED}`,
+      "errors.annexed": `skipped: 404 at manifest of restricted ${REFUSED}`,
     });
-  });
-
-  test("a reader with no key gets the same, but for the one case that compares the two", async () => {
-    const { results } = await conform({ dataset: PUBLISHED });
-    const notPassed = results.filter(({ outcome }) => outcome !== "pass").map(({ id }) => id);
-    expect(notPassed).toEqual(["descriptor.open", "errors.item", "errors.manifest"]);
-    expect(results.filter(({ outcome }) => outcome === "fail")).toEqual([]);
-  });
-
-  test("the key goes to the API's origin alone, though every file's address is the data host's", async () => {
-    const { sent } = await conform({ dataset: PUBLISHED, credential: bearer(OWNER_KEY) });
-    const byOrigin = (origin: string) => sent.filter((request) => request.origin === origin);
-    expect(byOrigin("https://data.nemar.org").map((request) => request.authorization)).toEqual([
-      null,
-      null,
+    expect(lines.slice(-2)).toEqual([
+      "access control was tested in part: 3 of 5 errors cases were skipped",
+      "21 passed, 0 failed, 3 skipped",
     ]);
-    expect(byOrigin(ISSUER).length).toBe(sent.length - 2);
-    expect(byOrigin(ISSUER).some((request) => request.authorization !== null)).toBe(true);
+    expect(code).toBe(0);
   });
 
-  test("a stranger's answers for a pre-published dataset are those for one that is not there", async () => {
-    const { results } = await conform({
-      dataset: PRE_PUBLISHED,
-      credential: bearer(OWNER_KEY),
-      otherCredential: bearer(MEMBER_KEY),
-    });
-    const said = outcomes(results);
-    expect(said["catalog.item"]).toBe("pass: 200");
-    expect(said["manifest.entries"]).toBe("fail: 404 at manifest, not 200");
-    expect(said["errors.item"]).toBe("pass: 404 for both");
-    expect(said["errors.manifest"]).toBe("pass: 404 for both");
+  test("a pre-published dataset with no version has no manifest to refuse, and the rest holds", async () => {
+    const { code, said } = await conform(["--restricted", NO_VERSION], BOTH);
+    expect(said["errors.item"]).toBe("pass: 404 to another account, 404 to no credential");
+    for (const id of ["errors.manifest", "errors.git-tracked", "errors.annexed"]) {
+      expect(said[id]).toBe("skipped: restricted has no current state, so no manifest to refuse");
+    }
+    expect(code).toBe(0);
+  });
+
+  test("a reader with no key: nothing fails, and access control is said to be untested", async () => {
+    const { code, said, lines } = await conform([], {});
+    // One dataset is public here, and the page after it is empty, as an offset past the end is.
+    expect(said["catalog.paging"]).toBe("pass: 1 entries, then 0 others");
+    const notPassed = Object.keys(said).filter((id) => !said[id]?.startsWith("pass"));
+    expect(notPassed).toEqual([
+      "descriptor.open",
+      "errors.list",
+      "errors.item",
+      "errors.manifest",
+      "errors.git-tracked",
+      "errors.annexed",
+    ]);
+    expect(notPassed.filter((id) => !said[id]?.startsWith("skipped"))).toEqual([]);
+    expect(lines.at(-2)).toStartWith("access control was NOT tested");
+    expect(code).toBe(0);
+  });
+
+  test("a published dataset is no restricted one: the errors cases say who may read it", async () => {
+    const { code, said } = await conform([], BOTH);
+    expect(said["errors.list"]).toBe("fail: catalog_list with another account holds restricted");
+    expect(said["errors.item"]).toBe(
+      "fail: 200 at GET catalog_item with another account, which is no refusal",
+    );
+    expect(code).toBe(1);
+  });
+
+  test("the keys go to the API's origin alone, though every file's address is the data host's", async () => {
+    const { sent } = await conform(["--restricted", PRE_PUBLISHED], BOTH);
+    const sentTo = (origin: string) =>
+      new Set(
+        sent.filter((one) => one.origin === origin).map(({ authorization }) => authorization),
+      );
+    expect(new Set(sent.map(({ origin }) => origin))).toEqual(
+      new Set([ISSUER, "https://data.nemar.org"]),
+    );
+    expect(sentTo("https://data.nemar.org")).toEqual(new Set([null]));
+    // It serves no git, so no key is sent as git sends it.
+    expect(sentTo(ISSUER)).toEqual(new Set([null, `Bearer ${OWNER_KEY}`, `Bearer ${MEMBER_KEY}`]));
   });
 });
