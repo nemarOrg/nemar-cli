@@ -626,7 +626,7 @@ export type StoreHash =
 /** The bytes one ranged read of an R2 object takes when it is hashed. */
 export const HASH_CHUNK_BYTES = 16 * 1024 * 1024;
 
-/** The most one checked read may take in all, in request limits: five minutes, so 64 MiB passes at 0.25 MB a second. */
+/** The most one checked read may take in all, in request limits: five minutes, so 128 MiB passes at 0.45 MB a second. */
 const CHECKED_READ_LIMITS = 5;
 
 /**
@@ -660,9 +660,13 @@ function readLimit(limits?: number): { signal: AbortSignal; arrived(): void; end
  * tests use, and a ranged read is the same bytes; the records bucket holds only a job's small runner file). A
  * refusal other than an absence throws, and so does a signed GET from which nothing arrives for
  * `DERIVATIVE_REQUEST_TIMEOUT_MS`: the limit is on the wait for the next bytes and not on the whole read, because the
- * file may be a gigabyte.
+ * file may be a gigabyte. `arrived` is told of the bytes of each piece as it comes, a read that fails included.
  */
-export async function hashStoreObject(env: StoreEnv, ref: StoreRef): Promise<StoreHash> {
+export async function hashStoreObject(
+  env: StoreEnv,
+  ref: StoreRef,
+  arrived: (bytes: number) => void = () => undefined,
+): Promise<StoreHash> {
   if (ref.store !== "public") {
     const bucket = storeBucket(env, ref.store);
     if (bucket === null) return { kind: "later" };
@@ -676,6 +680,7 @@ export async function hashStoreObject(env: StoreEnv, ref: StoreRef): Promise<Sto
       if (part === null) return { kind: "absent" };
       const bytes = new Uint8Array(await part.arrayBuffer());
       size += bytes.byteLength;
+      arrived(bytes.byteLength);
       hash.update(bytes);
     }
     return { kind: "ok", size, sha256: hash.digest("hex") };
@@ -702,6 +707,7 @@ export async function hashStoreObject(env: StoreEnv, ref: StoreRef): Promise<Sto
         if (done) break;
         limit.arrived();
         size += value.byteLength;
+        arrived(value.byteLength);
         hash.update(value);
       }
     }
@@ -729,12 +735,13 @@ export type PublicTextRead =
  * arrives for `DERIVATIVE_REQUEST_TIMEOUT_MS`, or once it has taken `CHECKED_READ_LIMITS` times that in all.
  * A refusal other than an absence, a body cut short of the length S3 stated (the runtime's own error), and a read
  * that is abandoned throw: nothing is known of the file, and the caller tries again. A body of another size than
- * expected is not read to its end.
+ * expected is not read to its end. `arrived` is told of the bytes of each piece as it comes.
  */
 export async function checkPublicText(
   env: StoreEnv,
   ref: StoreRef,
   expected: { size: number; sha256: string },
+  arrived: (bytes: number) => void = () => undefined,
 ): Promise<PublicTextRead> {
   if (ref.store !== "public" || !/\.(json|tsv)$/.test(ref.key)) {
     throw new RangeError("not a public text file");
@@ -771,6 +778,7 @@ export async function checkPublicText(
         if (done) break;
         limit.arrived();
         size += value.byteLength;
+        arrived(value.byteLength);
         if (size > expected.size) {
           await reader.cancel().catch(() => undefined);
           return { kind: "mismatch" };

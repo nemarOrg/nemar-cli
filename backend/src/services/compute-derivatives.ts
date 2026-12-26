@@ -160,8 +160,10 @@ import {
   TABLE_READ_MAX_BYTES,
 } from "./compute-derivative-constants.js";
 import {
+  DIRECT_CHECK_BYTES_PER_PASS,
+  type DirectReads,
+  countDirectReads,
   directGroupEnd,
-  directReadBytes,
   findDirectFacts,
   verifyDirectGroup,
 } from "./compute-direct-verify.js";
@@ -1661,8 +1663,8 @@ interface Budgets {
    * subrequests an object is counted at (`derivativeTickWorstCase`).
    */
   retries: Budget;
-  /** The bytes a pass reads to hash a direct row's files (`DIRECT_HASH_BYTES_PER_PASS` unless a caller says). */
-  hashBytes: number;
+  /** What the pass has read of its direct rows' files, and the most it may, all rows together. */
+  reads: DirectReads;
   deletes: Budget;
   /**
    * What a row that fails during the pass cleans: every failed or expired row with objects left (`all`, the
@@ -2335,7 +2337,10 @@ async function copyRow(
 
 // --- Storing a row whose product went direct (card D2) ---------------------------------------------------------
 
-/** The bytes one pass hashes at most (card D2 decision 7); a larger file is hashed alone, in a pass of its own. */
+/**
+ * The bytes one pass reads of its direct rows' files at most (card D2 decision 7), all rows together; a larger file is
+ * the only one its pass reads. The public text among them has a smaller limit (`DIRECT_CHECK_BYTES_PER_PASS`).
+ */
 export const DIRECT_HASH_BYTES_PER_PASS = 256 * 1024 * 1024;
 
 /**
@@ -2457,7 +2462,7 @@ async function dropProductList(stores: Stores, row: CopyingRow): Promise<void> {
  * At its first turn (`copied = 0`) its public folder and records prefix together must list exactly the manifest's
  * product files at their sizes; then the files, in manifest order from `copied`, are verified in groups
  * (`verifyDirectGroup` in `compute-direct-verify.ts`, which says how each kind of file is checked), one object unit of
- * the budget a file and at most `Budgets.hashBytes` a turn, and each group's verified files are counted in one
+ * the budget a file and no more bytes than the pass has left (`Budgets.reads`), and each group's verified files are counted in one
  * statement. When every file holds, the full `derivative.json` goes to the records prefix and the public one to the
  * folder, and the row is stored. A difference fails the row `upload_mismatch` with `copied = 0` (the cleanup never selects it; its objects
  * are the orphan sweep's, card D4). A runner fact fails it `runner_facts_public` with its count of objects left
@@ -2526,16 +2531,16 @@ async function storeDirectRow(
     }
   }
 
-  let read = 0;
   let progressed = false;
-  const verifying = { env: stores.env, row, files, checked, retries: budgets.retries };
+  const { retries, reads } = budgets;
+  const verifying = { env: stores.env, row, files, checked, retries, reads };
   while (copied < files.length && budgets.copies.left > 0) {
-    // A file over the pass's read budget is read alone, in a pass of its own.
+    // A file that the pass has no bytes left for waits for one that has, where its row comes before others that read.
     const most = row.attempts > 0 && !progressed ? 1 : budgets.copies.left;
-    const end = directGroupEnd(files, copied, most, read, budgets.hashBytes);
+    const end = directGroupEnd(files, copied, most, reads, checked);
     if (end === copied) break;
     budgets.copies.left -= end - copied;
-    read += directReadBytes(files.slice(copied, end));
+    countDirectReads(reads, files.slice(copied, end), checked);
     const verdict = await verifyDirectGroup(verifying, copied, end);
     if (verdict.kind === "facts") {
       return failRunnerFacts(stores, db, row, verdict.count, budgets, counts);
@@ -2555,7 +2560,7 @@ async function storeDirectRow(
     if (verdict.unread !== null) {
       if (!(await unreadTurn(db, row, verdict.unread, progressed, counts))) return;
       // The row ends. A fact in a file nobody looked at must still delete the product now, not in the sweep's time.
-      const facts = await findDirectFacts(verifying, copied + 1, budgets.copies, budgets.hashBytes);
+      const facts = await findDirectFacts(verifying, copied + 1, budgets.copies);
       if (facts > 0) return failRunnerFacts(stores, db, row, facts, budgets, counts);
       return failDirectRow(db, row, "upload_mismatch", counts);
     }
@@ -2705,11 +2710,16 @@ export async function syncDerivatives(
     copies: { left: copies },
     copiesFull: copies,
     retries: { left: copies },
-    hashBytes: bounded(
-      options.maxHashBytes,
-      DIRECT_HASH_BYTES_PER_PASS,
-      DIRECT_HASH_BYTES_PER_PASS,
-    ),
+    reads: {
+      bytes: 0,
+      bytesMax: bounded(
+        options.maxHashBytes,
+        DIRECT_HASH_BYTES_PER_PASS,
+        DIRECT_HASH_BYTES_PER_PASS,
+      ),
+      text: 0,
+      textMax: DIRECT_CHECK_BYTES_PER_PASS,
+    },
     deletes: {
       left: bounded(
         options.maxDeletes,

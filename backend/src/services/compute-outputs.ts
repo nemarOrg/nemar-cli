@@ -347,7 +347,7 @@ async function decideProduct(
   if (!checksums && product.some((o) => isSignalFile(o.path))) return null;
   // The store reads a checked job's public text to check it, each file in one read, so each has a bound: the check's
   // own, since a file over it could only fail there. Their sum has none here: a pass of the store bounds what it reads
-  // (`DIRECT_HASH_BYTES_PER_PASS` a row's turn, and its files), and a large job takes more passes.
+  // (`DIRECT_CHECK_BYTES_PER_PASS`, and its files), and a large job takes more passes.
   if (
     rule === "checked" &&
     product.some((o) => {
