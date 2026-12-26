@@ -309,15 +309,53 @@ describe("nemar backend list", () => {
     expect(run.stderr).toContain("ECONNREFUSED");
   });
 
-  test("two backends of one name are refused in one sentence that names both origins", async () => {
+  test("two backends of one name both print, and the clash is reported with both origins", async () => {
     const first = dataHost();
     const second = dataHost();
-    const run = await backend(["list"], [first, second]);
+    for (const flags of [[], ["--json"]]) {
+      const run = await backend(["list", ...flags], [first, second]);
+      expect(run.code).toBe(1);
+      expect(run.stdout).toContain(api.origin);
+      expect(run.stdout).toContain(first.origin);
+      expect(run.stdout).toContain(second.origin);
+      expect(run.stderr).toContain(
+        `Two backends are called host-b, ${first.origin} and ${second.origin}, so this CLI uses neither by that name.`,
+      );
+      if (flags.length > 0) expect(JSON.parse(run.stdout)).toHaveLength(3);
+    }
+    const shown = await backend(["show", "host-b"], [first, second]);
+    expect(shown.code).toBe(1);
+    expect(shown.stdout).toBe("");
+    expect(shown.stderr).toContain("Two backends are called host-b");
+  });
+
+  test("an API that is also in NEMAR_DATA_HOSTS is one backend, the API", async () => {
+    const run = await backend(["list", "--json"], [api]);
+    expect(run.code).toBe(0);
+    expect(JSON.parse(run.stdout)).toMatchObject([{ name: "nemar", origin: api.origin }]);
+    expect(api.paths).toEqual([BACKEND_DESCRIPTOR_PATH]);
+  });
+
+  test("a backend that is too busy or failing is not said to have no descriptor", async () => {
+    const busy = [429, 503, 500].map((status) => dataHost(() => new Response("", { status })));
+    const run = await backend(["list"], busy);
     expect(run.code).toBe(1);
-    expect(run.stdout).toBe("");
-    expect(run.stderr).toContain(
-      `Two backends are called host-b, ${first.origin} and ${second.origin}, so this CLI uses neither by that name.`,
+    for (const [index, status] of [429, 503, 500].entries()) {
+      expect(run.stderr).toContain(
+        `at ${busy[index]?.origin} is unavailable: it did not give its descriptor (status ${status}).`,
+      );
+    }
+  });
+
+  test("a user name and password in a refused entry or name are not printed", async () => {
+    const run = await backend(
+      ["show", "https://me:s3cret@unlisted.example"],
+      [{ origin: "https://me:s3cret@listed.example" }],
     );
+    expect(run.code).toBe(1);
+    expect(run.stderr).toContain("https://***@unlisted.example is not a backend of this CLI");
+    expect(run.stderr).toContain("Ignoring NEMAR_DATA_HOSTS entry https://***@listed.example");
+    expect(run.out).not.toContain("s3cret");
   });
 
   test("a data host cannot take the API's name, even while the API gives none", async () => {
@@ -374,6 +412,17 @@ describe("nemar backend show", () => {
     const sent = hostDescriptor({ capabilities: ["catalog", "git", "objects", "manifest", "x"] });
     const run = await backend(["show", "host-b", "--json"], [dataHost(sent)]);
     expect(run.code).toBe(0);
+    expect(JSON.parse(run.stdout)).toEqual(sent);
+  });
+
+  test("--json escapes what a terminal would act on, and still parses to what was sent", async () => {
+    const sent = hostDescriptor({ note: "a\u009b31mb\u202ec\u200bd\u2028e\u{e0001}f\u001b[2J\n" });
+    const run = await backend(["show", "host-b", "--json"], [dataHost(sent)]);
+    expect(run.code).toBe(0);
+    expect(run.stdout).toContain(
+      "a\\u009b31mb\\u202ec\\u200bd\\u2028e\\udb40\\udc01f\\u001b[2J\\n",
+    );
+    expect(run.stdout.replaceAll("\n", "")).not.toMatch(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u);
     expect(JSON.parse(run.stdout)).toEqual(sent);
   });
 

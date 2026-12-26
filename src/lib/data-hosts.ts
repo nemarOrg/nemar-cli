@@ -136,12 +136,10 @@ export function isLoopbackHostname(hostname: string): boolean {
 }
 
 /**
- * The normalized origin of `value` when it is a bare origin a data host may have, else null.
- *
- * `https` always; `http` only for a loopback host. A path other than `/`, a query, a
- * fragment and embedded credentials make it null.
+ * `value` as a URL when it is a bare origin of any scheme, else null: a path other than `/`, a
+ * query, a fragment and embedded credentials make it null.
  */
-export function parseDataHostOrigin(value: string): string | null {
+export function parseBareOrigin(value: string): URL | null {
   const text = value.trim();
   if (text === "" || /[?#@]/.test(text)) return null;
   let url: URL;
@@ -150,8 +148,25 @@ export function parseDataHostOrigin(value: string): string | null {
   } catch {
     return null;
   }
-  if (url.username !== "" || url.password !== "") return null;
-  if (url.pathname !== "/") return null;
+  return url.username === "" && url.password === "" && url.pathname === "/" ? url : null;
+}
+
+/**
+ * `text` with any user name and password of the address it may be replaced by `***`, for a message
+ * that repeats what a person typed. Everything up to the last `@` goes, so that a password that
+ * holds a `/` or an `@` goes too.
+ */
+export function maskUserinfo(text: string): string {
+  return text.replace(/^(.*?:\/\/)?.*@/s, "$1***@");
+}
+
+/**
+ * The normalized origin of `value` when it is a bare origin a data host may have, else null:
+ * `https` always; `http` only for a loopback host.
+ */
+export function parseDataHostOrigin(value: string): string | null {
+  const url = parseBareOrigin(value);
+  if (url === null) return null;
   if (url.protocol === "https:") return url.origin;
   if (url.protocol === "http:" && isLoopbackHostname(url.hostname)) return url.origin;
   return null;

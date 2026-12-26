@@ -150,6 +150,8 @@ import {
   BackendError,
   type DatasetHome,
   type UsableBackend,
+  apiTakesKey,
+  askApi,
   backendLabel,
   requireUsable,
   resolveDataset,
@@ -5994,20 +5996,6 @@ Examples:
 datasetCommand.addCommand(publishCommand);
 
 /**
- * When the NEMAR API gave no descriptor, nothing says which dataset ids are its own, so it alone was
- * asked: a dataset it may hold must not be looked for elsewhere on a guess.
- */
-function printOnlyApiAsked(home: DatasetHome): void {
-  if (home.backend.refusal === null) return;
-  console.error(chalk.dim(`  ${home.backend.refusal.sentence}`));
-  console.error(
-    chalk.dim(
-      "  It did not say which dataset ids are its own, so no other backend was asked; --backend <name or origin> asks one.",
-    ),
-  );
-}
-
-/**
  * Clone a dataset from the authenticated NEMAR data host that holds it (ADR 0114), at the `git`
  * route of its descriptor. Exits non-zero when that fails.
  */
@@ -6143,15 +6131,17 @@ Examples:
     warnRejectedDataHosts();
     spinner = ora(`Resolving dataset ${datasetId}...`).start();
     let home: DatasetHome;
+    let item: unknown;
     try {
       home = await resolveDataset(datasetId, { backend: options.backend });
+      item = home.kind === "held" ? home.item : await askApi(datasetId, home);
     } catch (error) {
       if (!(error instanceof BackendError)) throw error;
       spinner.fail(`Could not resolve ${clip(datasetId, 40)}`);
       reportBackendError(error);
       process.exit(1);
     }
-    if (home.proven && !home.backend.api) {
+    if (home.kind === "held" && !home.backend.api) {
       spinner.succeed(
         `Found: ${datasetId} on ${backendLabel(home.backend)} (${home.backend.origin})`,
       );
@@ -6159,45 +6149,21 @@ Examples:
       return;
     }
 
-    let repoUrl: string;
-    let datasetVisibility: string;
+    let dataset: Dataset;
     try {
-      const dataset = home.proven
-        ? validateDataset(resolveJsonPointer(home.item, "/dataset") ?? {})
-        : await getDataset(datasetId);
-      if (!dataset.github_repo || !/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(dataset.github_repo)) {
-        spinner.fail("Dataset has no valid GitHub repository");
-        console.log(chalk.red(`  Received: ${dataset.github_repo || "(empty)"}`));
-        process.exit(1);
-      }
-      repoUrl = `https://github.com/${dataset.github_repo}.git`;
-      datasetVisibility = dataset.visibility;
-      spinner.succeed(`Found: ${plain(dataset.name)}`);
+      dataset = validateDataset(resolveJsonPointer(item, "/dataset"));
     } catch (error) {
-      if (error instanceof ApiError && (error.statusCode === 404 || error.statusCode === 400)) {
-        spinner.fail(`Dataset ${datasetId} not found`);
-        console.log(chalk.red(`Error: Dataset ${datasetId} not found`));
-        console.log(chalk.dim(`  ${error.message}`));
-        printOnlyApiAsked(home);
-      } else if (
-        error instanceof ApiError &&
-        (error.statusCode === 401 || error.statusCode === 403)
-      ) {
-        spinner.fail("Not authorized");
-        console.error(chalk.red(`Error: Not authorized to access dataset ${datasetId}`));
-        console.error(chalk.dim("  Run 'nemar auth login' to authenticate."));
-      } else if (error instanceof ApiError) {
-        spinner.fail("Failed to resolve dataset");
-        console.log(chalk.red(`Error: ${error.message}`));
-        printOnlyApiAsked(home);
-      } else {
-        spinner.fail("Failed to resolve dataset");
-        const msg = error instanceof Error ? error.message : String(error);
-        console.log(chalk.red(`Error: ${msg}`));
-        printOnlyApiAsked(home);
-      }
+      spinner.fail("Failed to resolve dataset");
+      console.log(chalk.red(`Error: ${plain(errorDetail(error))}`));
       process.exit(1);
     }
+    if (!dataset.github_repo || !/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(dataset.github_repo)) {
+      spinner.fail("Dataset has no valid GitHub repository");
+      console.log(chalk.red(`  Received: ${clip(plain(dataset.github_repo), 100) || "(empty)"}`));
+      process.exit(1);
+    }
+    const repoUrl = `https://github.com/${dataset.github_repo}.git`;
+    spinner.succeed(`Found: ${plain(dataset.name)}`);
 
     const outputPath = resolve(options.output || datasetId);
     if (existsSync(outputPath)) {
@@ -6205,8 +6171,11 @@ Examples:
       process.exit(1);
     }
 
-    // For private datasets, fetch temporary S3 download credentials.
-    const cloneAccess = await fetchPrivateDatasetCreds(datasetId, datasetVisibility);
+    // For private datasets, fetch temporary S3 download credentials, which are asked for with the
+    // API key: an API that says it takes none is not sent it here either.
+    const cloneAccess = apiTakesKey(home.kind === "held" ? home.backend : home.api)
+      ? await fetchPrivateDatasetCreds(datasetId, dataset.visibility)
+      : undefined;
     const cloneS3Creds = cloneAccess?.credentials;
 
     spinner = ora("Cloning dataset...").start();
@@ -6339,14 +6308,6 @@ Examples:
         console.error(chalk.dim("Run 'nemar auth login' first."));
         process.exit(1);
       }
-      try {
-        // The special remote sends the key: whether this backend takes one is its descriptor's say.
-        requireUsable(await selectBackend(dataHostClone));
-      } catch (error) {
-        if (!(error instanceof BackendError)) throw error;
-        reportBackendError(error);
-        process.exit(1);
-      }
       if (!(await declaresNemarRemote(cwd))) {
         console.log(
           chalk.yellow("This clone declares no data remote, so files cannot be fetched."),
@@ -6361,6 +6322,20 @@ Examples:
       if (!specialRemoteOnPath()) {
         console.log(chalk.red("Error: git-annex-remote-nemar is not on your PATH."));
         console.log(chalk.dim("  It is installed with the nemar CLI; check its bin directory."));
+        process.exit(1);
+      }
+      try {
+        // The special remote sends the key: whether this backend takes one is its descriptor's say.
+        const backend = await selectBackend(dataHostClone);
+        if (backend.refusal?.kind === "unavailable") {
+          // The clone holds all that a fetch needs, so it is tried as it would be without one.
+          console.error(chalk.yellow(`  ${backend.refusal.sentence}`));
+        } else {
+          requireUsable(backend);
+        }
+      } catch (error) {
+        if (!(error instanceof BackendError)) throw error;
+        reportBackendError(error);
         process.exit(1);
       }
     }

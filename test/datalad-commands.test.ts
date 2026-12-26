@@ -171,7 +171,7 @@ describe("datalad commands - clone errors", () => {
     expect(exitCode).toBe(1);
     // The second wording is the API client's, for an API whose descriptor could not be read.
     expect(`${stdout}\n${stderr}`).toMatch(
-      /No backend holds nm999999\. Asked: nemar|Dataset nm999999 not found/,
+      /No backend holds nm999999, or your account|The NEMAR API does not have nm999999/,
     );
   });
 

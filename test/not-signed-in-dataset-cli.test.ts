@@ -71,6 +71,7 @@ beforeAll(() => {
       if (path === PRIVATE_READ.slice("GET ".length)) {
         return Response.json({
           dataset: {
+            dataset_id: DATASET,
             name: "A private stand-in",
             github_repo: `nemarDatasets/${DATASET}`,
             visibility: "private",
@@ -268,7 +269,7 @@ describe.skipIf(!gitAnnexGate("test/not-signed-in-dataset-cli.test.ts"))(
     test("dataset clone of a dataset the service refuses", async () => {
       const out = join(scratch, "refused-out");
       const r = await run(["dataset", "clone", REFUSED, "-o", out], GIT_ENV, scratch);
-      expectOwnSentence(r, `Not authorized to access dataset ${REFUSED}`);
+      expectOwnSentence(r, "does not let you read this dataset (status 403).");
       expect(requests).toEqual([NOTICES_READ, DESCRIPTOR_READ, REFUSED_READ]);
     });
 
@@ -289,7 +290,7 @@ describe.skipIf(!gitAnnexGate("test/not-signed-in-dataset-cli.test.ts"))(
       signIn();
       for (const [item, sentence] of [
         [undefined, "did not accept your API key (status 401)."],
-        [() => Response.json({ error: "boom" }, { status: 500 }), "answered status 500."],
+        [() => Response.json({ error: "boom" }, { status: 500 }), "answered status 500: boom."],
       ] as const) {
         // The first one takes another key than the stored one.
         const apiKey = item === undefined ? fakeApiKey() : "not-a-real-key";

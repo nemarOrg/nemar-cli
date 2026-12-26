@@ -341,6 +341,20 @@ describe.skipIf(!HAVE_GIT_ANNEX)("a dataset on an authenticated data host, end t
     expect(whereis.stdout).toContain("nemar");
   });
 
+  test("get still fetches when the data host's descriptor cannot be read", async () => {
+    await mustSh(["git", "annex", "drop", "--force", "small.bin"], clone);
+    const described = host.descriptor;
+    host.descriptor = null;
+    try {
+      const result = await cli(["dataset", "get", "small.bin"], clone);
+      expect(result.stderr).toContain("is unavailable: it has no descriptor (status 404).");
+      expect(result.code).toBe(0);
+      expect(new Uint8Array(readFileSync(join(clone, "small.bin")))).toEqual(content.small);
+    } finally {
+      host.descriptor = described;
+    }
+  });
+
   test("get again finds everything present and makes no further object request", async () => {
     const before = host.dataRequests("/o/").length;
     const result = await cli(["dataset", "get", "small.bin", "big.bin"], clone);
@@ -469,7 +483,9 @@ describe.skipIf(!HAVE_GIT_ANNEX)("a dataset on an authenticated data host, end t
     const before = host.dataRequests("/api/datasets/").length;
     const result = await cli(["dataset", "clone", "hb000002", "-o", join(root, "absent")]);
     expect(result.code).not.toBe(0);
-    expect(result.stdout + result.stderr).toContain("No backend holds hb000002. Asked: host-b");
+    expect(result.stdout + result.stderr).toContain(
+      "No backend holds hb000002, or your account may not read it. Asked: host-b",
+    );
     expect(host.dataRequests("/api/datasets/").length).toBe(before + 1);
     expect(existsSync(join(root, "absent"))).toBe(false);
   });
@@ -493,7 +509,9 @@ describe.skipIf(!HAVE_GIT_ANNEX)("a dataset on an authenticated data host, end t
     ]);
     expect(missing.code).not.toBe(0);
     expect(existsSync(join(root, "missing"))).toBe(false);
-    expect(missing.stdout + missing.stderr).toContain("No backend holds hb000001.");
+    expect(missing.stdout + missing.stderr).toContain(
+      `host-b (${host.origin}) does not have hb000001, or your account may not read it.`,
+    );
 
     const wrongKeyDir = makeConfigDir(fakeApiKey(), api.origin);
     try {

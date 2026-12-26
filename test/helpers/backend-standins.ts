@@ -80,7 +80,7 @@ export class NemarApiStandin {
   readonly seen: SeenRequest[] = [];
   readonly origin: string;
   /** What `GET /datasets/<id>` answers for an id; the API's 404 for any other. */
-  readonly items = new Map<string, () => Response>();
+  readonly items = new Map<string, () => Response | Promise<Response>>();
   /** In place of the Worker's own descriptor, until it is undefined again. */
   descriptor: DescriptorAnswer | undefined;
   private readonly server: Server<undefined>;
@@ -114,6 +114,7 @@ export class NemarApiStandin {
     if (pathname === "/notices") return Response.json({ notices: [] });
     const id = /^\/datasets\/([^/]+)$/.exec(pathname)?.[1];
     const item = id === undefined ? undefined : this.items.get(id);
-    return item?.() ?? Response.json({ error: "Dataset not found" }, { status: 404 });
+    if (item !== undefined) return await item();
+    return Response.json({ error: "Dataset not found" }, { status: 404 });
   }
 }

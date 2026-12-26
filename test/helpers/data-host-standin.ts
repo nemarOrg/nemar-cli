@@ -41,7 +41,7 @@ export interface StandinOptions {
   /** What the data host says of itself; by default {@link hostDescriptor}, `host-b`. */
   descriptor?: DescriptorAnswer;
   /** Answer a lookup of a dataset that carries the key instead of the default. */
-  item?: (datasetId: string) => Response;
+  item?: (datasetId: string) => Response | Promise<Response>;
   /** Objects by git-annex key. */
   objects?: Map<string, Uint8Array>;
   /** An object longer than this is redirected to the storage server; default 1 KiB. */
@@ -70,8 +70,11 @@ export class DataHostStandin {
   private readonly storage: Server;
   /** The secret in each redirect's query string, so tests can search output for it. */
   readonly redirectTokens: string[] = [];
+  /** What the data host says of itself, which a test may change while it runs. */
+  descriptor: DescriptorAnswer;
 
   constructor(private readonly options: StandinOptions) {
+    this.descriptor = options.descriptor === undefined ? hostDescriptor() : options.descriptor;
     this.storage = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
@@ -129,8 +132,7 @@ export class DataHostStandin {
     const auth = req.headers.get("authorization") ?? "";
 
     if (url.pathname === BACKEND_DESCRIPTOR_PATH) {
-      const { descriptor } = this.options;
-      return answerDescriptor(descriptor === undefined ? hostDescriptor() : descriptor);
+      return answerDescriptor(this.descriptor);
     }
     if (url.pathname.startsWith("/git/")) return this.handleGit(req, url, auth);
 

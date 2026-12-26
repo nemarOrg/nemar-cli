@@ -21,10 +21,11 @@ import {
   requireUsable,
   resolveBackends,
   selectBackend,
+  sharedNames,
 } from "../lib/backends.js";
-import { rejectedDataHostEntries } from "../lib/data-hosts.js";
+import { maskUserinfo, rejectedDataHostEntries } from "../lib/data-hosts.js";
 import { markReportedExit } from "../lib/debug-log.js";
-import { writeJson } from "../lib/json-output.js";
+import { writeJson, writeUntrustedJson } from "../lib/json-output.js";
 import { clip } from "../lib/terminal-text.js";
 
 interface JsonOption {
@@ -34,7 +35,7 @@ interface JsonOption {
 /** Prints a backend stop on standard error and makes the exit code 1. */
 export function reportBackendError(error: BackendError): void {
   console.error(chalk.red(`Error: ${error.message}`));
-  if (error.hint !== undefined) console.error(chalk.dim(`  ${error.hint}`));
+  for (const hint of error.hints) console.error(chalk.dim(`  ${hint}`));
   // The backend's answer, or its silence, is the command's answer: nothing to file a bug about.
   markReportedExit();
   process.exitCode = 1;
@@ -45,7 +46,7 @@ export function warnRejectedDataHosts(): void {
   for (const entry of rejectedDataHostEntries()) {
     console.error(
       chalk.yellow(
-        `  Ignoring NEMAR_DATA_HOSTS entry ${clip(entry, 60)}: not an https origin, or a production host while the API is not production.`,
+        `  Ignoring NEMAR_DATA_HOSTS entry ${clip(maskUserinfo(entry), 60)}: not an https origin, or a production host while the API is not production.`,
       ),
     );
   }
@@ -126,6 +127,7 @@ async function listAction(options: JsonOption): Promise<void> {
       if (refusal !== null) console.error(chalk.yellow(`  ${refusal.sentence}`));
     }
   }
+  for (const clash of sharedNames(backends)) reportBackendError(clash);
   // A signed-out run never asks a data host, so one that was not asked is no failure.
   if (backends.some(({ refusal }) => refusal !== null && refusal.kind !== "signed_out")) {
     markReportedExit();
@@ -155,7 +157,7 @@ async function showAction(name: string, options: JsonOption): Promise<void> {
   // It described itself, so there is an answer to show even if this CLI has no credential for it.
   if (backend.refusal !== null) console.error(chalk.yellow(`  ${backend.refusal.sentence}`));
   if (options.json) {
-    await writeJson(backend.received, 2);
+    await writeUntrustedJson(backend.received, 2);
     return;
   }
   const { descriptor } = backend;
@@ -207,7 +209,8 @@ Description:
   One row per backend. CREDENTIAL says whether the CLI sends your API key there.
   Signed out, a data host is not asked anything, and its row says so.
 
-  Exits 1 when a backend that was asked is unavailable; the others still print.
+  Exits 1 when a backend that was asked is unavailable, or when two go by one
+  name; every row still prints.
 
 Examples:
   $ nemar backend list
