@@ -27,6 +27,7 @@ import {
   statusAction,
   switchAction,
 } from "./commands/auth.js";
+import { backendCommand } from "./commands/backend.js";
 import { completionCommand } from "./commands/completion.js";
 import { computeCommand } from "./commands/compute.js";
 import { createDownloadCommand, createUploadCommand, datasetCommand } from "./commands/dataset.js";
@@ -225,6 +226,7 @@ Support:
 // Register command groups
 program.addCommand(authCommand);
 program.addCommand(datasetCommand);
+program.addCommand(backendCommand);
 program.addCommand(sandboxCommand);
 program.addCommand(computeCommand);
 program.addCommand(adminCommand);
