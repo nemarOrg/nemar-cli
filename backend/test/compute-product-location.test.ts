@@ -426,30 +426,54 @@ describe("checkPublicText", () => {
     `{"rows":[${Array.from({ length: 40_000 }, (_, i) => `{"n":${i},"s":"abc"}`).join()}],"${member}":1}`;
   const seams = globalThis as { NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS?: unknown };
 
+  interface Answer {
+    status?: string;
+    headers: string[];
+    body: string | Uint8Array;
+    /** Close the connection after the body; otherwise it stays open until the client closes it. */
+    close: boolean;
+  }
+
   /**
-   * An S3 answer as its bytes on the wire, from a real socket: `head` and then `body`, after which the connection
-   * is closed or left open. The stand-in cannot cut or hold back a body.
+   * An S3 answer as its bytes on the wire, from a real socket. The stand-in cannot cut or hold back a body. `run`
+   * also gets the requests that arrived and a wait for the client to close the connection. Every response is held
+   * until `run` ends: one that nothing holds is collected after about a second, which closes its connection too and
+   * would hide a body the reader never let go of.
    */
   async function answering<T>(
-    answer: { headers: string[]; body: string; close: boolean },
-    run: (env: StoreEnv) => Promise<T>,
+    answer: Answer,
+    run: (env: StoreEnv, server: { requests: string[]; closed: Promise<void> }) => Promise<T>,
   ): Promise<T> {
+    const requests: string[] = [];
+    const closed = Promise.withResolvers<void>();
+    const held: Response[] = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (...request: Parameters<typeof fetch>) => {
+      const response = await originalFetch(...request);
+      held.push(response);
+      return response;
+    }) as typeof fetch;
     const server = Bun.listen({
       hostname: "127.0.0.1",
       port: 0,
       socket: {
-        data(socket) {
-          socket.write(["HTTP/1.1 200 OK", ...answer.headers, "", answer.body].join("\r\n"));
+        data(socket, request) {
+          requests.push(request.toString().split(" HTTP/")[0] as string);
+          const head = [`HTTP/1.1 ${answer.status ?? "200 OK"}`, ...answer.headers, "", ""];
+          socket.write(head.join("\r\n"));
+          socket.write(answer.body);
           socket.flush();
           if (answer.close) socket.end();
         },
+        close: () => closed.resolve(),
       },
     });
     try {
-      return await run(
-        envOf({ S3_ENDPOINT_URL: `http://127.0.0.1:${server.port}/${PUBLIC_BUCKET}` }),
-      );
+      const env = envOf({ S3_ENDPOINT_URL: `http://127.0.0.1:${server.port}/${PUBLIC_BUCKET}` });
+      return await run(env, { requests, closed: closed.promise });
     } finally {
+      globalThis.fetch = originalFetch;
+      held.length = 0;
       server.stop(true);
     }
   }
@@ -508,16 +532,18 @@ describe("checkPublicText", () => {
     }
   });
 
-  test("a body cut short of its stated length throws, though the part left is a whole table", async () => {
+  test("a body cut short of its stated length throws the connection's error, though the part left is a whole table", async () => {
     const whole = "path\tdevice\na\tcpu\nb\tcpu\n";
+    const ref = refOf("t.tsv");
     const answer = {
       headers: [`Content-Length: ${whole.length}`],
       body: whole.slice(0, 19),
       close: true,
     };
-    await answering(answer, async (env) => {
-      const err = await rejection(checkPublicText(env, refOf("t.tsv"), expectedOf(whole)));
-      expect(err).toBeInstanceOf(Error);
+    await answering(answer, async (env, { requests }) => {
+      const err = await rejection(checkPublicText(env, ref, expectedOf(whole)));
+      expect(requests).toEqual([`GET /${PUBLIC_BUCKET}/${ref.key}`]);
+      expect((err as { code?: string }).code).toBe("ECONNRESET");
     });
   });
 
@@ -534,27 +560,50 @@ describe("checkPublicText", () => {
     expect(await check(whole, true, longer)).toEqual(mismatch);
   });
 
-  test("a body known to be another size is not read to its end (MUTATION: read on)", async () => {
-    // Neither body ever ends: an answer before the test's own limit says the rest was not waited for.
-    const expected = expectedOf("{}");
-    const stated = { headers: ["Content-Length: 100"], body: "{}", close: false };
-    const longer = { headers: ["Connection: close"], body: "{} ", close: false };
-    for (const answer of [stated, longer]) {
-      const read = await answering(answer, (env) =>
-        checkPublicText(env, refOf("a.json"), expected),
-      );
-      expect(read).toEqual({ kind: "mismatch" });
-    }
-  }, 5_000);
+  // Each body stays open, so the connection closes only when the reader lets go of it: a read that did not would
+  // hold one of the six connections a Worker may have waiting.
+  const plain = "{}";
+  const open = { body: plain, close: false };
+  const unread: [string, Answer, unknown][] = [
+    [
+      "an absence",
+      { ...open, status: "404 Not Found", headers: ["Content-Length: 100"] },
+      { kind: "absent" },
+    ],
+    [
+      "a refusal",
+      { ...open, status: "503 Slow Down", headers: ["Content-Length: 100"] },
+      new StoreReadError(503),
+    ],
+    ["another stated size", { ...open, headers: ["Content-Length: 100"] }, { kind: "mismatch" }],
+    [
+      "a longer body",
+      { ...open, body: `${plain} `, headers: ["Connection: close"] },
+      { kind: "mismatch" },
+    ],
+  ];
+  for (const [what, answer, outcome] of unread) {
+    test(`${what} ends the read at once and closes the connection (MUTATION: keep the body)`, async () => {
+      await answering(answer, async (env, { requests, closed }) => {
+        const read = await checkPublicText(env, refOf("a.json"), expectedOf(plain)).catch(
+          (err: unknown) => err,
+        );
+        expect(read).toEqual(outcome);
+        await closed;
+        expect(requests).toHaveLength(1);
+      });
+    }, 3_000);
+  }
 
   test("a body that hangs is abandoned at the request's time limit (MUTATION: send no signal)", async () => {
     seams.NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS = 250;
     try {
       const answer = { headers: ["Content-Length: 100"], body: '{"a":1}', close: false };
       const expected = { size: 100, sha256: "0".repeat(64) };
-      await answering(answer, async (env) => {
+      await answering(answer, async (env, { closed }) => {
         const err = await rejection(checkPublicText(env, refOf("a.json"), expected));
         expect((err as Error).name).toBe("TimeoutError");
+        await closed;
       });
     } finally {
       seams.NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS = undefined;
