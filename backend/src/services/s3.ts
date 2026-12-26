@@ -75,6 +75,8 @@ export interface PresignedUrlOptions {
   region: string;
   accessKeyId: string;
   secretAccessKey: string;
+  /** Belongs to temporary keys (a role's): S3 answers those 403 InvalidAccessKeyId without it. The Worker's keys have none. */
+  sessionToken?: string;
   /**
    * TEST-ONLY origin override, the same idiom `ZarrFidelityS3Options` and
    * `ZarrCatalogS3Options` already use: a test points a read at a local
@@ -120,6 +122,7 @@ export function createS3Client(options: PresignedUrlOptions): AwsClient {
   return new AwsClient({
     accessKeyId: options.accessKeyId,
     secretAccessKey: options.secretAccessKey,
+    sessionToken: options.sessionToken,
     region: options.region,
     service: "s3",
   });
