@@ -3,7 +3,7 @@
  * file, the runner facts no other product file may hold and the check that finds them, which recipe
  * versions go direct, and the public description, held over the recipes' real products.
  * `test/fixtures/derivative-public-view/` holds a real nemar-floor product at 1.0.0-b5 (runner facts in its records)
- * and at 1.0.0-b7 (runner facts in its runner file only, listed as checked), and the ICA views
+ * and at 1.0.0-b7 (runner facts in its runner file only; not listed), and the ICA views
  * fixture of nemar-process at 1.0.0-b5 (runner facts in its records) and at 1.0.0-b6 (runner facts in its runner
  * file only, card B6); its README names every source.
  *
@@ -124,7 +124,7 @@ describe("runnerFactProblems over the real nemar-floor 1.0.0-b5 product", () => 
 describe("runnerFactProblems over the real nemar-floor 1.0.0-b7 product, a Zarr run", () => {
   const RUNNER_FILE = "desc-nemarfloor_runner.json";
 
-  test("the product is whole but for its signals, and says it is the listed version", () => {
+  test("the product is whole but for its signals, and says its version", () => {
     const names = FLOOR_B7.map((f) => f.path);
     expect(names.filter((n) => !n.includes("/"))).toEqual([
       "desc-nemarfloor_dataquality.json",
@@ -148,8 +148,10 @@ describe("runnerFactProblems over the real nemar-floor 1.0.0-b7 product, a Zarr 
     }
     const record = FLOOR_B7.find((f) => f.path === "desc-nemarfloor_signalJourney.json");
     const text = new TextDecoder().decode(record?.bytes);
-    const { id, version } = JSON.parse(text).extensions.nemar.recipe;
-    expect(SEPARATED_RECIPES).toContainEqual({ recipe: id, recipe_version: version });
+    expect(JSON.parse(text).extensions.nemar.recipe).toMatchObject({
+      id: "nemar-floor",
+      version: "1.0.0-b7",
+    });
   });
 
   test("no public file holds a runner fact, and the runner file holds the thread facts", () => {
@@ -392,10 +394,9 @@ describe("the private file", () => {
 });
 
 describe("directRule", () => {
-  test("floor b5 is published as written and floor b7 only when checked; nothing else goes direct today", () => {
+  test("floor b5 is published as written; nothing else goes direct today, floor b7 included", () => {
     expect(directRule("nemar-floor", "1.0.0-b5")).toBe("as_written");
-    expect(directRule("nemar-floor", "1.0.0-b7")).toBe("checked");
-    expect(directRule("nemar-floor", "1.0.0-b8")).toBeNull();
+    expect(directRule("nemar-floor", "1.0.0-b7")).toBeNull();
     expect(directRule("nemar-ica", "1.0.0-b7")).toBeNull();
     expect(directRule("nemar-floor", "1.0.0-b6")).toBeNull();
     expect(directRule("nemar-floor", "1.0.0-b4")).toBeNull();
@@ -403,7 +404,7 @@ describe("directRule", () => {
     expect(directRule("nemar-floor", "1.0.0")).toBeNull();
     expect(directRule("nemar-ica", "1.0.0-b5")).toBeNull();
     expect(directRule("other", "1.0.0")).toBeNull();
-    expect(SEPARATED_RECIPES).toEqual([{ recipe: "nemar-floor", recipe_version: "1.0.0-b7" }]);
+    expect(SEPARATED_RECIPES).toEqual([]);
   });
 
   test("a version added to the separated list is checked, by exact match only", () => {

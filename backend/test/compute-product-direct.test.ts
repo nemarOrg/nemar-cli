@@ -513,7 +513,6 @@ async function runJob(
     id?: string;
     tier?: string;
     rerun?: boolean;
-    atRegistryVersion?: boolean;
     launcherVersion?: string;
     wait?: boolean;
     body?: (path: string, bytes: Uint8Array) => Uint8Array;
@@ -1208,18 +1207,18 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
     expect(await headersOf("0.2.0", envOf(OFF))).toEqual(new Set([`${HARNESS_BUCKETS.results} `]));
   });
 
-  test("a job of the current floor release, signals and all, goes direct from launcher 0.2.0 and is stored; one with a runner fact in a public file is not (MUTATION: unlist the version; a null CHECKSUM_RUNNER_VERSION)", async () => {
-    // No seam: the lists, the launcher floor and the version are the code's own.
+  test("a checked version's job, signals and all, goes direct from launcher 0.2.0 and is stored; one with a runner fact in a public file is not (MUTATION: a null CHECKSUM_RUNNER_VERSION)", async () => {
+    // The version is the case's own; the launcher floor is the code's.
+    checkedLists();
     const env = envOf();
-    const signal = new Uint8Array(96).fill(7);
     const product = {
-      atRegistryVersion: true,
+      recipeVersion: CHECKED_VERSION,
       launcherVersion: "0.2.0",
       runnerFile: JSON.stringify({ recipe: { id: "nemar-floor" }, threads: 1 }),
       v3: true,
     };
     const bzx = "sub-01/eeg/sub-01_task-rest_desc-nemarfloor_eeg.bzx";
-    const good = await runJob(env, { ...product, extra: [[bzx, signal]] });
+    const good = await runJob(env, { ...product, extra: [[bzx, new Uint8Array(96).fill(7)]] });
     const buckets = new Map(
       (good.reply.body.uploads as Upload[]).map((u) => [u.path, bucketOfUrl(u.url)]),
     );
@@ -1237,6 +1236,17 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
       state: "failed",
       failure: "runner_facts_public",
     });
+  });
+
+  test("the registry's floor version is not listed: with the switch on, launcher 0.2.0 and no seam, its product goes to the results bucket (MUTATION: list 1.0.0-b7)", async () => {
+    const env = envOf();
+    const job = await dispatchJob(env, { atRegistryVersion: true });
+    expect(job.recipeVersion).toBe("1.0.0-b7");
+    const reply = await outputs(job, await productOf(job), { launcherVersion: "0.2.0" });
+    expect(reply.status).toBe(200);
+    expect(
+      (reply.body.uploads as Upload[]).every((u) => bucketOfUrl(u.url) === HARNESS_BUCKETS.results),
+    ).toBe(true);
   });
 
   test("(n) signed checksums: none below CHECKSUM_RUNNER_VERSION (hashed); with a new launcher every address names one, a wrong body is refused, the store verifies by HEAD", async () => {
