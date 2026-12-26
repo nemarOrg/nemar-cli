@@ -24,7 +24,7 @@ A public bucket brings two constraints: some product files carry facts about the
 
 1. **A pipeline job's product goes once, straight into the store.**
    At the job's first accepted outputs request the Worker decides once whether the job is direct: the switch `COMPUTE_PRODUCT_DIRECT` is exactly "1", a pipeline stamp names the job, its dataset passes the pipeline eligibility predicate at that moment, and its recipe version is listed in the public-view contract (plan card D6).
-   The contract lists nemar-floor `1.0.0-b5`, published as written (decision 11), and the versions of the signals release, whose products are checked (decision 4); any other recipe version, nemar-ica `1.0.0-b5` included, goes to the results bucket.
+   The contract lists nemar-floor `1.0.0-b5`, published as written (decision 11), and the versions of the signals release, whose products are checked (decision 4; nemar-floor `1.0.0-b7` from the amendment of 2026-12-26 on); any other recipe version, nemar-ica `1.0.0-b5` included, goes to the results bucket.
    Two more conditions hold for some jobs: a dataset whose license tier is `noderiv` or `unknown` must have its license carve-out in the bucket policy (decision 8), and a declared product file over 1 GiB must come from a runner that sends the signed checksum (decision 3).
    The switch is a secret that only the owner sets, and a flag test keeps it out of every table of `backend/wrangler-sccn.toml`.
    Any other job uploads its product to the results bucket, and today's copy moves it into the R2 derivative bucket, which is never public.
@@ -40,6 +40,7 @@ A public bucket brings two constraints: some product files carry facts about the
    The store is two prefixes: `{dataset}/nemar-derivatives/` in S3 and `derivative-records/` in the records bucket.
    The only addresses signed into them are presigned PUTs of a job's own product files, at its own folder under either prefix, each valid one hour and issued until that job's `complete`, by signer functions that accept no other key.
    For a runner whose version is at or above `CHECKSUM_RUNNER_VERSION`, every such address also signs `x-amz-checksum-sha256`, the base64 of the Secure Hash Algorithm 256 (SHA-256) digest the job declared for the file, so S3 refuses a body with another digest; the constant stays null, and no runner is offered a signed checksum, until a runner release whose launcher sends the header (plan card NP3).
+   (Amended 2026-12-26, below: it is launcher `0.2.0`.)
    Before any address of an outputs request is signed, the stamp's `product_signed_until` is raised to that address's expiry when it is later, so it always covers the last address issued.
    No read address into either prefix is signed; the Worker's own reads are requests it signs and sends itself, and the records bucket's other prefixes keep the signed addresses that ADR 0118 and ADR 0148 give them.
    This supersedes, for direct products, ADR 0123 decision 1's location (`d/` and the key) and the amendment of 2026-11-17's "no address into the derivatives bucket is ever signed", both of which still hold for the R2 derivative bucket.
@@ -172,3 +173,21 @@ The rest of `{id}/` (`objects/`, `zarr/`, `qa/` and `version/`) is outside this 
 
 A newly stored derivative made by a verified, policy-bound pipeline release names its provider, release label and manifest SHA-256 under `GeneratedBy.release` in both descriptions.
 Older derivatives name their image digest alone, and relocation carries forward the provenance originally recorded.
+
+## Amendment 2026-12-26: nemar-floor 1.0.0-b7 is listed, and launcher 0.2.0 is offered signed checksums
+
+**The version.**
+The contract lists nemar-floor `1.0.0-b7` as a checked version (`SEPARATED_RECIPES`), after a real product of it passed the check on every public `.json` and `.tsv` file.
+That product is a Zarr run of two public recordings, signals included, made by nemar-process `v0.1.16`; its text files are the fixture `test/fixtures/derivative-public-view/nemar-floor-b7/`, which a test holds to the check.
+nemar-floor `1.0.0-b6`, which also writes the runner file, is superseded and stays unlisted, and so does every nemar-ica version: a version is listed only on the evidence of a real product of its own.
+
+**The checksum.**
+`CHECKSUM_RUNNER_VERSION` is `0.2.0`, the launcher that nemar-process has released since `v0.1.11` and the first that sends the header, which is the release decision 3 waited for.
+Without it the listing would do nothing for a Zarr job: every one carries signals, and a signal goes direct only with a signed checksum (the amendment of 2026-12-10).
+Only an address into the store (the two prefixes of decision 3) names the checksum.
+An address into the results bucket names none, so a job whose product is copied uploads as it did before.
+
+**Nothing is turned on.**
+Both take effect only while the owner's `COMPUTE_PRODUCT_DIRECT` is exactly "1", which it is not.
+Not measured: that Cloudflare R2 accepts the signed checksum on the private runner file's address into the records bucket (its release notes say its S3 interface takes a SHA-256 checksum on a `PUT`), and that S3 answers a real launcher's signed `PUT` as the test stand-in does.
+One direct job on staging shows both before the owner sets the switch in production.

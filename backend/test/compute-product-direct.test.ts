@@ -265,6 +265,8 @@ async function dispatchJob(
     rerun?: boolean;
     recipeVersion?: string;
     signals?: boolean;
+    /** Keep the version the dispatcher claimed, the registry's, with its signal bytes. */
+    atRegistryVersion?: boolean;
   } = {},
 ): Promise<Job> {
   await seedPipelinesAccount(env, { reuse: true });
@@ -289,12 +291,17 @@ async function dispatchJob(
   const token = await signComputeToken("job", { jobId: r.jobId, nonce }, CALLBACK_SECRET);
   // The world's stamps name the grandfathered floor version, or a case's own (a separated one through the
   // `NEMAR_SEPARATED_RECIPES` seam), never the registry's current version (card B6).
-  const recipeVersion = o.recipeVersion ?? GRANDFATHERED_FLOOR_VERSION;
-  await pinGrandfatheredFloor(env.DB, r.stampId, {
-    version: recipeVersion,
-    rerun: o.rerun === true,
-    signals: o.signals === true,
-  });
+  const recipeVersion =
+    o.atRegistryVersion === true
+      ? FLOOR_TUPLE.version
+      : (o.recipeVersion ?? GRANDFATHERED_FLOOR_VERSION);
+  if (o.atRegistryVersion !== true) {
+    await pinGrandfatheredFloor(env.DB, r.stampId, {
+      version: recipeVersion,
+      rerun: o.rerun === true,
+      signals: o.signals === true,
+    });
+  }
   return { env, id, jobId: r.jobId, stampId: r.stampId, version: r.version, recipeVersion, token };
 }
 
@@ -506,6 +513,7 @@ async function runJob(
     id?: string;
     tier?: string;
     rerun?: boolean;
+    atRegistryVersion?: boolean;
     launcherVersion?: string;
     wait?: boolean;
     body?: (path: string, bytes: Uint8Array) => Uint8Array;
@@ -1178,15 +1186,57 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
     expect((await rowOf(env, oldest.job.stampId))?.copied).toBe(copiedBefore as number);
   });
 
-  test("(n') CHECKSUM_RUNNER_VERSION is null until NP3's release: a launcher of any version is offered no checksum", async () => {
-    expect(CHECKSUM_RUNNER_VERSION).toBeNull();
+  test("(n') CHECKSUM_RUNNER_VERSION is launcher 0.2.0: an older one, or one that names no version, is offered no checksum, and an address into the results bucket never names one (MUTATION: null; an older version; sign the results bucket's)", async () => {
+    expect(CHECKSUM_RUNNER_VERSION).toBe("0.2.0");
     const env = envOf();
-    const job = await dispatchJob(env);
-    const reply = await outputs(job, await productOf(job), { launcherVersion: "99.0.0" });
-    expect(reply.status).toBe(200);
-    expect(
-      (reply.body.uploads as Upload[]).every((u) => Object.keys(u.headers ?? {}).length === 0),
-    ).toBe(true);
+    const headersOf = async (launcherVersion: string | undefined, at: Bindings = env) => {
+      const job = await dispatchJob(at);
+      const reply = await outputs(job, await productOf(job), { launcherVersion });
+      expect(reply.status).toBe(200);
+      const uploads = reply.body.uploads as Upload[];
+      return new Set(
+        uploads.map((u) => `${bucketOfUrl(u.url)} ${Object.keys(u.headers ?? {}).join()}`),
+      );
+    };
+    const plain = new Set([`${PUBLIC_BUCKET} `, `${HARNESS_BUCKETS.results} `]);
+    expect(await headersOf(undefined)).toEqual(plain);
+    expect(await headersOf("0.1.9")).toEqual(plain);
+    expect(await headersOf("0.2.0")).toEqual(
+      new Set([`${PUBLIC_BUCKET} x-amz-checksum-sha256`, `${HARNESS_BUCKETS.results} `]),
+    );
+    // With the owner's switch off nothing goes direct, and a new launcher uploads as it always did.
+    expect(await headersOf("0.2.0", envOf(OFF))).toEqual(new Set([`${HARNESS_BUCKETS.results} `]));
+  });
+
+  test("a job of the current floor release, signals and all, goes direct from launcher 0.2.0 and is stored; one with a runner fact in a public file is not (MUTATION: unlist the version; a null CHECKSUM_RUNNER_VERSION)", async () => {
+    // No seam: the lists, the launcher floor and the version are the code's own.
+    const env = envOf();
+    const signal = new Uint8Array(96).fill(7);
+    const product = {
+      atRegistryVersion: true,
+      launcherVersion: "0.2.0",
+      runnerFile: JSON.stringify({ recipe: { id: "nemar-floor" }, threads: 1 }),
+      v3: true,
+    };
+    const bzx = "sub-01/eeg/sub-01_task-rest_desc-nemarfloor_eeg.bzx";
+    const good = await runJob(env, { ...product, extra: [[bzx, signal]] });
+    const buckets = new Map(
+      (good.reply.body.uploads as Upload[]).map((u) => [u.path, bucketOfUrl(u.url)]),
+    );
+    expect(buckets.get(`outputs/product/${bzx}`)).toBe(PUBLIC_BUCKET);
+    expect(buckets.get(`outputs/${RUNNER_FILE}`)).toBe(HARNESS_BUCKETS.records);
+    expect(await sync(env)).toMatchObject({ created: 1, stored: 1, copied: 0, errored: 0 });
+    expect(await rowOf(env, good.job.stampId)).toMatchObject({ state: "stored", location: null });
+
+    const leaky = await runJob(env, {
+      ...product,
+      extra: [["sub-01_extra.json", enc(JSON.stringify({ threads: 4 }))]],
+    });
+    await sync(env);
+    expect(await rowOf(env, leaky.job.stampId)).toMatchObject({
+      state: "failed",
+      failure: "runner_facts_public",
+    });
   });
 
   test("(n) signed checksums: none below CHECKSUM_RUNNER_VERSION (hashed); with a new launcher every address names one, a wrong body is refused, the store verifies by HEAD", async () => {
