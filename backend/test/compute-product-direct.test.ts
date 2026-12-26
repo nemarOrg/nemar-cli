@@ -2684,21 +2684,31 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
   test("a dataset deleted while its files are verified is never stored (MUTATION: drop the rule and the date from the store)", async () => {
     const env = envOf();
     const { job } = await checkedJob(env, texts(4));
+    let deleted: unknown = null;
     let begun = false;
     watchingRequests(0, async (key) => {
       if (begun || !key.endsWith("t001.json")) return;
       begun = true;
-      await sql(env, "DELETE FROM dataset_versions WHERE dataset_id = ?1", job.id);
-      await deleteDatasetCascade(env.DB, env, job.id, { skipS3: true });
+      // Kept, not thrown: a throw here would only fail the request this runs before.
+      deleted = await deleteDatasetCascade(env.DB, { ...env, ENVIRONMENT: "production" }, job.id, {
+        skipS3: true,
+      }).then(
+        () => "deleted",
+        (err: unknown) => err,
+      );
     });
     const r = await sync(env);
     globalThis.fetch = ORIGINAL_FETCH;
-    expect([begun, r.stored]).toEqual([true, 0]);
-    expect((await sync(env)).stored).toBe(0);
-    const row = await env.DB.prepare("SELECT state FROM compute_derivatives WHERE dataset_id = ?1")
+    expect([deleted, r.stored]).toEqual(["deleted", 0]);
+    const left = await env.DB.prepare("SELECT 1 AS found FROM datasets WHERE dataset_id = ?1")
       .bind(job.id)
-      .first<{ state: string }>();
-    expect(row?.state).not.toBe("stored");
+      .first();
+    expect(left).toBeNull();
+    for (let pass = 0; pass < 6; pass++) expect((await sync(env)).stored).toBe(0);
+    expect((await rowOf(env, job.stampId))?.state).toBe("expired");
+    // The purge takes everything of the dataset.
+    expect(await keysOf(pub(), publicPrefix(job))).toEqual([]);
+    expect(await keysOf(fx.harness.records, `derivative-records/${job.id}/`)).toEqual([]);
   }, 30_000);
 
   test("where a group ends: 250 files, 16 MiB to read, a larger file alone, signals free (MUTATION: any bound)", () => {
