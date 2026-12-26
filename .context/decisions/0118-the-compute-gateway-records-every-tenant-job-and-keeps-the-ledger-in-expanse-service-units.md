@@ -269,7 +269,7 @@ What the build settled, each a rule and not a description of today:
     | Tapis webhook (`POST /webhooks/tapis/<job id>/<token>`) | open: it passes the `/webhooks/` allowlist, and it WRITES (the job's state, and its settlement or release in the ledger) | 503; the job's end is then seen by the poll after the mode ends |
     | The observer (`POST /compute/observer`) | 503: a write, not on any allowlist, so the day's settlement waits for a post after the mode ends (its token is good for an hour) | 503 |
     | Administrator routes (`/admin/compute/*`, including the ledger-writing ones: pool grant and adjust, `jobs advance` and `cancel`, the pipeline run, holds, observer mint, the ACCESS re-queue) | open: the `/admin/` prefix is allowlisted, so they write | 503 |
-    | Crons (the 30-minute tick, the daily jobs) | the jobs that follow running compute work run; new dispatches do not (amended 2026-12-26, #3310) | the same |
+    | Crons (the 30-minute tick, the daily jobs) | the jobs that follow compute work run, and the advance tick still submits a job already created; the pipeline dispatch and the runner feed start none (amended 2026-12-26, #3310) | the same |
 
     **[Amended 2026-12-26, #3310: `beat` skips every scheduled job that is not in `MAINTENANCE_JOBS` (`backend/src/services/cron-safety.ts`) while a mode is on. The compute jobs named here are in that list, so they still run; the pipeline dispatch, the runner feed and every job outside compute wait for the mode to end.]**
     The crons did not read `MAINTENANCE_MODE` at all before that: the advance tick, the cancel sweep, the ACCESS reporter, the tenant sweep and the retention sweep run and write in every mode, which is deliberate for a job already on a cluster and means maintenance does not freeze the ledger.
@@ -946,7 +946,7 @@ Only the bound Tapis uuid and NEMAR's own read of that job prove what ran.
     The new cancel reasons are `partner_release` and `hold_expired`, the new ledger reason `charge_moved`.
 14. **The compute switch is not read here** (`compute-source-scan.test.ts` holds it): with compute off the routes work, a hold is taken and the reaper expires it, as for a person's submission.
     **[Superseded for the hold by the amendment of 2026-11-22: `POST /compute/holds` is refused `compute_disabled` with compute off, because `createJob` reads the switch; the other routes still work.]**
-    The three routes are writes, so `read-only` maintenance refuses them (503) like any write; the crons, the reaper included, do not read the maintenance mode.
+    The three routes are writes, so `read-only` maintenance refuses them (503) like any write; the reaper still runs (it is in `MAINTENANCE_JOBS`; item 11's amendment of 2026-12-26).
 15. **Deviations from the phase issue, recorded.**
     The issue's states say `held`: the real word is `created`, and `partner_state` says where the verification is.
     The issue's migration number 0128 is 0134 (the epic's range moved); the unique index it asked for if absent was present.

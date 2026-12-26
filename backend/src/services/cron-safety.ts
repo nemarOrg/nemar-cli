@@ -25,8 +25,10 @@ export const PROD_SANDBOX_CLEANUP_QUERY =
 /**
  * The only scheduled jobs that run while MAINTENANCE_MODE is on (`read-only` or `full`), by heartbeat
  * id; `beat` (services/heartbeat.ts) skips every other one, so a new job is paused by default (#3310).
- * Two reasons put a job here: it follows compute work that is already running (ADR 0118, item 11), or
- * it finishes ending someone's access. None of them may mail about the publication queue.
+ * Three reasons put a job here: it follows compute work that is already running (ADR 0118, item 11), it
+ * finishes ending someone's access, or it guards the platform (`moved-datasets-look` puts back a lost
+ * bucket-policy entry, so private data stays private; `heartbeat-check` probes the credentials). None of
+ * them may mail about the publication queue.
  */
 export const MAINTENANCE_JOBS: ReadonlySet<string> = new Set([
   "access-report",
@@ -39,6 +41,8 @@ export const MAINTENANCE_JOBS: ReadonlySet<string> = new Set([
   "compute-tenant-week",
   "compute-uploads",
   "github-removals-owed",
+  "heartbeat-check",
+  "moved-datasets-look",
   "oidc-logout",
 ]);
 

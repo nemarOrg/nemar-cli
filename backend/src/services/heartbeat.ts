@@ -34,7 +34,8 @@
  *
  * MAINTENANCE. While MAINTENANCE_MODE is on, a job that is not in `MAINTENANCE_JOBS` does not run: `beat`
  * logs one line and rejects with `MaintenanceSkip`, which the call site's own `.catch` logs as well, and
- * the job's ledger row keeps its last real run.
+ * the job's ledger row keeps its last real run. A site with no `.catch` hands the skip to `waitUntil`,
+ * which drops it, so a skip never makes the invocation an exception.
  *
  * HANDLED. `beat` chains the ledger write onto the job's promise, which marks that promise handled: a
  * beat-wrapped job with no `.catch` of its own no longer raises an unhandled rejection, and its failure
@@ -302,6 +303,20 @@ export function beat<T>(id: string, work: () => T | Promise<T>): Promise<T> {
   return result;
 }
 
+/** `ctx`, with a `waitUntil` that drops a `MaintenanceSkip` and passes every other rejection on. */
+function droppingSkips(ctx: ExecutionContext): ExecutionContext {
+  return {
+    ...ctx,
+    waitUntil: (work: Promise<unknown>) =>
+      ctx.waitUntil(
+        work.catch((err: unknown) => {
+          if (!(err instanceof MaintenanceSkip)) throw err;
+        }),
+      ),
+    passThroughOnException: () => ctx.passThroughOnException(),
+  };
+}
+
 /** Writes the tick's row and its trigger's heartbeat; the row's id, or null when it was not written. */
 async function startTick(db: D1Database, cron: string, startedAt: string): Promise<number | null> {
   try {
@@ -386,7 +401,8 @@ export function heartbeatHandlers<T extends NonFetchHandlers>(
       const started = startTick(state.db, cron, ledgerTime(now()));
       let thrown: { error: unknown } | null = null;
       try {
-        await tick.run(state, () => handlers.scheduled(event, env, ctx));
+        const jobs = state.maintenance ? droppingSkips(ctx) : ctx;
+        await tick.run(state, () => handlers.scheduled(event, env, jobs));
       } catch (error) {
         thrown = { error };
       }
