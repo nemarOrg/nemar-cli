@@ -2639,6 +2639,48 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
     }
   }, 30_000);
 
+  /** Two ways a dataset stays public and stops being eligible, and back. */
+  const INELIGIBLE = [
+    ["modalities = 'ieeg'", "modalities = 'eeg'"],
+    ["ezid_status = 'unavailable'", "ezid_status = NULL"],
+  ] as const;
+
+  test("a half-checked product of a public dataset that is no longer eligible is checked to its end: its runner fact is found and deleted (MUTATION: take only rows of eligible datasets)", async () => {
+    for (const [out] of INELIGIBLE) {
+      const env = envOf();
+      const { job } = await checkedJob(env, texts(8, { 6: enc('{"threads":1}') }));
+      expect((await sync(env, { max_objects: 4 })).verified).toBe(3);
+      await sql(env, `UPDATE datasets SET ${out} WHERE dataset_id = ?1`, job.id);
+      const fact = `${publicPrefix(job)}t006.json`;
+      expect(await keysOf(pub(), publicPrefix(job))).toContain(fact);
+      expect((await sync(env)).failed).toBe(1);
+      expect([out, (await stateOf(env, job)).failure]).toEqual([out, "runner_facts_public"]);
+      expect(await keysOf(pub(), publicPrefix(job))).toEqual([]);
+      expect(standin.versionsOf(PUBLIC_BUCKET, fact)).toEqual([]);
+    }
+  }, 30_000);
+
+  test("a clean one is checked to its end, not stored, left alone by later passes, and stored once its dataset qualifies (MUTATION: take it again when all is checked; drop the rule from the store)", async () => {
+    for (const [out, back] of INELIGIBLE) {
+      const env = envOf();
+      const { job, files } = await checkedJob(env, texts(8));
+      expect((await sync(env, { max_objects: 4 })).verified).toBe(3);
+      const set = (text: string) =>
+        sql(env, `UPDATE datasets SET ${text} WHERE dataset_id = ?1`, job.id);
+      await set(out);
+      const r = await sync(env);
+      expect([out, r.verified, r.stored]).toEqual([out, files.size - 3, 0]);
+      const checked = { state: "copying", copied: files.size };
+      expect(await stateOf(env, job)).toMatchObject(checked);
+      standin.log.length = 0;
+      for (let pass = 0; pass < 3; pass++) expect((await sync(env)).later).toBe(0);
+      expect(standin.log.filter((e) => e.key?.startsWith(`${job.id}/`) === true)).toEqual([]);
+      expect(await stateOf(env, job)).toMatchObject(checked);
+      await set(back);
+      expect((await sync(env)).stored).toBe(1);
+    }
+  }, 30_000);
+
   test("a dataset deleted while its files are verified is never stored (MUTATION: drop the rule and the date from the store)", async () => {
     const env = envOf();
     const { job } = await checkedJob(env, texts(4));

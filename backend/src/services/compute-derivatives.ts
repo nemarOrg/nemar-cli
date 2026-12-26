@@ -1324,14 +1324,16 @@ export const CLEAN_ROWS_SQL = `SELECT key, copied, dataset_id, version, recipe, 
  * stored direct first ({@link SERVED_FIRST_SQL}), and among equals the row that was worked on longest ago first (a
  * row never worked on first), so rows take turns. `?1` the most, `?2` the sync's dataset
  * filter (NULL for every dataset, else a JSON array of ids).
- * A row stored direct is not taken while its dataset is not eligible (`eligible`, the rule keying uses), so it waits,
- * unverified and undescribed, until the dataset qualifies again.
+ * A row stored direct is taken until its every file is checked, whatever became of its dataset: the files are public by
+ * their address, a dataset can be public and still not `eligible` (the rule keying uses), and while the row is copying
+ * the orphan sweep leaves its folder alone, so a runner fact in it would otherwise stay public with no end. Only the
+ * storing waits: once every file is checked, the row is not taken again until its dataset qualifies.
  */
 const copyingRowsSql = (
   eligible: string,
 ): string => `SELECT ${DERIVATIVE_COLUMNS} FROM compute_derivatives
  WHERE state = 'copying' AND expires_at IS NULL AND ${DATASET_FILTER_SQL("compute_derivatives", "?2")}
-   AND (location IS NOT NULL OR ${ROW_DATASET_SQL(eligible)})
+   AND (location IS NOT NULL OR copied < object_count OR ${ROW_DATASET_SQL(eligible)})
  ORDER BY ${SERVED_FIRST_SQL("compute_derivatives", "location IS NULL")},
           last_attempt_at IS NOT NULL, last_attempt_at ASC, created_at ASC, key ASC LIMIT ?1`;
 
@@ -2356,9 +2358,9 @@ async function unreadTurn(
  * (`FAIL_ROW_SQL`), so the cleanup selects it until its public folder holds no version and its public objects go
  * in this pass as far as the delete budget reaches, durably after it (`cleanRow` keeps its records prefix). A store
  * that is not configured is `later`; a file that cannot be read is `unreadTurn`'s, and a row with such turns behind it
- * begins with that one file alone, so it costs a pass next to nothing until the file is read. The row is stored only
- * while its dataset is eligible (`storeDirectRowSql`); otherwise it stays `copying`, whole and undated, and is not
- * taken again until the dataset qualifies (`copyingRowsSql`).
+ * begins with that one file alone, so it costs a pass next to nothing until the file is read. The files are checked
+ * whether or not the dataset is eligible, but the row is stored only while it is (`storeDirectRowSql`); otherwise it
+ * stays `copying`, every file checked, and is not taken again until the dataset qualifies (`copyingRowsSql`).
  *
  * KNOWN LIMIT: `attempts` counts only the turns `unreadTurn` says, unlike a refused copy's (`failedTurn`), so an
  * outage of S3 never ends a direct row, and the row takes its turn again on every pass.
