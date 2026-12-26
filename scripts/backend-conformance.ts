@@ -5,58 +5,72 @@
  *
  *   bun run scripts/backend-conformance.ts --base <origin> --dataset <id> --unknown <id>
  *
- *   --base     the backend's bare origin, https (http only for this machine)
- *   --dataset  a dataset the backend holds, with a git-tracked and an annexed file
- *   --unknown  an id of the backend's form that it never holds
+ *   --base             the backend's bare origin, https (http only for this machine)
+ *   --dataset          a dataset the backend holds, with a git-tracked and an annexed file
+ *   --unknown          an id of the backend's form that it never holds
+ *   --restricted       a dataset that the reader below may read and the other account may not, for the
+ *                      errors cases; the dataset itself when it is left out
+ *   --request-timeout  the most seconds one request may take, its body included
+ *   --run-timeout      the most seconds the whole run may take
  *
- * NEMAR_CONFORMANCE_KEY is the API key of a reader of the dataset, and NEMAR_CONFORMANCE_OTHER_KEY that
- * of an account that may not read it. Both are optional: the cases that need one are skipped. They are
- * read from the environment so that no key is on a command line, sent as `Authorization: Bearer` to
- * the backend's own origin alone, and never printed.
+ * NEMAR_CONFORMANCE_KEY is the API key of a reader of the datasets, and NEMAR_CONFORMANCE_OTHER_KEY that
+ * of an account that may not read the restricted one. Both are optional: the cases that need one are
+ * skipped, and access control is tested only with both. They are read from the environment so that no key
+ * is on a command line, and sent to the backend's own origin alone, as `Authorization: Bearer`, and to
+ * its git route as git sends it, `Basic` with the key as the password (ADR 0114). Neither is printed.
  *
- * Prints one line per case (the outcome, the id, the detail) and the counts. Exits 1 when a case
- * fails, 2 for bad arguments, and 0 otherwise: a skipped case is not a failure, and not a pass either.
+ * Prints one line per case (the outcome, the id, the detail), the counts, and how much of access control
+ * was tested. Exits 1 when a case fails, 2 for bad arguments, and 0 otherwise: a skipped case is not a
+ * failure, and not a pass either.
  */
 
 import { parseArgs } from "node:util";
 import {
   type CaseResult,
   type ConformanceCredential,
+  type ConformanceTarget,
   runBackendConformance,
 } from "../shared/contract/backend-conformance/run.js";
 
 const USAGE =
-  "usage: bun run scripts/backend-conformance.ts --base <origin> --dataset <id> --unknown <id>";
-
-/** The longest one request may take, its body included. */
-const REQUEST_TIMEOUT_MS = 60_000;
+  "usage: bun run scripts/backend-conformance.ts --base <origin> --dataset <id> --unknown <id> [--restricted <id>] [--request-timeout <seconds>] [--run-timeout <seconds>]";
 
 const LOOPBACK_HOSTS: readonly string[] = ["localhost", "127.0.0.1", "[::1]"];
+
+/** The user name the CLI's credential helper gives git with the key (`src/lib/git-credential.ts`). */
+const GIT_USER = "nemar";
 
 /** Why the arguments are refused. The message never repeats a value: it could be a key. */
 class UsageError extends Error {}
 
-interface Arguments {
-  base: string;
-  dataset: string;
-  unknown: string;
+type Arguments = Omit<ConformanceTarget, "fetch" | "credential" | "otherCredential">;
+
+/** An option's seconds as milliseconds, or undefined when it is not given. */
+function readSeconds(name: string, value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  const seconds = /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : 0;
+  // A day is longer than any run, and well within what a timer takes.
+  if (seconds > 0 && seconds <= 86_400) return seconds * 1000;
+  throw new UsageError(`${name} must be a number of seconds, more than 0 and at most 86400`);
 }
 
 function readArguments(argv: readonly string[]): Arguments {
-  let values: { base?: string; dataset?: string; unknown?: string };
+  const text = { type: "string" } as const;
+  const options = {
+    base: text,
+    dataset: text,
+    unknown: text,
+    restricted: text,
+    "request-timeout": text,
+    "run-timeout": text,
+  };
+  let values: Partial<Record<keyof typeof options, string>>;
   try {
-    ({ values } = parseArgs({
-      args: [...argv],
-      options: {
-        base: { type: "string" },
-        dataset: { type: "string" },
-        unknown: { type: "string" },
-      },
-    }));
+    ({ values } = parseArgs({ args: [...argv], options }));
   } catch {
-    throw new UsageError("only --base, --dataset and --unknown are taken, each with a value");
+    throw new UsageError("an option is not known, or has no value");
   }
-  const { base, dataset, unknown } = values;
+  const { base, dataset, unknown, restricted } = values;
   if (!base || !dataset || !unknown) {
     throw new UsageError("--base, --dataset and --unknown are all required");
   }
@@ -68,10 +82,19 @@ function readArguments(argv: readonly string[]): Arguments {
   if (url.protocol !== "https:" && !local) {
     throw new UsageError("--base must be https, or http on this machine");
   }
-  return { base: url.origin, dataset, unknown };
+  const requestTimeoutMs = readSeconds("--request-timeout", values["request-timeout"]);
+  const runTimeoutMs = readSeconds("--run-timeout", values["run-timeout"]);
+  return {
+    base: url.origin,
+    dataset,
+    unknown,
+    ...(restricted === undefined ? {} : { restricted }),
+    ...(requestTimeoutMs === undefined ? {} : { requestTimeoutMs }),
+    ...(runTimeoutMs === undefined ? {} : { runTimeoutMs }),
+  };
 }
 
-/** The credential a variable holds, or undefined when it is not set. */
+/** The account whose key a variable holds, or undefined when it is not set or empty. */
 function readKey(
   env: Readonly<Record<string, string | undefined>>,
   name: string,
@@ -81,7 +104,24 @@ function readKey(
   // A key with a stray newline would fail every case that sends it, and say nothing of why.
   if (!/^[!-~]+$/.test(key))
     throw new UsageError(`${name} is not one word of printable characters`);
-  return { header: "Authorization", value: `Bearer ${key}` };
+  const header = "Authorization";
+  return {
+    header,
+    value: `Bearer ${key}`,
+    git: { header, value: `Basic ${btoa(`${GIT_USER}:${key}`)}` },
+  };
+}
+
+/** How far the run tested who may read what, which only the `errors` cases do. */
+function accessControl(results: readonly CaseResult[]): string {
+  const cases = results.filter(({ id }) => id.startsWith("errors."));
+  const skipped = cases.filter(({ outcome }) => outcome === "skipped").length;
+  if (skipped === cases.length) {
+    return "access control was NOT tested: every errors case needs both NEMAR_CONFORMANCE_KEY and NEMAR_CONFORMANCE_OTHER_KEY, and a dataset that the first may read and the second may not";
+  }
+  return skipped === 0
+    ? `access control was tested by all ${cases.length} errors cases`
+    : `access control was tested in part: ${skipped} of ${cases.length} errors cases were skipped`;
 }
 
 function report(results: readonly CaseResult[], print: (line: string) => void): void {
@@ -91,14 +131,19 @@ function report(results: readonly CaseResult[], print: (line: string) => void): 
   }
   const count = (outcome: CaseResult["outcome"]) =>
     results.filter((result) => result.outcome === outcome).length;
+  print(accessControl(results));
   print(`${count("pass")} passed, ${count("fail")} failed, ${count("skipped")} skipped`);
 }
 
-/** The command, with what it reads and writes passed in. Answers the exit status. */
+/**
+ * The command, with what it reads and writes passed in; a backend's own tests pass a `send` that asks
+ * the application in process. Answers the exit status.
+ */
 export async function main(
   argv: readonly string[],
   env: Readonly<Record<string, string | undefined>>,
   print: (line: string) => void,
+  send: (request: Request) => Promise<Response> = (request) => fetch(request),
 ): Promise<number> {
   try {
     const target = readArguments(argv);
@@ -106,7 +151,7 @@ export async function main(
     const otherCredential = readKey(env, "NEMAR_CONFORMANCE_OTHER_KEY");
     const results = await runBackendConformance({
       ...target,
-      fetch: (request) => fetch(request, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }),
+      fetch: send,
       ...(credential === undefined ? {} : { credential }),
       ...(otherCredential === undefined ? {} : { otherCredential }),
     });

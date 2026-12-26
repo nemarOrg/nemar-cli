@@ -4,10 +4,10 @@
  *
  * `host-b` is a whole backend of the authenticated data host's shape (ADR 0114), under a neutral name,
  * which this file serves on loopback: descriptor, catalog, manifest, git, objects and files, behind
- * sign-in. As it stands it passes every case. ONE TABLE then changes one thing of it a row, and says
- * which cases fail; every case of the suite is in at least one row, which a test counts. The suite is
- * meant for a backend that nobody here wrote, so a scripted one is the only thing that can be wrong on
- * purpose. nemar-api's own run, through the real Worker, is `backend/test/backend-conformance.test.ts`.
+ * sign-in, with git's own `Basic` on the git route. As it stands it passes every case. ONE TABLE then
+ * changes one thing of it a row, and says which cases fail; every case of the suite is in at least one
+ * row, which a test counts. The suite is meant for a backend that nobody here wrote, so a scripted one is
+ * the only thing that can be wrong on purpose. nemar-api's own run, through the real Worker, is `backend/test/backend-conformance.test.ts`.
  *
  * Every run here goes through `conform`, which searches every detail for the credentials, for the
  * bodies the backend answered with and for an address.
@@ -26,10 +26,12 @@ import {
   BACKEND_CONTRACT_VERSION,
   BACKEND_DESCRIPTOR_MAX_BYTES,
   BACKEND_DESCRIPTOR_PATH,
+  BACKEND_LIST_PAGES_MAX,
 } from "../shared/contract/backend";
 import {
   type CaseResult,
   type ConformanceCredential,
+  type ConformanceTarget,
   runBackendConformance,
 } from "../shared/contract/backend-conformance/run";
 import { dataPlaneManifestEntrySchema } from "../shared/contract/data-plane";
@@ -41,12 +43,16 @@ type Json = Record<string, unknown>;
 
 const READER_KEY = "reader-key-0123456789abcdef";
 const STRANGER_KEY = "stranger-key-0123456789abcdef";
-const bearer = (key: string): ConformanceCredential => ({
+const gitBasic = (key: string) => `Basic ${btoa(`nemar:${key}`)}`;
+const account = (key: string): ConformanceCredential => ({
   header: "Authorization",
   value: `Bearer ${key}`,
+  git: { header: "Authorization", value: gitBasic(key) },
 });
 
 const DATASET = "hb000001";
+/** Another one the reader may read, so that the list has two pages of one. */
+const SECOND = "hb000002";
 const UNKNOWN = "hb099900";
 const COMMIT = "c".repeat(40);
 const GIT_FILE = "sub-01/eeg/sub-01_task-a b_events.tsv";
@@ -57,12 +63,14 @@ const ANNEXED: Readonly<Record<string, string>> = { [KEY]: "1234567", [EMPTY_KEY
 /** Text of the backend's own answers that no detail may repeat. */
 const NOT_FOUND = "nothing-of-yours-is-here";
 
+const OPENAPI: Json = { path: "/api/openapi.json", auth: "required" };
+
 const DESCRIPTOR: Json = {
   contract: BACKEND_CONTRACT_NAME,
   contract_version: BACKEND_CONTRACT_VERSION,
   name: "host-b",
   api_version: "2.4.0",
-  openapi: { path: "/api/openapi.json", auth: "required" },
+  openapi: OPENAPI,
   auth: { methods: ["api_key", "session"] },
   datasets: {
     ids: { prefix_lengths: [2, 3], excluded_prefixes: ["nm", "xx", "on", "ds"], digits: 6 },
@@ -91,6 +99,15 @@ const DESCRIPTOR: Json = {
 };
 
 const ONE_MEBIBYTE = new Uint8Array(1024 * 1024).fill(32);
+
+/** A body whose length no header says. */
+const streamOf = (text: string) =>
+  new ReadableStream<Uint8Array>({
+    start(stream) {
+      stream.enqueue(new TextEncoder().encode(text));
+      stream.close();
+    },
+  });
 
 const encodePath = (path: string) => path.split("/").map(encodeURIComponent).join("/");
 
@@ -137,7 +154,7 @@ afterAll(() => {
   for (const server of servers) server.stop(true);
 });
 
-function serve(answer: (request: Request) => Response): string {
+function serve(answer: (request: Request) => Response | Promise<Response>): string {
   const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: answer });
   servers.push(server);
   return `http://127.0.0.1:${server.port}`;
@@ -151,16 +168,34 @@ const json = (body: unknown, status = 200, headers: Record<string, string> = {})
 
 const absent = () => json({ error: NOT_FOUND }, 404);
 
+function signIn({ path }: Asked): Response {
+  const headers: Record<string, string> = path.startsWith("/git/")
+    ? { "WWW-Authenticate": 'Basic realm="host-b"' }
+    : {};
+  return json({ error: "unauthenticated" }, 401, headers);
+}
+
 function bytes(asked: Asked, body: string): Response {
   const headers = { "Content-Type": "application/octet-stream" };
   if (asked.method === "HEAD") {
     return new Response(null, { headers: { ...headers, "Content-Length": String(body.length) } });
   }
   if (asked.headers.get("Range") !== "bytes=0-0") return new Response(body, { headers });
-  return body === ""
-    ? new Response(null, { status: 416 })
-    : new Response(body.slice(0, 1), { status: 206, headers });
+  if (body === "") return new Response(null, { status: 416 });
+  const range = { ...headers, "Content-Range": `bytes 0-0/${body.length}` };
+  return new Response(body.slice(0, 1), { status: 206, headers: range });
 }
+
+/** The reader's list, one page at a time; the cursor is where the next one starts. */
+function list(query: string, ids: readonly string[] = [DATASET, SECOND]): Response {
+  const params = new URLSearchParams(query);
+  const from = Number(params.get("cursor") ?? 0);
+  const to = from + Number(params.get("limit") ?? 50);
+  const datasets = ids.slice(from, to).map((id) => ({ id, name: `Dataset ${id}` }));
+  return json({ datasets, nextCursor: to < ids.length ? String(to) : null });
+}
+
+const FILE_PATH = `/f/${DATASET}/${COMMIT}/${encodePath(GIT_FILE)}`;
 
 /** What host-b answers when nothing is changed. */
 function hostB(asked: Asked, descriptor: Json): Response {
@@ -171,44 +206,43 @@ function hostB(asked: Asked, descriptor: Json): Response {
       "X-Nemar-Api-Version": "2.4.0",
     });
   }
-  if (query.includes("git-receive-pack")) return json({ error: "forbidden" }, 403);
-  if (caller === "anyone") {
-    const headers: Record<string, string> = path.startsWith("/git/")
-      ? { "WWW-Authenticate": 'Basic realm="host-b"' }
-      : {};
-    return json({ error: "unauthenticated" }, 401, headers);
-  }
+  if (query === "?service=git-receive-pack") return json({ error: "forbidden" }, 403);
+  if (caller === "anyone") return signIn(asked);
+  if (path === "/api/openapi.json") return json({ openapi: "3.1.0", paths: {} });
   const mine = caller === "reader";
-  if (path === "/api/datasets") {
-    return json({ datasets: mine ? [{ id: DATASET, name: "Oddball" }] : [], nextCursor: null });
-  }
+  if (path === "/api/datasets") return list(query, mine ? undefined : []);
   if (!mine) return absent();
   if (path === `/api/datasets/${DATASET}`) return json({ id: DATASET, name: "Oddball" });
-  if (path === `/api/datasets/${DATASET}/manifest`) return json(ENTRIES);
+  if (path === `/api/datasets/${DATASET}/manifest`) {
+    return query === "" || query === `?ref=${COMMIT}` ? json(ENTRIES) : absent();
+  }
   if (path === `/git/${DATASET}.git/info/refs` && query === "?service=git-upload-pack") {
     return new Response("001e# service=git-upload-pack\n", {
       headers: { "Content-Type": "application/x-git-upload-pack-advertisement" },
     });
   }
-  if (path === `/f/${DATASET}/${COMMIT}/${encodePath(GIT_FILE)}`) return bytes(asked, GIT_BYTES);
+  if (path === FILE_PATH) return bytes(asked, GIT_BYTES);
   const object = ANNEXED[path.slice(`/o/${DATASET}/`.length)];
   if (path.startsWith(`/o/${DATASET}/`) && object !== undefined) return bytes(asked, object);
   return absent();
 }
 
+/** Who a request is from: a key is a `Bearer` on every route but git's, which takes it as git sends it. */
+function callerOf(path: string, authorization: string | null): Caller {
+  const sent = path.startsWith("/git/") ? gitBasic : (key: string) => `Bearer ${key}`;
+  if (authorization === sent(READER_KEY)) return "reader";
+  return authorization === sent(STRANGER_KEY) ? "stranger" : "anyone";
+}
+
 function startHostB(change: Change = () => undefined, descriptor: Json = DESCRIPTOR): HostB {
   const log: Asked[] = [];
-  const callers: Readonly<Record<string, Caller>> = {
-    [`Bearer ${READER_KEY}`]: "reader",
-    [`Bearer ${STRANGER_KEY}`]: "stranger",
-  };
   const base = serve((request) => {
     const { pathname, search } = new URL(request.url);
     const asked: Asked = {
       method: request.method,
       path: pathname,
       query: search,
-      caller: callers[request.headers.get("Authorization") ?? ""] ?? "anyone",
+      caller: callerOf(pathname, request.headers.get("Authorization")),
       headers: request.headers,
     };
     log.push(asked);
@@ -217,33 +251,28 @@ function startHostB(change: Change = () => undefined, descriptor: Json = DESCRIP
   return { base, log };
 }
 
-interface Callers {
-  readonly credential?: ConformanceCredential;
-  readonly otherCredential?: ConformanceCredential;
-}
-
-const BOTH: Callers = { credential: bearer(READER_KEY), otherCredential: bearer(STRANGER_KEY) };
+const BOTH = { credential: account(READER_KEY), otherCredential: account(STRANGER_KEY) };
 
 /** No line of a run may repeat a key, a body or an address: they go into public logs. */
 function expectQuiet(text: string): void {
-  for (const secret of [READER_KEY, STRANGER_KEY, NOT_FOUND, GIT_BYTES]) {
-    expect(text).not.toContain(secret);
+  const keys = [READER_KEY, STRANGER_KEY].flatMap((key) => [key, btoa(`nemar:${key}`)]);
+  for (const secret of [...keys, NOT_FOUND, GIT_BYTES]) {
+    expect(text.toLowerCase()).not.toContain(secret.toLowerCase());
   }
   expect(text).not.toMatch(/https?:|127\.0\.0\.1|\?/i);
 }
 
+/** One run against a host, as both accounts unless `given` says otherwise. */
 async function conform(
-  { base }: HostB,
-  callers: Callers = BOTH,
-  unknown = UNKNOWN,
-  send: (request: Request) => Promise<Response> = (request) => fetch(request),
+  { base }: Pick<HostB, "base">,
+  given: Partial<ConformanceTarget> = BOTH,
 ): Promise<CaseResult[]> {
   const results = await runBackendConformance({
     base,
     dataset: DATASET,
-    unknown,
-    fetch: send,
-    ...callers,
+    unknown: UNKNOWN,
+    fetch: (request) => fetch(request),
+    ...given,
   });
   for (const { detail } of results) expectQuiet(detail);
   return results;
@@ -268,33 +297,66 @@ function describedWith(parts: Record<string, unknown>): Json {
   return copy;
 }
 
-/** The manifest with one entry changed, answered to a reader. */
+/** The manifest with one entry changed, answered to a reader at any ref that exists. */
 const manifestWith =
   (index: number, change: Json): Change =>
-  ({ path, caller }) =>
-    path.endsWith("/manifest") && caller === "reader"
+  ({ path, caller, query }) =>
+    path.endsWith("/manifest") && caller === "reader" && !query.includes("no-such-ref")
       ? json(ENTRIES.map((entry, at) => (at === index ? { ...entry, ...change } : entry)))
       : undefined;
 
-const whenPath =
-  (matches: (asked: Asked) => boolean, answer: (asked: Asked) => Response): Change =>
+type Match = (asked: Asked) => boolean;
+
+const when =
+  (matches: Match, answer: (asked: Asked) => Response): Change =>
   (asked) =>
     matches(asked) ? answer(asked) : undefined;
 
-const isDescriptor = ({ path }: Asked) => path === BACKEND_DESCRIPTOR_PATH;
-const isList = ({ path, caller }: Asked) => path === "/api/datasets" && caller === "reader";
-const isItem = ({ path }: Asked) => /^\/api\/datasets\/[^/]+$/.test(path);
-const isManifest = ({ path, caller }: Asked) => path.endsWith("/manifest") && caller === "reader";
-const isFetch = ({ query }: Asked) => query === "?service=git-upload-pack";
-const isPush = ({ query }: Asked) => query === "?service=git-receive-pack";
-const isObject = ({ path }: Asked) => path.startsWith("/o/");
-const isFile = ({ path }: Asked) => path.startsWith("/f/");
-const fromStranger =
-  (matches: (asked: Asked) => boolean) =>
-  (asked: Asked): boolean =>
-    asked.caller === "stranger" && matches(asked) && asked.path.includes(DATASET);
+/** The first change that answers. */
+const oneOf =
+  (...changes: readonly Change[]): Change =>
+  (asked) => {
+    for (const change of changes) {
+      const answer = change(asked);
+      if (answer !== undefined) return answer;
+    }
+    return undefined;
+  };
 
-/** An answer with the same status and another body: it names the dataset it hides. */
+const by =
+  (caller: Caller, matches: Match): Match =>
+  (asked) =>
+    asked.caller === caller && matches(asked);
+const using =
+  (method: string, matches: Match): Match =>
+  (asked) =>
+    asked.method === method && matches(asked);
+/** Of the dataset that is here, or of the id that is not. */
+const about =
+  (id: string, matches: Match): Match =>
+  (asked) =>
+    asked.path.includes(id) && matches(asked);
+
+const isDescriptor: Match = ({ path }) => path === BACKEND_DESCRIPTOR_PATH;
+const isOpenApi: Match = ({ path }) => path === "/api/openapi.json";
+const isAnyList: Match = ({ path }) => path === "/api/datasets";
+const isList = by("reader", isAnyList);
+const isItem: Match = ({ path }) => /^\/api\/datasets\/[^/]+$/.test(path);
+const isAnyManifest: Match = ({ path }) => path.endsWith("/manifest");
+const isManifest = by("reader", isAnyManifest);
+/** A manifest at a ref that does not exist. */
+const isNowhere: Match = ({ query }) => query === "?ref=conformance-no-such-ref";
+const isFetch: Match = ({ query }) => query === "?service=git-upload-pack";
+const isPush: Match = ({ query }) => query === "?service=git-receive-pack";
+const isObject: Match = ({ path }) => path.startsWith("/o/");
+const isFile: Match = ({ path }) => path.startsWith("/f/");
+/** The object the range is asked of: the first that is not empty. */
+const isRange = by("reader", ({ path, headers }) => path.endsWith(KEY) && headers.has("Range"));
+
+/** What host-b answers for what is not there, to whoever asks. */
+const refusalOf = (asked: Asked) => (asked.caller === "anyone" ? signIn(asked) : absent());
+
+/** An answer with the status of a refusal and another body: it names the dataset it hides. */
 const hidden = () => json({ error: NOT_FOUND, dataset: DATASET }, 404);
 
 const DEPEND_ON_PARSE = [
@@ -302,6 +364,7 @@ const DEPEND_ON_PARSE = [
   "descriptor.words",
   "descriptor.capabilities",
   "descriptor.headers",
+  "descriptor.openapi",
 ];
 const DEPEND_ON_ANSWER = [
   "descriptor.parses",
@@ -310,13 +373,19 @@ const DEPEND_ON_ANSWER = [
   "descriptor.capabilities",
   "descriptor.paths",
   "descriptor.headers",
+  "descriptor.head",
   "descriptor.open",
+  "descriptor.openapi",
 ];
 const DEPEND_ON_ENTRIES = [
+  "manifest.ref",
   "manifest.git-tracked",
+  "manifest.git-tracked-read",
   "manifest.annexed",
   "objects.range",
   "objects.unknown",
+  "errors.git-tracked",
+  "errors.annexed",
   "errors.object",
   "errors.file",
 ];
@@ -332,26 +401,49 @@ interface Row {
   readonly skips?: readonly string[];
 }
 
+const WITHOUT_MANIFEST = {
+  capabilities: ["catalog", "git", "objects"],
+  routes: Object.fromEntries(
+    Object.entries(DESCRIPTOR.routes as Json).filter(([name]) => name !== "manifest"),
+  ),
+};
+const WITHOUT_OBJECTS = {
+  capabilities: ["catalog", "git", "manifest"],
+  routes: Object.fromEntries(
+    Object.entries(DESCRIPTOR.routes as Json).filter(([name]) => name !== "objects"),
+  ),
+};
+const WITHOUT_FILES = {
+  routes: Object.fromEntries(
+    Object.entries(DESCRIPTOR.routes as Json).filter(([name]) => name !== "files"),
+  ),
+};
+/** A list paged by an offset, as nemar-api's is. */
+const BY_OFFSET = {
+  "datasets.list.paging": {
+    style: "offset",
+    param: "offset",
+    limit: { param: "limit", max: 200 },
+  },
+};
+
 const ROWS: readonly Row[] = [
   // descriptor
   {
     what: "no descriptor",
-    change: whenPath(isDescriptor, absent),
+    change: when(using("GET", isDescriptor), absent),
     fails: { "descriptor.answers": /^404 at/ },
     skips: DEPEND_ON_ANSWER,
   },
   {
     what: "a page where the descriptor should be",
-    change: whenPath(isDescriptor, () => new Response("<html>")),
+    change: when(isDescriptor, () => new Response("<html>")),
     fails: { "descriptor.answers": /not JSON/ },
     skips: DEPEND_ON_ANSWER,
   },
   {
-    what: "a descriptor longer than a client reads",
-    change: whenPath(
-      isDescriptor,
-      () => new Response(" ".repeat(BACKEND_DESCRIPTOR_MAX_BYTES + 1)),
-    ),
+    what: "a descriptor one byte longer than a client reads",
+    change: when(isDescriptor, () => new Response(" ".repeat(BACKEND_DESCRIPTOR_MAX_BYTES + 1))),
     fails: { "descriptor.answers": /longer than the 65536 bytes/ },
     skips: DEPEND_ON_ANSWER,
   },
@@ -366,37 +458,51 @@ const ROWS: readonly Row[] = [
     described: { contract_version: "1.7.0" },
     fails: { "descriptor.version": /1\.7\.0/ },
   },
-  {
-    what: "an extra top-level key",
-    described: { motto: "none" },
-    fails: { "descriptor.words": /top-level keys motto$/ },
-  },
-  {
-    what: "a route the contract does not name",
-    described: { "routes.zarr_index": "/z/{id}" },
-    fails: { "descriptor.words": /routes zarr_index$/ },
-  },
+  ...(
+    [
+      ["the top level", "motto", "motto"],
+      ["openapi", "openapi.pth", "openapi.pth"],
+      ["auth", "auth.metods", "auth.metods"],
+      ["datasets", "datasets.curent_ref", "datasets.curent_ref"],
+      ["datasets.ids", "datasets.ids.excluded_prefixs", "datasets.ids.excluded_prefixs"],
+      ["datasets.list", "datasets.list.nam", "datasets.list.nam"],
+      ["the paging", "datasets.list.paging.limt", "datasets.list.paging.limt"],
+      [
+        "the page limit",
+        "datasets.list.paging.limit.maximum",
+        "datasets.list.paging.limit.maximum",
+      ],
+      ["the routes", "routes.zarr_index", "routes.zarr_index"],
+    ] as const
+  ).map(([where, path, said]) => ({
+    what: `a mistyped key in ${where}`,
+    described: { [path]: "x" },
+    fails: { "descriptor.words": new RegExp(`: ${said.replaceAll(".", "\\.")}$`) },
+  })),
   {
     what: "a capability the contract does not name",
     described: { capabilities: ["catalog", "git", "objects", "manifest", "zar"] },
-    fails: { "descriptor.words": /capabilities zar$/ },
+    fails: { "descriptor.words": /capabilities: zar$/ },
   },
   {
     what: "an auth method the contract does not name",
     described: { "auth.methods": ["api_key", "sesion"] },
-    fails: { "descriptor.words": /auth\.methods sesion$/ },
+    fails: { "descriptor.words": /auth\.methods: sesion$/ },
   },
   {
     what: "no auth method the contract names",
     described: { "auth.methods": ["passkey"] },
-    fails: { "descriptor.words": /auth\.methods passkey$/ },
+    fails: { "descriptor.words": /auth\.methods: passkey$/ },
   },
   {
     what: "a name that is more than a word, which is not repeated",
     described: { "\u001b[2J https://x/?key": 1 },
-    fails: {
-      "descriptor.words": /top-level keys \(a name that is no plain word\)$/,
-    },
+    fails: { "descriptor.words": /: \(no plain word\)$/ },
+  },
+  {
+    what: "more names than a detail holds",
+    described: { a1: 1, a2: 1, a3: 1, a4: 1, a5: 1, a6: 1, a7: 1 },
+    fails: { "descriptor.words": /: a1, a2, a3, a4, a5$/ },
   },
   {
     what: "a capability with no case in this version",
@@ -404,24 +510,30 @@ const ROWS: readonly Row[] = [
     fails: { "descriptor.capabilities": /zarr$/ },
   },
   {
-    what: "an absolute address where a client does not look",
-    described: { "openapi.docs": " https://docs.example.org/" },
-    fails: { "descriptor.paths": /at \/openapi\/docs$/ },
-  },
-  {
     what: "an absolute address in a place a client reads",
     described: { agreements: ["HTTP://agreements.example.org/1"] },
     fails: { "descriptor.paths": /at \/agreements\/0$/ },
   },
   {
+    what: "an absolute address where a client does not look",
+    described: { "openapi.docs": " https://docs.example.org/" },
+    fails: { "descriptor.words": /openapi\.docs$/, "descriptor.paths": /at \/openapi\/docs$/ },
+  },
+  {
     what: "an absolute address under a key that is more than a word",
     described: { "openapi.\u001b[2J": "https://docs.example.org/" },
-    fails: { "descriptor.paths": /at \/openapi\/\(a name that is no plain word\)$/ },
+    fails: {
+      "descriptor.words": /openapi\.\(no plain word\)$/,
+      "descriptor.paths": /at \/openapi\/\(no plain word\)$/,
+    },
   },
   {
     what: "an absolute address as a key",
     described: { "openapi.mirrors": { "https://mirror.example.org": true } },
-    fails: { "descriptor.paths": /a key of \/openapi\/mirrors\/$/ },
+    fails: {
+      "descriptor.words": /openapi\.mirrors$/,
+      "descriptor.paths": /a key of \/openapi\/mirrors\/$/,
+    },
   },
   {
     what: "an absolute address for a route: a client refuses it too",
@@ -431,12 +543,12 @@ const ROWS: readonly Row[] = [
   },
   {
     what: "no Cache-Control",
-    change: whenPath(isDescriptor, () => json(DESCRIPTOR, 200, { "X-Nemar-Api-Version": "2.4.0" })),
+    change: when(isDescriptor, () => json(DESCRIPTOR, 200, { "X-Nemar-Api-Version": "2.4.0" })),
     fails: { "descriptor.headers": /Cache-Control/ },
   },
   {
     what: "no version header",
-    change: whenPath(isDescriptor, () => json(DESCRIPTOR, 200, { "Cache-Control": "no-store" })),
+    change: when(isDescriptor, () => json(DESCRIPTOR, 200, { "Cache-Control": "no-store" })),
     fails: { "descriptor.headers": /^no X-Nemar-Api-Version/ },
   },
   {
@@ -445,20 +557,49 @@ const ROWS: readonly Row[] = [
     fails: { "descriptor.headers": /is not api_version/ },
   },
   {
+    what: "no HEAD of the descriptor",
+    change: when(using("HEAD", isDescriptor), () => json({}, 405)),
+    fails: { "descriptor.head": /^405 at HEAD/ },
+  },
+  {
+    what: "a HEAD of the descriptor without its headers",
+    change: when(using("HEAD", isDescriptor), () => new Response(null)),
+    fails: { "descriptor.head": /Cache-Control header .* is not that of a GET/ },
+  },
+  {
     what: "a descriptor that says something else to a reader, in as many bytes",
-    change: whenPath(
-      (asked) => isDescriptor(asked) && asked.caller === "reader",
-      () => json({ ...DESCRIPTOR, name: "host-r" }),
-    ),
+    change: when(by("reader", isDescriptor), () => json({ ...DESCRIPTOR, name: "host-r" })),
     fails: { "descriptor.open": /other bytes/ },
   },
   {
     what: "a descriptor that is refused to a reader",
-    change: whenPath(
-      (asked) => isDescriptor(asked) && asked.caller === "reader",
-      () => json(DESCRIPTOR, 403),
-    ),
+    change: when(by("reader", isDescriptor), () => json(DESCRIPTOR, 403)),
     fails: { "descriptor.open": /^403 at/ },
+  },
+  {
+    what: "no OpenAPI document where the descriptor says",
+    change: when(by("reader", isOpenApi), absent),
+    fails: { "descriptor.openapi": /^404 at openapi\.path, not 200$/ },
+  },
+  {
+    what: "a page where the OpenAPI document should be",
+    change: when(by("reader", isOpenApi), () => new Response("<html>")),
+    fails: { "descriptor.openapi": /no OpenAPI document/ },
+  },
+  {
+    what: "JSON that is no OpenAPI document",
+    change: when(by("reader", isOpenApi), () => json({ error: NOT_FOUND })),
+    fails: { "descriptor.openapi": /no OpenAPI document/ },
+  },
+  {
+    what: "an OpenAPI document that is open to anyone and said not to be",
+    change: when(isOpenApi, () => json({ openapi: "3.1.0" })),
+    fails: { "descriptor.openapi": /^200 at openapi\.path without a credential/ },
+  },
+  {
+    what: "an OpenAPI document that is said to be open and is not",
+    described: { "openapi.auth": "none" },
+    fails: { "descriptor.openapi": /^401 at openapi\.path, not 200$/ },
   },
   // catalog
   {
@@ -466,93 +607,196 @@ const ROWS: readonly Row[] = [
     described: { "datasets.ids": { prefixes: ["hc"], digits: 6 } },
     fails: {
       "catalog.ids": /does not match dataset$/,
-      "catalog.list": /does not match 1 of 1 entries/,
+      "catalog.list": /does not match 2 of 2 entries/,
       "manifest.entries": /invalid_id/,
       "errors.manifest": /invalid_id/,
     },
-    skips: DEPEND_ON_ENTRIES,
+    skips: ["manifest.ref", ...DEPEND_ON_ENTRIES.slice(1, 6), "errors.list"].concat(
+      DEPEND_ON_ENTRIES.slice(6),
+    ),
   },
   {
     what: "a list with an entry of another backend's",
-    change: whenPath(isList, () =>
-      json({
-        datasets: [
-          { id: DATASET, name: "Oddball" },
-          { id: "nm000104", name: "Another" },
-        ],
-      }),
-    ),
+    change: when(isList, ({ query }) => list(query, [DATASET, "nm000104"])),
     fails: { "catalog.list": /does not match 1 of 2 entries/ },
   },
   {
     what: "a list that is not where the descriptor says",
     described: { "datasets.list.items": "/items" },
-    fails: { "catalog.list": /invalid_list_answer/ },
+    fails: {
+      "catalog.list": /invalid_list_answer/,
+      "catalog.paging": /invalid_list_answer/,
+      "errors.list": /invalid_list_answer/,
+    },
   },
   {
     what: "a list with nothing in it, which shows nothing",
-    change: whenPath(isList, () => json({ datasets: [], nextCursor: null })),
+    change: when(isList, ({ query }) => list(query, [])),
     fails: {},
-    skips: ["catalog.list"],
+    skips: ["catalog.list", "catalog.paging", "errors.list"],
+  },
+  {
+    what: "a list whose first page is empty, which shows nothing of the next",
+    change: when(isList, ({ query }) =>
+      query === "?limit=1" ? json({ datasets: [], nextCursor: "0" }) : list(query),
+    ),
+    fails: {},
+    skips: ["catalog.paging"],
+  },
+  {
+    what: "a list of one page, which shows nothing of the next",
+    change: when(isList, ({ query }) => list(query, [DATASET])),
+    fails: {},
+    skips: ["catalog.paging"],
   },
   {
     what: "a list that is not UTF-8",
-    change: whenPath(
+    change: when(
       isList,
       () => new Response(Buffer.from(`{"datasets":[{"id":"${DATASET}","name":"\xe9"}]}`, "latin1")),
     ),
-    fails: { "catalog.list": /not JSON/ },
+    fails: {
+      "catalog.list": /not JSON/,
+      "catalog.paging": /not JSON/,
+      "errors.list": /not JSON/,
+    },
   },
   {
-    what: "a list that never ends",
-    change: whenPath(
-      isList,
-      () => new Response(new ReadableStream({ pull: (stream) => stream.enqueue(ONE_MEBIBYTE) })),
+    what: "a list that ignores its cursor",
+    change: when(isList, ({ query }) =>
+      json({ datasets: [{ id: DATASET, name: "" }], nextCursor: `${query.length}` }),
     ),
-    fails: { "catalog.list": /longer than the 16777216 bytes/ },
+    fails: { "catalog.paging": /entries of the first again/ },
+  },
+  {
+    what: "a list that ignores the size of a page",
+    change: when(isList, () => list("?limit=50")),
+    fails: { "catalog.paging": /^2 entries in a page that was asked to hold 1$/ },
+  },
+  {
+    what: "a list that ignores its offset",
+    described: BY_OFFSET,
+    change: when(isAnyList, ({ caller }) =>
+      caller === "reader" ? list("?limit=1") : json({ datasets: [] }),
+    ),
+    fails: { "catalog.paging": /entries of the first again/ },
+  },
+  {
+    what: "a list that ends at its first offset, and holds more",
+    described: BY_OFFSET,
+    change: when(isAnyList, ({ caller, query }) =>
+      caller === "reader" && !query.includes("offset") ? list(query) : json({ datasets: [] }),
+    ),
+    fails: { "catalog.paging": /^the next page is empty, and the list has 2 entries$/ },
   },
   {
     what: "no item for a dataset it holds",
-    change: whenPath((asked) => isItem(asked) && asked.caller === "reader", absent),
+    change: when(by("reader", isItem), absent),
     fails: { "catalog.item": /^404 at catalog_item, not 200$/ },
+    // The reader is refused as a stranger is, so nothing is shown.
+    skips: ["errors.item"],
   },
   {
     what: "an unknown id that is a bad request",
-    change: whenPath(
-      (asked) => isItem(asked) && asked.path.endsWith(UNKNOWN) && asked.caller === "reader",
-      () => json({ error: NOT_FOUND }, 400),
-    ),
+    change: when(about(UNKNOWN, by("reader", isItem)), () => json({ error: NOT_FOUND }, 400)),
     fails: { "catalog.unknown": /^400 at/ },
   },
   // manifest
   {
     what: "a manifest in an envelope",
-    change: whenPath(isManifest, () => json({ files: ENTRIES })),
+    change: when(isManifest, () => json({ files: ENTRIES })),
     fails: { "manifest.entries": /not a bare array/ },
     skips: DEPEND_ON_ENTRIES,
   },
   {
     what: "an empty manifest, where the contract says 404",
-    change: whenPath(isManifest, () => json([])),
+    change: when(isManifest, () => json([])),
     fails: { "manifest.entries": /404 is due/ },
     skips: DEPEND_ON_ENTRIES,
   },
   {
     what: "a manifest too large for one answer, which the contract allows",
-    change: whenPath(isManifest, () => json({ error: "too many files" }, 413)),
+    change: when(isManifest, () => json({ error: "too many files" }, 413)),
     fails: {},
     skips: ["manifest.entries", ...DEPEND_ON_ENTRIES],
   },
   {
     what: "a manifest that is cut short",
-    change: whenPath(isManifest, () => new Response('[{"path":"a"')),
+    change: when(isManifest, () => new Response('[{"path":"a"')),
     fails: { "manifest.entries": /not JSON/ },
     skips: DEPEND_ON_ENTRIES,
   },
   {
-    what: "a size that is not the file's",
+    what: "a manifest that ignores the ref it is asked at",
+    change: when(isManifest, () => json(ENTRIES)),
+    fails: { "manifest.ref": /^200 at manifest at a ref that does not exist, not 404$/ },
+  },
+  {
+    what: "a manifest that takes no ref",
+    change: when(
+      (asked) => isManifest(asked) && asked.query !== "",
+      () => json({}, 400),
+    ),
+    fails: { "manifest.ref": /^400 at manifest at the current state's ref/ },
+  },
+  {
+    what: "a manifest with other files at the ref of its own state",
+    change: when(
+      (asked) => isManifest(asked) && asked.query === `?ref=${COMMIT}`,
+      () => json(ENTRIES.slice(1)),
+    ),
+    fails: { "manifest.ref": /^other files at/ },
+  },
+  {
+    what: "a size that is less than the file's",
     change: manifestWith(0, { size: 5 }),
-    fails: { "manifest.git-tracked": /Content-Length is not size/ },
+    fails: {
+      "manifest.git-tracked": /Content-Length is not size/,
+      "manifest.git-tracked-read": /^more bytes than size/,
+    },
+  },
+  {
+    what: "a file that is served shorter than its HEAD says",
+    change: when(by("reader", using("GET", isFile)), () => new Response(GIT_BYTES.slice(1))),
+    fails: { "manifest.git-tracked-read": /^fewer bytes than size/ },
+  },
+  {
+    what: "a file whose HEAD alone is served",
+    change: when(by("reader", using("GET", isFile)), () => json({}, 503)),
+    fails: {
+      "manifest.git-tracked-read": /^503 at/,
+      "errors.git-tracked": /^503 at .* to the reader of restricted$/,
+      "errors.file": /^503 at files to the reader of restricted$/,
+    },
+  },
+  {
+    what: "a file whose HEAD has no Content-Length",
+    change: when(
+      by("reader", using("HEAD", isFile)),
+      () => new Response(new ReadableStream({ pull: (stream) => stream.enqueue(ONE_MEBIBYTE) })),
+    ),
+    fails: { "manifest.git-tracked": /^no Content-Length header/ },
+  },
+  {
+    what: "a git-tracked file whose HEAD redirects",
+    change: when(by("reader", using("HEAD", isFile)), () =>
+      Response.redirect(`/o/${DATASET}/${KEY}`, 302),
+    ),
+    fails: { "manifest.git-tracked": /^302 at/ },
+  },
+  {
+    what: "an annexed file whose HEAD redirects to nothing",
+    change: when(by("reader", using("HEAD", about(EMPTY_KEY, isObject))), () =>
+      Response.redirect("/gone", 302),
+    ),
+    fails: { "manifest.annexed": /^302, then 404 at/ },
+  },
+  {
+    what: "an annexed file whose HEAD redirects to another one",
+    change: when(by("reader", using("HEAD", about(EMPTY_KEY, isObject))), () =>
+      Response.redirect(`/o/${DATASET}/${KEY}`, 302),
+    ),
+    fails: { "manifest.annexed": /Content-Length is not size/ },
   },
   {
     what: "an annexed file whose address is no HTTP address",
@@ -560,6 +804,7 @@ const ROWS: readonly Row[] = [
     fails: {
       "manifest.annexed": /no HTTP address/,
       "objects.unknown": /not an address of the objects route/,
+      "errors.annexed": /no HTTP address/,
       "errors.object": /not an address of the objects route/,
     },
   },
@@ -571,158 +816,407 @@ const ROWS: readonly Row[] = [
       "objects.unknown": /not an address of the objects route/,
       "errors.object": /not an address of the objects route/,
     },
-  },
-  {
-    what: "a file whose HEAD has no Content-Length",
-    change: whenPath(
-      (asked) => isFile(asked) && asked.method === "HEAD",
-      () => new Response(new ReadableStream({ pull: (stream) => stream.enqueue(ONE_MEBIBYTE) })),
-    ),
-    fails: { "manifest.git-tracked": /^no Content-Length header/ },
-  },
-  {
-    what: "a file whose HEAD redirects",
-    change: whenPath(
-      (asked) => isFile(asked) && asked.method === "HEAD",
-      () => Response.redirect(`/o/${DATASET}/${KEY}`, 302),
-    ),
-    fails: { "manifest.git-tracked": /^302 at/ },
+    skips: ["errors.annexed"],
   },
   {
     what: "a git-tracked file whose address is not of the files route",
     described: { "routes.files": "/files/{id}/{ref}/{path}" },
     fails: { "errors.file": /not an address of the files route/ },
+    skips: ["manifest.ref"],
   },
   // git
   {
     what: "a repository that is a page",
-    change: whenPath(
-      (asked) => isFetch(asked) && asked.caller === "reader",
+    change: when(
+      by("reader", isFetch),
       () => new Response("<html>", { headers: { "Content-Type": "text/html" } }),
     ),
     fails: { "git.advertisement": /Content-Type/ },
   },
   {
+    what: "an advertisement whose media type git does not take",
+    change: when(
+      by("reader", isFetch),
+      () =>
+        new Response("001e# service=git-upload-pack\n", {
+          headers: {
+            "Content-Type": "application/x-git-upload-pack-advertisement; charset=utf-8",
+          },
+        }),
+    ),
+    fails: { "git.advertisement": /Content-Type/ },
+  },
+  {
     what: "a repository anyone reads",
-    change: whenPath(
-      (asked) => isFetch(asked) && asked.caller === "anyone",
+    change: when(
+      about(DATASET, by("anyone", isFetch)),
       () => new Response("001e# service=git-upload-pack\n"),
     ),
-    fails: { "git.sign-in": /^200 at .*, not 401$/ },
+    fails: {
+      "git.sign-in": /^200 at .*, not 401$/,
+      "errors.git": /^200 at GET git-upload-pack with no credential, which is no refusal$/,
+    },
   },
   {
     what: "a 401 that does not make git ask for a credential",
-    change: whenPath(
-      (asked) => isFetch(asked) && asked.caller === "anyone",
-      () => json({}, 401),
+    change: when(by("anyone", isFetch), () => json({}, 401)),
+    fails: { "git.sign-in": /^no WWW-Authenticate/ },
+  },
+  {
+    what: "a 401 that asks for what git does not send",
+    change: when(by("anyone", isFetch), () =>
+      json({}, 401, { "WWW-Authenticate": 'Bearer realm="basic"' }),
     ),
-    fails: { "git.sign-in": /WWW-Authenticate/ },
+    fails: { "git.sign-in": /does not offer Basic/ },
+  },
+  {
+    what: "a 401 for a repository that is here, and a 404 for one that is not",
+    change: when(about(UNKNOWN, by("anyone", isFetch)), absent),
+    fails: {
+      "git.sign-in": /tells a dataset from unknown by the status, 401 and 404$/,
+      "errors.git": /tells a dataset from unknown by the status, 401 and 404$/,
+    },
+  },
+  {
+    what: "a challenge that names the repository",
+    change: when(about(DATASET, by("anyone", isFetch)), () =>
+      json({ error: "unauthenticated" }, 401, { "WWW-Authenticate": `Basic realm="${DATASET}"` }),
+    ),
+    fails: {
+      "git.sign-in": /by the value of WWW-Authenticate$/,
+      "errors.git": /by the value of WWW-Authenticate$/,
+    },
   },
   {
     what: "a repository that takes a push",
-    change: whenPath(isPush, () => new Response("001f# service=git-receive-pack\n")),
+    change: when(isPush, () => new Response("001f# service=git-receive-pack\n")),
     fails: { "git.no-push": /^200 at/, "git.no-push-anonymous": /^200 at/ },
   },
   {
     what: "a push that is refused only for want of a credential",
-    change: whenPath(
-      (asked) => isPush(asked) && asked.caller === "anyone",
-      () => json({}, 401),
-    ),
+    change: when(by("anyone", isPush), () => json({}, 401)),
     fails: { "git.no-push-anonymous": /^401 at/ },
+  },
+  {
+    what: "a push that is refused in another way where there is no repository",
+    change: when(about(UNKNOWN, isPush), absent),
+    fails: {
+      "git.no-push": /with a credential tells .* by the status, 403 and 404$/,
+      "git.no-push-anonymous": /without a credential tells .* by the status, 403 and 404$/,
+    },
   },
   {
     what: "upload declared, whose cases a later version holds",
     described: { capabilities: ["catalog", "git", "objects", "manifest", "upload"] },
-    change: whenPath(isPush, () => new Response("001f# service=git-receive-pack\n")),
+    change: when(isPush, () => new Response("001f# service=git-receive-pack\n")),
     fails: { "descriptor.capabilities": /upload$/ },
     skips: ["git.no-push", "git.no-push-anonymous"],
   },
   // objects
-  {
-    what: "an object that is refused",
-    change: whenPath(
-      (asked) => isObject(asked) && asked.path.endsWith(KEY) && asked.method === "GET",
-      () => json({}, 503),
+  ...(
+    [
+      [503, "a refusal"],
+      [204, "an empty success"],
+      [404, "a refusal that names another place"],
+    ] as const
+  ).map(([status, what]) => ({
+    what: `an object whose range is ${what}`,
+    change: when(
+      isRange,
+      () => new Response(null, { status, headers: { Location: `/o/${DATASET}/${EMPTY_KEY}` } }),
     ),
-    fails: { "objects.range": /^503 at objects/ },
+    fails: { "objects.range": new RegExp(`^${status} at objects, not 206 or 200$`) },
+  })),
+  {
+    what: "an object that redirects without saying where",
+    change: when(isRange, () => new Response(null, { status: 302 })),
+    fails: { "objects.range": /^302 at objects, not 206 or 200$/ },
   },
   {
     what: "an object that redirects for ever",
-    change: whenPath(
-      (asked) => isObject(asked) && asked.path.endsWith(KEY) && asked.method === "GET",
-      ({ path }) => Response.redirect(path, 302),
-    ),
+    change: when(isRange, ({ path }) => Response.redirect(path, 302)),
     fails: { "objects.range": /more than 5 redirects/ },
   },
   {
     what: "an object that redirects to something that is not served over HTTP",
-    change: whenPath(
-      (asked) => isObject(asked) && asked.path.endsWith(KEY) && asked.method === "GET",
+    change: when(
+      isRange,
       () => new Response(null, { status: 302, headers: { Location: "file:///etc/hosts" } }),
     ),
     fails: { "objects.range": /^302 at objects to no HTTP address$/ },
   },
+  ...(
+    [
+      ["no Content-Range", "1", undefined, /Content-Range/],
+      ["the Content-Range of another size", "1", "bytes 0-0/8", /Content-Range/],
+      ["the Content-Range of another byte", "1", "bytes 1-1/7", /Content-Range/],
+      ["more than the byte that was asked for", "12", "bytes 0-0/7", /more than one byte$/],
+      ["no byte at all", "", "bytes 0-0/7", /no byte$/],
+    ] as const
+  ).map(([what, body, range, says]) => ({
+    what: `a range with ${what}`,
+    change: when(
+      isRange,
+      () =>
+        new Response(body, {
+          status: 206,
+          headers: range === undefined ? {} : { "Content-Range": range },
+        }),
+    ),
+    fails: { "objects.range": says },
+  })),
+  ...(["12345678", "123456"] as const).flatMap((body) => [
+    {
+      what: `a whole object of ${body.length} bytes, whose size is 7`,
+      change: when(isRange, () => new Response(body)),
+      fails: { "objects.range": /its length is not size$/ },
+    },
+    {
+      what: `a whole object of ${body.length} bytes that does not say so, whose size is 7`,
+      change: when(isRange, () => new Response(streamOf(body))),
+      fails: { "objects.range": /its length is not size$/ },
+    },
+  ]),
   {
     what: "an unknown key that is a bad request",
-    change: whenPath(
-      (asked) => isObject(asked) && asked.path.includes("--000000") && asked.caller === "reader",
-      () => json({}, 400),
-    ),
+    change: when(by("reader", about("--000000", isObject)), () => json({}, 400)),
     fails: { "objects.unknown": /^400 at/ },
   },
-  // errors
   {
-    what: "an item that tells a stranger it is there",
-    change: whenPath(fromStranger(isItem), () => json({ error: NOT_FOUND }, 403)),
-    fails: { "errors.item": /^403 at catalog_item of dataset, 404 of unknown$/ },
+    what: "objects declared, and no manifest to learn a key from",
+    described: WITHOUT_MANIFEST,
+    fails: {
+      "objects.range": /^manifest is not declared/,
+      "objects.unknown": /^manifest is not declared/,
+      "errors.object": /^manifest is not declared/,
+    },
+  },
+  // errors: a stranger, a caller with no credential, and a HEAD of either
+  ...(["stranger", "anyone"] as const).flatMap((caller): Row[] => {
+    const who = caller === "stranger" ? "another account" : "no credential";
+    const read = (what: string) => new RegExp(`^200 at GET ${what} with ${who}, which is no`);
+    const headed = (what: string) => new RegExp(`^200 at HEAD ${what} with ${who}, which is no`);
+    const theDataset = (matches: Match) => about(DATASET, by(caller, matches));
+    const tracked = "the bytes_url of the first git-tracked file";
+    const annexed = "the bytes_url of the first annexed file";
+    const served = () => new Response("x");
+    return [
+      {
+        what: `a list that shows ${who} a dataset it may not read`,
+        change: when(by(caller, isAnyList), ({ query }) => list(query)),
+        fails: { "errors.list": new RegExp(`with ${who} holds restricted$`) },
+      },
+      {
+        what: `a list that shows it to ${who} on a later page`,
+        change: when(by(caller, isAnyList), ({ query }) =>
+          list(query.replace("limit=200", "limit=1"), [SECOND, "hb000003", DATASET]),
+        ),
+        fails: { "errors.list": new RegExp(`with ${who} holds restricted$`) },
+      },
+      {
+        what: `an item that ${who} reads`,
+        change: when(theDataset(isItem), served),
+        fails: { "errors.item": read("catalog_item") },
+      },
+      {
+        what: `an item whose HEAD ${who} reads`,
+        change: when(theDataset(using("HEAD", isItem)), served),
+        fails: { "errors.item": headed("catalog_item") },
+      },
+      {
+        what: `a manifest that ${who} reads`,
+        change: when(theDataset(isAnyManifest), served),
+        fails: { "errors.manifest": read("manifest") },
+      },
+      {
+        what: `a manifest whose HEAD ${who} reads`,
+        change: when(theDataset(using("HEAD", isAnyManifest)), served),
+        fails: { "errors.manifest": headed("manifest") },
+      },
+      {
+        what: `an object that ${who} reads`,
+        change: when(theDataset(isObject), served),
+        fails: { "errors.annexed": read(annexed), "errors.object": read("objects") },
+      },
+      {
+        what: `an object whose HEAD ${who} reads`,
+        change: when(theDataset(using("HEAD", isObject)), served),
+        fails: { "errors.annexed": headed(annexed), "errors.object": headed("objects") },
+      },
+      {
+        what: `a file that ${who} reads`,
+        change: when(theDataset(isFile), served),
+        fails: { "errors.git-tracked": read(tracked), "errors.file": read("files") },
+      },
+      {
+        what: `a file whose HEAD ${who} reads`,
+        change: when(theDataset(using("HEAD", isFile)), served),
+        fails: { "errors.git-tracked": headed(tracked), "errors.file": headed("files") },
+      },
+      {
+        what: `an object that ${who} is sent on to`,
+        change: when(theDataset(using("GET", isObject)), () => Response.redirect("/signed", 302)),
+        fails: {
+          "errors.annexed": /^302 at GET .*, which is no refusal$/,
+          "errors.object": /^302 at GET objects .*, which is no refusal$/,
+        },
+      },
+      {
+        what: `a file that ${who} reads and no route names`,
+        described: WITHOUT_FILES,
+        change: when(theDataset(isFile), served),
+        fails: { "errors.git-tracked": read(tracked) },
+        skips: ["manifest.ref"],
+      },
+      {
+        what: `an object that ${who} reads and no capability declares`,
+        described: WITHOUT_OBJECTS,
+        change: when(theDataset(isObject), served),
+        fails: { "errors.annexed": read(annexed) },
+      },
+    ];
+  }),
+  {
+    what: "a repository that a stranger reads",
+    change: when(
+      about(DATASET, by("stranger", isFetch)),
+      () => new Response("001e# service=git-upload-pack\n"),
+    ),
+    fails: { "errors.git": /^200 at GET git-upload-pack with another account/ },
+  },
+  {
+    what: "an item that a stranger is given, whose bytes do not come",
+    change: when(
+      about(DATASET, by("stranger", isItem)),
+      () => new Response(new ReadableStream({ start: (stream) => stream.enqueue(ONE_MEBIBYTE) })),
+    ),
+    fails: { "errors.item": /^200 at GET catalog_item with another account/ },
+  },
+  // errors: a refusal that tells what is here from what is not
+  {
+    what: "an item that is forbidden to a stranger where an unknown one is not found",
+    change: when(about(DATASET, by("stranger", isItem)), () => json({ error: NOT_FOUND }, 403)),
+    fails: { "errors.item": /by the status, 403 and 404$/ },
+  },
+  {
+    what: "an item that asks a caller to sign in where an unknown one is not found",
+    change: when(about(UNKNOWN, by("anyone", isItem)), absent),
+    fails: { "errors.item": /with no credential tells .* by the status, 401 and 404$/ },
   },
   {
     what: "an item that tells a stranger it is there, by saying nothing",
-    change: whenPath(fromStranger(isItem), () => new Response(null, { status: 404 })),
-    fails: { "errors.item": /another body/ },
+    change: when(about(DATASET, by("stranger", isItem)), () => new Response(null, { status: 404 })),
+    fails: { "errors.item": /by the body$/ },
   },
   {
     what: "a manifest that tells a stranger it is there, in the body alone",
-    change: whenPath(
-      fromStranger(({ path }) => path.endsWith("/manifest")),
-      hidden,
-    ),
-    fails: { "errors.manifest": /another body/ },
+    change: when(about(DATASET, by("stranger", isAnyManifest)), hidden),
+    fails: { "errors.manifest": /by the body$/ },
   },
   {
     what: "an object that tells a stranger it is there",
-    change: whenPath(fromStranger(isObject), hidden),
-    fails: { "errors.object": /another body/ },
+    change: when(about(DATASET, by("stranger", isObject)), hidden),
+    fails: { "errors.object": /by the body$/ },
   },
   {
     what: "a file that tells a stranger it is there",
-    change: whenPath(fromStranger(isFile), hidden),
-    fails: { "errors.file": /another body/ },
+    change: when(about(DATASET, by("stranger", isFile)), hidden),
+    fails: { "errors.file": /by the body$/ },
   },
   {
     what: "a repository that tells a stranger it is there",
-    change: whenPath(fromStranger(isFetch), hidden),
-    fails: { "errors.git": /another body/ },
+    change: when(about(DATASET, by("stranger", isFetch)), hidden),
+    fails: { "errors.git": /by the body$/ },
   },
   {
-    what: "one answer to everything a stranger asks, which says nothing of who may read what",
-    change: ({ caller, path }) =>
-      caller === "stranger" && path !== BACKEND_DESCRIPTOR_PATH ? json({}, 429) : undefined,
-    fails: {
-      "errors.item": /^429 at catalog_item of both/,
-      "errors.manifest": /^429/,
-      "errors.object": /^429/,
-      "errors.file": /^429/,
-      "errors.git": /^429/,
-    },
+    what: "an object whose HEAD gives a stranger its size",
+    change: when(
+      about(DATASET, by("stranger", using("HEAD", isObject))),
+      () =>
+        new Response(null, {
+          status: 404,
+          headers: { "Content-Type": "application/json", "Content-Length": "7" },
+        }),
+    ),
+    fails: { "errors.object": /^HEAD objects .* by the value of Content-Length$/ },
+  },
+  {
+    what: "a refusal with a header of its own",
+    change: when(about(DATASET, by("stranger", isItem)), () =>
+      json({ error: NOT_FOUND }, 404, { "X-Dataset-State": "embargoed" }),
+    ),
+    fails: { "errors.item": /by a header only one has: x-dataset-state$/ },
+  },
+  {
+    what: "a refusal without a header that the other has",
+    change: when(about(UNKNOWN, by("stranger", isItem)), () =>
+      json({ error: NOT_FOUND }, 404, { Vary: "Authorization" }),
+    ),
+    fails: { "errors.item": /by a header only one has: vary$/ },
+  },
+  {
+    what: "a header whose name repeats the credential",
+    change: when(about(DATASET, by("stranger", isItem)), () =>
+      json({ error: NOT_FOUND }, 404, {
+        [`x-${STRANGER_KEY}`]: "1",
+        [STRANGER_KEY.slice(0, 16)]: "1",
+      }),
+    ),
+    fails: { "errors.item": /only one has: \(not named here\), \(not named here\)$/ },
+  },
+  ...(["ETag", "Location"] as const).map((name) => ({
+    what: `a refusal whose ${name} is the dataset's own`,
+    change: when(by("stranger", isItem), ({ path }) =>
+      json({ error: NOT_FOUND }, 404, { [name]: `"${path.length}${path.at(-1)}"` }),
+    ),
+    fails: { "errors.item": new RegExp(`by the value of ${name}$`) },
+  })),
+  // errors: an answer that is no refusal to read
+  ...([200, 401, 405, 429, 500] as const).map((status) => ({
+    what: `a ${status} to everything a stranger asks`,
+    change: when(
+      ({ caller, path }) => caller === "stranger" && path !== BACKEND_DESCRIPTOR_PATH,
+      () => json({ datasets: [] }, status),
+    ),
+    fails: Object.fromEntries(
+      [
+        ...(status === 200 ? [] : ["list"]),
+        "item",
+        "manifest",
+        "git-tracked",
+        "annexed",
+        "object",
+        "file",
+        "git",
+      ].map((name) => [`errors.${name}`, new RegExp(`^${status} at `)]),
+    ),
+  })),
+  {
+    what: "a list that leads a stranger back to where it was",
+    change: when(by("stranger", isAnyList), () =>
+      json({ datasets: [{ id: SECOND, name: "" }], nextCursor: "again" }),
+    ),
+    fails: { "errors.list": /leads back to a page/ },
+  },
+  {
+    what: "a list that has no end for a stranger",
+    change: when(by("stranger", isAnyList), ({ query }) =>
+      json({ datasets: [], nextCursor: `${Number(/cursor=(\d+)/.exec(query)?.[1] ?? 0) + 1}` }),
+    ),
+    fails: { "errors.list": /does not end in 1000 pages$/ },
+  },
+  {
+    what: "a reader's list that does not hold the dataset, so another's shows nothing",
+    change: when(isList, ({ query }) => list(query, [SECOND, "hb000003"])),
+    fails: {},
+    skips: ["errors.list"],
   },
 ];
 
 describe("a backend that does what its descriptor says", () => {
   test("passes every case, and the README lists exactly those cases", async () => {
     const results = await conform(startHostB());
-    expect(idsOf(results, "pass")).toEqual(results.map(({ id }) => id));
+    expect(results.filter(({ outcome }) => outcome !== "pass")).toEqual([]);
     const readme = readFileSync(join(SUITE, "README.md"), "utf8");
     const listed = [...readme.matchAll(/^\| `([a-z]+\.[a-z-]+)` \| (?:`([a-z-]+)`)? ?\|/gm)];
     expect(listed.map(([, id, capability]) => ({ id, capability }))).toEqual(
@@ -733,7 +1227,7 @@ describe("a backend that does what its descriptor says", () => {
     );
   });
 
-  test("the credential and the stranger's are each sent, and never for the open descriptor's own case", async () => {
+  test("each account is asked as, and the descriptor first of all with none", async () => {
     const host = startHostB();
     await conform(host);
     expect(host.log[0]).toMatchObject({ path: BACKEND_DESCRIPTOR_PATH, caller: "anyone" });
@@ -741,15 +1235,21 @@ describe("a backend that does what its descriptor says", () => {
       new Set<Caller>(["anyone", "reader", "stranger"]),
     );
     expect(new Set(host.log.map(({ method }) => method))).toEqual(new Set(["GET", "HEAD"]));
-    // The largest page the descriptor names, and the file's bytes as they are.
-    expect(host.log.find(isList)?.query).toBe("?limit=200");
-    for (const asked of host.log.filter(({ method }) => method === "HEAD")) {
-      expect(asked.headers.get("Accept-Encoding")).toBe("identity");
+    // The largest page the descriptor names, and then the smallest.
+    expect(host.log.filter(isList).map(({ query }) => query)).toEqual([
+      "?limit=200",
+      "?limit=1",
+      "?limit=1&cursor=1",
+      "?limit=200",
+    ]);
+    // One byte of a file that may be of any size, and its bytes as they are.
+    const range = host.log.find(isRange);
+    expect(range?.path).toBe(`/o/${DATASET}/${KEY}`);
+    expect(range?.headers.get("Range")).toBe("bytes=0-0");
+    const judged = [using("HEAD", isFile), using("GET", isFile), using("HEAD", isObject)];
+    for (const asked of [range, ...judged.map((one) => host.log.find(by("reader", one)))]) {
+      expect(asked?.headers.get("Accept-Encoding")).toBe("identity");
     }
-    // One byte of a file that may be of any size.
-    const object = host.log.find((asked) => isObject(asked) && asked.method === "GET");
-    expect(object?.path).toBe(`/o/${DATASET}/${KEY}`);
-    expect(object?.headers.get("Range")).toBe("bytes=0-0");
   });
 
   /** A run of host-b with `change`, which is another way of doing what its descriptor says. */
@@ -760,13 +1260,11 @@ describe("a backend that does what its descriptor says", () => {
     return host;
   }
 
-  test("may answer a range with the whole object, as HTTP allows", async () => {
-    await expectAllPass(
-      whenPath(
-        (asked) => isObject(asked) && asked.path.endsWith(KEY) && asked.method === "GET",
-        ({ caller }) => (caller === "reader" ? new Response("1234567") : absent()),
-      ),
-    );
+  test.each([
+    ["with its length in a header", () => new Response("1234567")],
+    ["with no word of its length", () => new Response(streamOf("1234567"))],
+  ])("may answer a range with the whole object, %s, as HTTP allows", async (_how, answer) => {
+    await expectAllPass(when(isRange, answer));
   });
 
   test("may refuse a stranger with a 403, when it is the same for what is not there", async () => {
@@ -775,13 +1273,80 @@ describe("a backend that does what its descriptor says", () => {
     );
   });
 
-  test("may escape a character of an address that the contract's functions leave as it is", async () => {
-    const escaped = `/f/${DATASET}/${COMMIT}/${encodePath(GIT_FILE).replaceAll("-", "%2D")}`;
-    const withAddress = manifestWith(0, { bytes_url: escaped });
+  test("may take no HEAD where the contract asks for none", async () => {
+    await expectAllPass(when(using("HEAD", isItem), () => json({}, 405)));
+  });
+
+  test("may give one of two refusals an id of the request, or an age", async () => {
+    let asked = 0;
+    await expectAllPass(
+      when(by("stranger", isItem), () => {
+        asked += 1;
+        const chance = asked % 2 === 0 ? { "X-Request-Id": `${asked}`, Age: "12" } : {};
+        return json({ error: NOT_FOUND }, 404, chance);
+      }),
+    );
+  });
+
+  test("may have an empty page in the middle of a list that a cursor leads through", async () => {
+    await expectAllPass(
+      when(
+        (asked) => isList(asked) && asked.query === "?limit=1&cursor=1",
+        () => json({ datasets: [], nextCursor: "2" }),
+      ),
+    );
+  });
+
+  test("may forbid its OpenAPI document to a caller it does not know", async () => {
+    await expectAllPass(when(by("anyone", isOpenApi), () => json({}, 403)));
+  });
+
+  test("may be open about its OpenAPI document, in either notation", async () => {
+    const open = describedWith({ "openapi.auth": "none" });
+    await expectAllPass(
+      when(isOpenApi, () => json({ openapi: "3.1.0" })),
+      open,
+    );
+    await expectAllPass(
+      when(isOpenApi, () => new Response("# The API\nopenapi: '3.0.3'\ninfo: {}\n")),
+      open,
+    );
+  });
+
+  test("may page its list by an offset", async () => {
+    const readable = (caller: Caller) =>
+      caller === "reader" ? [DATASET, SECOND] : [SECOND, "hb000003", "hb000004"];
+    const byOffset: Change = when(isAnyList, (asked) =>
+      asked.caller === "anyone"
+        ? signIn(asked)
+        : list(asked.query.replace("offset", "cursor"), readable(asked.caller)),
+    );
+    const oneAtATime = describedWith({
+      "datasets.list.paging": { style: "offset", param: "offset", limit: { param: "n", max: 1 } },
+    });
     const host = await expectAllPass(
-      (asked) =>
-        withAddress(asked) ??
-        (asked.path === escaped && asked.caller === "reader" ? bytes(asked, GIT_BYTES) : undefined),
+      (asked) => byOffset({ ...asked, query: asked.query.replace("n=1", "limit=1") }),
+      oneAtATime,
+    );
+    expect(host.log.filter(by("stranger", isAnyList)).map(({ query }) => query)).toEqual([
+      "?n=1",
+      "?n=1&offset=1",
+      "?n=1&offset=2",
+      "?n=1&offset=3",
+    ]);
+  });
+
+  test("may escape a character of an address that the contract's functions leave as it is", async () => {
+    const escaped = FILE_PATH.replaceAll("-", "%2D");
+    const host = await expectAllPass(
+      oneOf(
+        when(isNowhere, refusalOf),
+        manifestWith(0, { bytes_url: escaped }),
+        when(
+          by("reader", ({ path }) => path === escaped),
+          (asked) => bytes(asked, GIT_BYTES),
+        ),
+      ),
     );
     expect(host.log.some(({ path }) => path === escaped)).toBe(true);
   });
@@ -793,36 +1358,57 @@ describe("a backend that does what its descriptor says", () => {
         const key = /\/o\/[^/]+\/(.+)$/.exec(String(entry.bytes_url))?.[1];
         return key === undefined ? entry : { ...entry, bytes_url: address(key) };
       });
-    const serving =
-      (manifest: readonly Json[]): Change =>
-      (asked) => {
-        if (isManifest(asked)) return json(manifest);
-        const key = /^\/o\/hb000001\/k-(.+)\.object$/.exec(asked.path)?.[1] ?? "";
-        const object = ANNEXED[key];
-        return object !== undefined && asked.caller === "reader" ? bytes(asked, object) : undefined;
-      };
+    const serving = (manifest: readonly Json[]): Change =>
+      oneOf(
+        when(isNowhere, refusalOf),
+        when(isManifest, () => json(manifest)),
+        (asked) => {
+          const key = /^\/o\/hb000001\/k-(.+)\.object$/.exec(asked.path)?.[1] ?? "";
+          const object = ANNEXED[key];
+          return object !== undefined && asked.caller === "reader"
+            ? bytes(asked, object)
+            : undefined;
+        },
+      );
     await expectAllPass(serving(entries((key) => `/o/${DATASET}/k-${key}.object`)), described);
-    // The address without that text, and that text without a key, are not of the route.
-    for (const address of [`/o/${DATASET}/${KEY}`, `/o/${DATASET}/k-.object`]) {
-      const results = await conform(startHostB(serving(entries(() => address)), described));
-      expect(detailOf(results, "objects.unknown")).toMatch(/not an address of the objects route/);
+    // The address without that text before, after or around it, and that text without a key.
+    for (const tail of [KEY, `k-${KEY}`, `${KEY}.object`, "k-.object"]) {
+      const host = startHostB(serving(entries(() => `/o/${DATASET}/${tail}`)), described);
+      expect(detailOf(await conform(host), "objects.unknown"), tail).toMatch(
+        /not an address of the objects route/,
+      );
     }
   });
 
-  test("may name an object by a key with no digest in it", async () => {
-    const worm = "WORM-s7-m1700000000--recording.edf";
-    const { base, log } = await expectAllPass((asked) => {
-      if (isManifest(asked)) {
-        return json([ENTRIES[0], { ...ENTRIES[2], bytes_url: `/o/${DATASET}/${worm}` }]);
-      }
-      return asked.path === `/o/${DATASET}/${worm}` && asked.caller === "reader"
-        ? bytes(asked, "1234567")
-        : undefined;
-    });
-    expect(log.some(({ path }) => path.includes(`--${"0".repeat(64)}`))).toBe(true);
+  test.each([
+    ["no digest in it", "WORM-s7-m1700000000--recording.edf", `SHA256E-s1--${"0".repeat(64)}`],
+    ["a digest of 32 digits", `MD5E-s7--${"ab".repeat(16)}.edf`, `MD5E-s7--${"0".repeat(32)}.edf`],
+  ])("may name an object by a key with %s", async (_what, key, unknownKey) => {
+    const { base, log } = await expectAllPass(
+      oneOf(
+        when(isNowhere, refusalOf),
+        when(isManifest, () =>
+          json([ENTRIES[0], { ...ENTRIES[2], bytes_url: `/o/${DATASET}/${key}` }]),
+        ),
+        when(
+          by("reader", ({ path }) => path === `/o/${DATASET}/${key}`),
+          (asked) => bytes(asked, "1234567"),
+        ),
+      ),
+    );
+    expect(log.some(({ path }) => path === `/o/${DATASET}/${unknownKey}`)).toBe(true);
     // The origin may be written with the slash that a browser puts after it.
-    const results = await conform({ base: `${base}/`, log });
-    expect(idsOf(results, "fail")).toEqual([]);
+    expect(idsOf(await conform({ base: `${base}/` }), "fail")).toEqual([]);
+  });
+
+  test("may leave out how a file is tracked, which makes it an annexed one", async () => {
+    const { checksum_algorithm: _left, ...untold } = ENTRIES[1] as Json;
+    await expectAllPass(
+      oneOf(
+        when(isNowhere, refusalOf),
+        when(isManifest, () => json([untold, ENTRIES[2], ENTRIES[0]])),
+      ),
+    );
   });
 });
 
@@ -844,45 +1430,242 @@ describe("a backend that does not fails the case that asks, and no other", () =>
   });
 
   test("a redirect that goes nowhere is asked six times, and no more", async () => {
-    const isRange = (asked: Asked) =>
-      asked.path === `/o/${DATASET}/${KEY}` && asked.headers.has("Range");
-    const host = startHostB(whenPath(isRange, ({ path }) => Response.redirect(path, 302)));
+    const host = startHostB(when(isRange, ({ path }) => Response.redirect(path, 302)));
     await conform(host);
     expect(host.log.filter(isRange)).toHaveLength(6);
   });
 
+  test("a list without an end is left after as many pages as the contract lets a client read", async () => {
+    const host = startHostB(
+      when(by("stranger", isAnyList), ({ query }) =>
+        json({ datasets: [], nextCursor: `${Number(/cursor=(\d+)/.exec(query)?.[1] ?? 0) + 1}` }),
+      ),
+    );
+    await conform(host);
+    expect(host.log.filter(by("stranger", isAnyList))).toHaveLength(BACKEND_LIST_PAGES_MAX);
+  });
+
   test("an unknown id of another backend's form is the caller's mistake, and is said", async () => {
-    const results = await conform(startHostB(), BOTH, "nm099900");
+    const results = await conform(startHostB(), { ...BOTH, unknown: "nm099900" });
     expect(detailOf(results, "catalog.ids")).toBe("datasets.ids does not match unknown");
+    const other = await conform(startHostB(), { ...BOTH, restricted: "nm000104" });
+    expect(detailOf(other, "catalog.ids")).toBe("datasets.ids does not match restricted");
   });
 
   test("an answer that breaks off part way is a failure, whatever the part says", async () => {
     // In process: a server whose stream fails says so in this file's output.
-    const results = await conform(startHostB(), BOTH, UNKNOWN, async (request) => {
-      const response = await fetch(request);
-      if (!request.url.includes("/manifest")) return response;
-      const whole = new Uint8Array(await response.arrayBuffer());
-      let sent = false;
-      const body = new ReadableStream<Uint8Array>({
-        pull(stream) {
-          if (sent) stream.error(new Error(NOT_FOUND));
-          else stream.enqueue(whole);
-          sent = true;
-        },
-      });
-      return new Response(body, { status: response.status });
+    const results = await conform(startHostB(), {
+      ...BOTH,
+      fetch: async (request) => {
+        const response = await fetch(request);
+        if (!request.url.endsWith("/manifest") || !response.ok) return response;
+        const whole = new Uint8Array(await response.arrayBuffer());
+        let sent = false;
+        const body = new ReadableStream<Uint8Array>({
+          pull(stream) {
+            if (sent) stream.error(new Error(NOT_FOUND));
+            else stream.enqueue(whole);
+            sent = true;
+          },
+        });
+        return new Response(body, { status: response.status });
+      },
     });
-    expect(idsOf(results, "fail")).toEqual(["manifest.entries", "errors.manifest"]);
+    expect(idsOf(results, "fail")).toEqual(["manifest.entries"]);
     expect(detailOf(results, "manifest.entries")).toBe(
       "200 at manifest, and the body broke off (Error)",
     );
   });
 
   test("a backend that is not there fails, and says so in one word", async () => {
-    const results = await conform({ base: "http://127.0.0.1:1", log: [] });
+    const results = await conform({ base: "http://127.0.0.1:1" });
     expect(idsOf(results, "fail")).toEqual(["descriptor.answers"]);
     expect(idsOf(results, "skipped")).toEqual(DEPEND_ON_ANSWER);
     expect(detailOf(results, "descriptor.answers")).toMatch(/^no answer at .* \([\w.-]+\)$/);
+  });
+
+  test("no detail holds more of a backend's text than the README says", async () => {
+    const deep: Json = {};
+    let inner = deep;
+    for (let depth = 0; depth < 400; depth++) {
+      const next: Json = {};
+      inner[`level-${depth}`] = next;
+      inner = next;
+    }
+    inner.end = "https://deep.example.org";
+    const long = Object.fromEntries([..."abcdefg"].map((letter) => [letter.repeat(40), deep]));
+    const results = await conform(startHostB(undefined, { ...DESCRIPTOR, ...long }));
+    const words = detailOf(results, "descriptor.words") ?? "";
+    expect(words.replace(/^.*?: /, "").replaceAll(", ", "")).toHaveLength(200);
+    const place = /at (.*)$/.exec(detailOf(results, "descriptor.paths") ?? "")?.[1];
+    expect(place).toHaveLength(200);
+    expect(place).toMatch(/^\/g{40}\/level-0\/.*\.\.\.$/);
+    // A name one character longer is not repeated at all.
+    const longer = startHostB(undefined, { ...DESCRIPTOR, ["h".repeat(41)]: 1 });
+    expect(detailOf(await conform(longer), "descriptor.words")).toEndWith(": (no plain word)");
+    expect(readFileSync(join(SUITE, "README.md"), "utf8")).toContain("At most 200 characters");
+  });
+});
+
+describe("what the suite reads of an answer is bounded, exactly", () => {
+  const MIB = 1024 * 1024;
+
+  /** `text` and spaces after it up to `length` bytes, a mebibyte at a time. */
+  function padded(text: string, length: number): ReadableStream<Uint8Array> {
+    let left = length - text.length;
+    return new ReadableStream({
+      start: (stream) => stream.enqueue(new TextEncoder().encode(text)),
+      pull(stream) {
+        if (left > 0) stream.enqueue(ONE_MEBIBYTE.subarray(0, Math.min(left, MIB)));
+        else stream.close();
+        left -= MIB;
+      },
+    });
+  }
+
+  /** A run whose reader is given `text` padded to `length` where `matches`, without a network. */
+  async function runWith(matches: (request: Request) => boolean, text: string, length: number) {
+    return conform(startHostB(), {
+      ...BOTH,
+      fetch: async (request) =>
+        matches(request) && request.headers.get("Authorization") === `Bearer ${READER_KEY}`
+          ? new Response(padded(text, length))
+          : fetch(request),
+    });
+  }
+
+  test("the descriptor, at 65,536 bytes", async () => {
+    const text = JSON.stringify(DESCRIPTOR).padEnd(BACKEND_DESCRIPTOR_MAX_BYTES);
+    const headers = { "Cache-Control": "no-store", "X-Nemar-Api-Version": "2.4.0" };
+    const results = await conform(
+      startHostB(when(isDescriptor, () => new Response(text, { headers }))),
+    );
+    expect(results.filter(({ outcome }) => outcome !== "pass")).toEqual([]);
+    // One more is a row of the table above.
+  });
+
+  test("a manifest, at 128 MiB", async () => {
+    const isWhole = ({ url, method }: Request) => url.endsWith("/manifest") && method === "GET";
+    const text = JSON.stringify(ENTRIES);
+    const fits = await runWith(isWhole, text, 128 * MIB);
+    expect(detailOf(fits, "manifest.entries")).toBe("200, 3 entries");
+    const tooLong = await runWith(isWhole, text, 128 * MIB + 1);
+    expect(detailOf(tooLong, "manifest.entries")).toBe(
+      "200 at manifest, longer than the 134217728 bytes the suite reads",
+    );
+  }, 60_000);
+
+  test("any other answer, at 16 MiB", async () => {
+    const isTheItem = ({ url }: Request) => url.endsWith(`/api/datasets/${DATASET}`);
+    const fits = await runWith(isTheItem, "{}", 16 * MIB);
+    expect(detailOf(fits, "catalog.item")).toBe("200");
+    const tooLong = await runWith(isTheItem, "{}", 16 * MIB + 1);
+    expect(detailOf(tooLong, "catalog.item")).toBe(
+      "200 at catalog_item, longer than the 16777216 bytes the suite reads",
+    );
+  }, 60_000);
+
+  test("two refusals that are too long to compare are not one answer", async () => {
+    const results = await conform(startHostB(), {
+      ...BOTH,
+      fetch: async (request) =>
+        isItem({ path: new URL(request.url).pathname } as Asked) &&
+        request.headers.get("Authorization") === `Bearer ${STRANGER_KEY}`
+          ? new Response(padded("", 16 * MIB + 1), { status: 404 })
+          : fetch(request),
+    });
+    expect(detailOf(results, "errors.item")).toMatch(/by a body longer than the 16777216 bytes/);
+  }, 60_000);
+});
+
+describe("a run never hangs", () => {
+  const never = () => new Promise<Response>(() => {});
+
+  test("a request that is never answered fails its case, and the run goes on", async () => {
+    // A `fetch` that does not listen to the request's signal, which is all the suite can count on.
+    const results = await conform(startHostB(), {
+      ...BOTH,
+      requestTimeoutMs: 500,
+      fetch: (request) =>
+        request.url.endsWith(`/api/datasets/${UNKNOWN}`) ? never() : fetch(request),
+    });
+    expect(detailOf(results, "catalog.unknown")).toBe(
+      "no whole answer at catalog_item of unknown in 500 ms",
+    );
+    expect(idsOf(results, "fail")).toEqual(["catalog.unknown", "errors.item"]);
+    expect(idsOf(results, "skipped")).toEqual([]);
+  });
+
+  test("a body that stops arriving is held to the same deadline, and its request is told", async () => {
+    let told = false;
+    const results = await conform(startHostB(), {
+      ...BOTH,
+      requestTimeoutMs: 500,
+      fetch: async (request) => {
+        if (!request.url.endsWith(`/api/datasets/${DATASET}`)) return fetch(request);
+        request.signal.addEventListener("abort", () => {
+          told = true;
+        });
+        return new Response(
+          new ReadableStream({ start: (stream) => stream.enqueue(new Uint8Array([123])) }),
+          { status: request.headers.has("Authorization") ? 200 : 401 },
+        );
+      },
+    });
+    expect(detailOf(results, "catalog.item")).toBe("no whole answer at catalog_item in 500 ms");
+    expect(told).toBe(true);
+  });
+
+  test("the run's own deadline fails the case it falls in, and no later one is asked", async () => {
+    let asked = 0;
+    const results = await conform(startHostB(), {
+      ...BOTH,
+      runTimeoutMs: 300,
+      // In process, so that nothing but the request that hangs takes any time.
+      fetch: async (request) => {
+        asked += 1;
+        if (request.url.includes("/api/")) return never();
+        const headers = { "Cache-Control": "no-store", "X-Nemar-Api-Version": "2.4.0" };
+        return json(DESCRIPTOR, 200, headers);
+      },
+    });
+    // The first request under /api/ is for the OpenAPI document.
+    expect(idsOf(results, "fail")).toEqual(["descriptor.openapi"]);
+    expect(detailOf(results, "descriptor.openapi")).toBe(
+      "the run's 300 ms were over before openapi.path had answered",
+    );
+    const later = results.slice(results.findIndex(({ id }) => id === "descriptor.openapi") + 1);
+    expect(later.length).toBeGreaterThan(20);
+    expect(new Set(later.map(({ outcome, detail }) => `${outcome}: ${detail}`))).toEqual(
+      new Set(["skipped: not asked: the run's deadline had passed"]),
+    );
+    expect(asked).toBe(4);
+  });
+
+  test("a backend that answers at once is stopped by it too", async () => {
+    const results = await conform(startHostB(), {
+      ...BOTH,
+      runTimeoutMs: 20,
+      // In process, and slow to compute: no timer runs while it does.
+      fetch: async () => {
+        const until = performance.now() + 15;
+        while (performance.now() < until);
+        return json(DESCRIPTOR);
+      },
+    });
+    expect(idsOf(results, "fail").at(-1)).toMatch(/^descriptor\./);
+    expect(idsOf(results, "skipped").at(-1)).toBe("errors.git");
+  });
+
+  test("a deadline that is no time at all, or more than a timer takes, is refused", async () => {
+    for (const wrong of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 31]) {
+      for (const name of ["requestTimeoutMs", "runTimeoutMs"]) {
+        const run = conform({ base: "http://127.0.0.1:1" }, { [name]: wrong });
+        expect(await run.then(String, ({ message }: Error) => message), `${wrong}`).toStartWith(
+          `${name} must be more than 0`,
+        );
+      }
+    }
   });
 });
 
@@ -902,11 +1685,20 @@ describe("what a backend does not declare, and what a run was not given", () => 
     );
   });
 
+  test("a route that is optional and not given has no case of its own", async () => {
+    const ids = async (described: Record<string, unknown>) =>
+      (await conform(startHostB(undefined, describedWith(described)))).map(({ id }) => id);
+    const all = await ids({});
+    expect(all.filter((id) => !["errors.file"].includes(id))).toEqual(await ids(WITHOUT_FILES));
+    const noRef = { "routes.manifest": "/api/datasets/{id}/manifest" };
+    expect(all.filter((id) => id !== "manifest.ref")).toEqual(await ids(noRef));
+  });
+
   test("with no credential at all, what needs one is skipped and nothing fails", async () => {
     const results = await conform(startHostB(), {});
     expect(idsOf(results, "fail")).toEqual([]);
     expect(idsOf(results, "pass")).toEqual([
-      ...["answers", "parses", "version", "words", "capabilities", "paths", "headers"].map(
+      ...["answers", "parses", "version", "words", "capabilities", "paths", "headers", "head"].map(
         (name) => `descriptor.${name}`,
       ),
       "catalog.ids",
@@ -914,27 +1706,75 @@ describe("what a backend does not declare, and what a run was not given", () => 
       "git.no-push-anonymous",
     ]);
     expect(detailOf(results, "catalog.item")).toBe("401 at catalog_item: needs a credential");
+    expect(detailOf(results, "descriptor.openapi")).toBe(
+      "401 without a credential, and with one: needs a credential",
+    );
+  });
+
+  test("the errors cases need both accounts: one alone shows nothing", async () => {
+    for (const given of [
+      { credential: BOTH.credential },
+      { otherCredential: BOTH.otherCredential },
+    ]) {
+      const results = await conform(startHostB(), given);
+      const errors = results.filter(({ id }) => id.startsWith("errors."));
+      expect(errors).toHaveLength(8);
+      for (const { outcome, detail } of errors) {
+        expect(outcome).toBe("skipped");
+        expect(detail).toMatch(/^needs the (git )?credentials of a reader and of another account$/);
+      }
+    }
+  });
+
+  test("a key as the API takes it is not tried on git, which sends another form of it", async () => {
+    const only = ({ header, value }: ConformanceCredential) => ({ header, value });
+    const host = startHostB();
+    const results = await conform(host, {
+      credential: only(BOTH.credential),
+      otherCredential: only(BOTH.otherCredential),
+    });
+    expect(idsOf(results, "fail")).toEqual([]);
+    expect(idsOf(results, "skipped")).toEqual(["git.advertisement", "git.no-push", "errors.git"]);
+    const onGit = host.log.filter(({ path }) => path.startsWith("/git/"));
+    expect(onGit.filter(({ headers }) => headers.has("Authorization"))).toEqual([]);
+    // Sent in the API's form, a real git route refuses it.
+    const { credential } = BOTH;
+    const wrong = await conform(host, {
+      ...BOTH,
+      credential: { ...credential, git: only(credential) },
+    });
+    expect(detailOf(wrong, "git.advertisement")).toBe("401 at git-upload-pack, not 200");
   });
 
   test("a refused credential is a failure, not a missing one", async () => {
-    const results = await conform(startHostB(), { credential: bearer("not-a-key") });
+    const results = await conform(startHostB(), { credential: account("not-a-key") });
     expect(detailOf(results, "catalog.item")).toBe("401 at catalog_item, not 200");
     expect(idsOf(results, "fail")).toContain("catalog.item");
   });
 
   test("a dataset with no file of one kind skips the cases that need it", async () => {
-    const annexedOnly = whenPath(isManifest, () => json(ENTRIES.slice(1)));
-    expect(idsOf(await conform(startHostB(annexedOnly)), "skipped")).toEqual([
+    const without = (entries: readonly Json[]) =>
+      oneOf(
+        when(isNowhere, refusalOf),
+        when(isManifest, () => json(entries)),
+      );
+    expect(idsOf(await conform(startHostB(without(ENTRIES.slice(1)))), "skipped")).toEqual([
+      "manifest.ref",
       "manifest.git-tracked",
+      "manifest.git-tracked-read",
+      "errors.git-tracked",
       "errors.file",
     ]);
-    const gitOnly = whenPath(isManifest, () => json(ENTRIES.slice(0, 1)));
-    expect(idsOf(await conform(startHostB(gitOnly)), "skipped")).toEqual([
+    expect(idsOf(await conform(startHostB(without(ENTRIES.slice(0, 1)))), "skipped")).toEqual([
       "manifest.annexed",
       "objects.range",
       "objects.unknown",
+      "errors.annexed",
       "errors.object",
     ]);
+    const emptyAlone = await conform(startHostB(without(ENTRIES.slice(0, 2))));
+    expect(idsOf(emptyAlone, "skipped")).toEqual(["objects.range"]);
+    expect(detailOf(emptyAlone, "objects.range")).toMatch(/no annexed file with bytes in it$/);
   });
 });
 
@@ -943,23 +1783,35 @@ describe("the current state is the one the item names, when the descriptor says 
     "routes.manifest": "/m/{id}/{ref}",
     "datasets.current_ref": "/latest",
   });
-  const item = whenPath(
-    (asked) => isItem(asked) && asked.path.endsWith(DATASET) && asked.caller === "reader",
-    () => json({ id: DATASET, latest: "v2" }),
+  const item = when(about(DATASET, by("reader", isItem)), () =>
+    json({ id: DATASET, latest: "v2" }),
   );
-  const serveManifest: Change = (asked) =>
-    item(asked) ??
-    (asked.path === `/m/${DATASET}/v2` && asked.caller === "reader" ? json(ENTRIES) : undefined);
+  const serveManifest: Change = oneOf(
+    item,
+    when(
+      by("reader", ({ path }) => path === `/m/${DATASET}/v2`),
+      () => json(ENTRIES),
+    ),
+  );
 
-  test("the manifest is asked at that ref, for a stranger and an unknown id too", async () => {
+  test("the manifest is asked at that ref, for everyone else and an unknown id too", async () => {
     const host = startHostB(serveManifest, described);
     const results = await conform(host);
     expect(idsOf(results, "pass")).toEqual(results.map(({ id }) => id));
-    expect(host.log.filter(({ path }) => path.startsWith("/m/")).map(({ path }) => path)).toEqual([
-      `/m/${DATASET}/v2`,
-      `/m/${DATASET}/v2`,
-      `/m/${UNKNOWN}/v2`,
-    ]);
+    expect(
+      new Set(host.log.map(({ path }) => path).filter((path) => path.startsWith("/m/"))),
+    ).toEqual(new Set([`/m/${DATASET}/v2`, `/m/${UNKNOWN}/v2`]));
+  });
+
+  test("a route that takes the ref as a query is asked at the item's, and at none there is", async () => {
+    const asQuery = describedWith({ "datasets.current_ref": "/latest" });
+    const atRef = when(isManifest, ({ query }) => (query === "?ref=v2" ? json(ENTRIES) : absent()));
+    const host = startHostB(oneOf(item, atRef), asQuery);
+    const results = await conform(host);
+    expect(idsOf(results, "pass")).toEqual(results.map(({ id }) => id));
+    expect(host.log.filter(isManifest).map(({ query }) => query)).toContain(
+      "?ref=conformance-no-such-ref",
+    );
   });
 
   test("a pointer into the item of a backend with no catalog names nothing", async () => {
@@ -983,21 +1835,145 @@ describe("the current state is the one the item names, when the descriptor says 
     const results = await conform(startHostB(serveManifest, wrong));
     expect(idsOf(results, "fail")).toEqual(["manifest.entries", "errors.manifest"]);
     expect(detailOf(results, "manifest.entries")).toMatch(/no_current_ref/);
-    const noItem = await conform(startHostB(whenPath(isItem, absent), described));
+    const noItem = await conform(startHostB(when(by("reader", isItem), absent), described));
     expect(idsOf(noItem, "fail")).toEqual(["catalog.item"]);
     expect(detailOf(noItem, "manifest.entries")).toBe("needs catalog.item");
   });
 });
 
+describe("the errors cases may ask about another dataset, that everyone may not read", () => {
+  /** Anyone reads `DATASET` here; `SECOND` is the reader's alone, with files of its own. */
+  const secondOf = (text: unknown) =>
+    JSON.parse(JSON.stringify(text).replaceAll(DATASET, SECOND)) as Json[];
+  const SECOND_ENTRIES = secondOf(ENTRIES);
+  const isRef = ({ query }: Asked) => query === "" || query === `?ref=${COMMIT}`;
+  const openDataset: Change = (asked) => {
+    const { path, caller } = asked;
+    if (path === "/api/datasets") {
+      return list(asked.query, caller === "reader" ? [DATASET, SECOND] : [DATASET]);
+    }
+    if (path.includes(SECOND) && caller === "reader") {
+      if (isItem(asked)) return json({ id: SECOND, name: "Hidden" });
+      if (isAnyManifest(asked)) return isRef(asked) ? json(SECOND_ENTRIES) : absent();
+      return hostB({ ...asked, path: path.replace(SECOND, DATASET) }, DESCRIPTOR);
+    }
+    const isOpen = path.includes(DATASET) && !path.startsWith("/git/");
+    return isOpen ? hostB({ ...asked, caller: "reader" }, DESCRIPTOR) : undefined;
+  };
+  const given = { ...BOTH, restricted: SECOND };
+
+  test("one run then passes everything, and without it the errors cases fail", async () => {
+    const results = await conform(startHostB(openDataset), given);
+    expect(results.filter(({ outcome }) => outcome !== "pass")).toEqual([]);
+    const itself = await conform(startHostB(openDataset));
+    expect(idsOf(itself, "fail")).toEqual(
+      ["list", "item", "manifest", "git-tracked", "annexed", "object", "file"].map(
+        (name) => `errors.${name}`,
+      ),
+    );
+  });
+
+  test("objects whose dataset has no manifest to be found in fail for that one too", async () => {
+    const results = await conform(startHostB(openDataset, describedWith(WITHOUT_MANIFEST)), given);
+    expect(detailOf(results, "errors.object")).toBe(
+      "manifest is not declared, so no file is known to ask for",
+    );
+  });
+
+  test("a leak of that one is found, though the other is everyone's", async () => {
+    const leak = when(
+      by("anyone", ({ path }) => path.startsWith(`/o/${SECOND}/`)),
+      () => new Response("x"),
+    );
+    const results = await conform(startHostB(oneOf(leak, openDataset)), given);
+    expect(idsOf(results, "fail")).toEqual(["errors.annexed", "errors.object"]);
+  });
+
+  const refusedAs = (status: number, matches: Match) =>
+    oneOf(
+      when(about(SECOND, by("reader", matches)), () => json({ error: NOT_FOUND }, status)),
+      openDataset,
+    );
+  const NO_FILES = ["errors.git-tracked", "errors.annexed", "errors.object", "errors.file"];
+
+  test.each([403, 404])(
+    "a route that refuses its reader with a %d too is skipped, and is no pass",
+    async (status) => {
+      const results = await conform(startHostB(refusedAs(status, isAnyManifest)), given);
+      expect(idsOf(results, "fail")).toEqual([]);
+      expect(idsOf(results, "skipped")).toEqual(["errors.manifest", ...NO_FILES]);
+      expect(detailOf(results, "errors.manifest")).toBe(
+        `${status} at manifest to its reader too, so another's refusal shows nothing`,
+      );
+    },
+  );
+
+  test("a reader who is answered neither way is a failure", async () => {
+    const results = await conform(startHostB(refusedAs(500, isAnyManifest)), given);
+    expect(idsOf(results, "fail")).toEqual(["errors.manifest", ...NO_FILES]);
+    expect(detailOf(results, "errors.manifest")).toBe(
+      "500 at manifest to the reader of restricted",
+    );
+  });
+
+  test("a leak is a failure even where the reader is refused", async () => {
+    const leak = when(about(SECOND, by("stranger", isItem)), () => json({ id: SECOND }));
+    const results = await conform(startHostB(oneOf(leak, refusedAs(404, isItem))), given);
+    expect(idsOf(results, "fail")).toEqual(["errors.item"]);
+  });
+
+  test("its current state is read from its own item, when the descriptor says so", async () => {
+    const described = describedWith({
+      "routes.manifest": "/m/{id}/{ref}",
+      "datasets.current_ref": "/latest",
+    });
+    const itemOf = (id: string, latest: string | null) =>
+      when(about(id, by("reader", isItem)), () => json({ id, latest }));
+    const manifests = when(
+      ({ path, caller }) =>
+        path === `/m/${DATASET}/v2` || (caller === "reader" && path === `/m/${SECOND}/v7`),
+      ({ path }) => json(path.includes(SECOND) ? SECOND_ENTRIES : ENTRIES),
+    );
+    const host = startHostB(
+      oneOf(itemOf(DATASET, "v2"), itemOf(SECOND, "v7"), manifests, openDataset),
+      described,
+    );
+    expect((await conform(host, given)).filter(({ outcome }) => outcome !== "pass")).toEqual([]);
+    expect(host.log.some(({ path }) => path === `/m/${UNKNOWN}/v7`)).toBe(true);
+    const noState = startHostB(
+      oneOf(itemOf(DATASET, "v2"), itemOf(SECOND, null), manifests, openDataset),
+      described,
+    );
+    const results = await conform(noState, given);
+    expect(idsOf(results, "fail")).toEqual([]);
+    expect(idsOf(results, "skipped")).toEqual(["errors.manifest", ...NO_FILES]);
+    expect(detailOf(results, "errors.manifest")).toMatch(/^restricted has no current state/);
+    const noItem = startHostB(
+      oneOf(itemOf(DATASET, "v2"), when(about(SECOND, isItem), refusalOf), manifests, openDataset),
+      described,
+    );
+    expect(idsOf(await conform(noItem, given), "skipped")).toEqual([
+      "errors.item",
+      "errors.manifest",
+      ...NO_FILES,
+    ]);
+  });
+});
+
 describe("a credential goes to the backend's own origin and nowhere else", () => {
-  /** Another origin that serves bytes to anyone, and remembers who asked. */
-  function startStore(): { base: string; seen: (string | null)[] } {
-    const seen: (string | null)[] = [];
+  /** Another origin that serves bytes to anyone, and remembers who asked for what. */
+  function startStore(): { base: string; seen: { path: string; key: string | null }[] } {
+    const seen: { path: string; key: string | null }[] = [];
     const base = serve((request) => {
-      seen.push(request.headers.get("Authorization"));
-      return request.method === "HEAD"
-        ? new Response(null, { headers: { "Content-Length": "7" } })
-        : new Response("1", { status: 206 });
+      seen.push({
+        path: new URL(request.url).pathname,
+        key: request.headers.get("Authorization"),
+      });
+      if (request.method === "HEAD") {
+        return new Response(null, { headers: { "Content-Length": "7" } });
+      }
+      const headers = { "Content-Range": "bytes 0-0/7" };
+      return new Response("1", { status: 206, headers });
     });
     return { base, seen };
   }
@@ -1006,53 +1982,71 @@ describe("a credential goes to the backend's own origin and nowhere else", () =>
     const store = startStore();
     let own = "";
     const host = startHostB(
-      whenPath(isManifest, () =>
-        json([
-          { ...ENTRIES[0], bytes_url: `${own}${ENTRIES[0]?.bytes_url}` },
-          { ...ENTRIES[2], bytes_url: `${store.base}/o/${DATASET}/${KEY}` },
-        ]),
+      when(
+        (asked) => isManifest(asked) && !isNowhere(asked),
+        () =>
+          json([
+            { ...ENTRIES[0], bytes_url: `${own}${ENTRIES[0]?.bytes_url}` },
+            { ...ENTRIES[2], bytes_url: `${store.base}/o/${DATASET}/${KEY}` },
+          ]),
       ),
     );
     own = host.base;
     const results = await conform(host);
-    expect(store.seen).toEqual([null]);
+    expect(store.seen).toEqual([{ path: `/o/${DATASET}/${KEY}`, key: null }]);
     expect(detailOf(results, "manifest.annexed")).toBe("200");
     expect(detailOf(results, "manifest.git-tracked")).toBe("200");
     // The path is one of the objects route's, and the origin is not the backend's.
     expect(idsOf(results, "fail")).toEqual(["objects.range", "objects.unknown", "errors.object"]);
+    // Who may read another origin's bytes is not this backend's to answer for.
+    expect(idsOf(results, "skipped")).toEqual(["errors.annexed"]);
   });
 
   test("not with a redirect to another origin, which is followed without it", async () => {
     const store = startStore();
     const host = startHostB(
-      whenPath(
-        ({ path, method, caller }) =>
-          path === `/o/${DATASET}/${KEY}` && method === "GET" && caller === "reader",
-        () => new Response(null, { status: 302, headers: { Location: `${store.base}/signed` } }),
+      when(by("reader", about(KEY, isObject)), () =>
+        Response.redirect(`${store.base}/store/first`, 302),
       ),
     );
     const results = await conform(host);
-    expect(store.seen).toEqual([null]);
+    expect(store.seen).toEqual([{ path: "/store/first", key: null }]);
     expect(detailOf(results, "objects.range")).toBe("302, then 206");
     expect(idsOf(results, "fail")).toEqual([]);
+  });
+
+  test("a redirect is read from where it was given, on this origin or the next", async () => {
+    const seen: string[] = [];
+    const store = serve((request) => {
+      const { pathname } = new URL(request.url);
+      seen.push(pathname);
+      // Relative to its own address, on the other origin.
+      if (pathname === "/store/first") {
+        return new Response(null, { status: 307, headers: { Location: "second" } });
+      }
+      return new Response(null, { headers: { "Content-Length": "0" } });
+    });
+    const host = startHostB(
+      when(by("reader", about(EMPTY_KEY, isObject)), () =>
+        Response.redirect(`${store}/store/first`, 302),
+      ),
+    );
+    const results = await conform(host);
+    expect(seen).toEqual(["/store/first", "/store/second"]);
+    expect(detailOf(results, "manifest.annexed")).toBe("302, then 307, then 200");
   });
 
   test("a base that is more than an origin is refused before anything is asked", async () => {
     const { base, log } = startHostB();
     for (const wrong of [`${base}/nemar`, base.replace("//", "//user:pass@"), "nemar.org", ""]) {
-      const run = runBackendConformance({
-        base: wrong,
-        dataset: DATASET,
-        unknown: UNKNOWN,
-        fetch: (request) => fetch(request),
-      });
+      const run = conform({ base: wrong });
       expect(await run.then(String, (error: Error) => error.name), wrong).toBe("TypeError");
     }
     expect(log).toEqual([]);
   });
 });
 
-test("a fault of the suite or of the caller's fetch is thrown, never a verdict", async () => {
+test("a fetch that answers no Response", async () => {
   const run = runBackendConformance({
     base: "https://api.example.org",
     dataset: DATASET,
@@ -1069,6 +2063,8 @@ describe("a manifest entry is what the data plane's own schema says", () => {
     { path: undefined },
     { size: -1 },
     { size: 1.5 },
+    { size: 0 },
+    { size: 2 ** 53 },
     { size: "20" },
     { size: undefined },
     { bytes_url: "" },
@@ -1093,7 +2089,7 @@ describe("a manifest entry is what the data plane's own schema says", () => {
       const entry = JSON.parse(JSON.stringify({ ...ENTRIES[1], ...change }));
       // Serialization drops a member that is undefined, so take it off here as well.
       for (const [key, value] of Object.entries(change)) if (value === undefined) delete entry[key];
-      const results = await conform(startHostB(whenPath(isManifest, () => json([entry]))));
+      const results = await conform(startHostB(when(isManifest, () => json([entry]))));
       const { success } = dataPlaneManifestEntrySchema.safeParse(entry);
       expect(idsOf(results, "fail").includes("manifest.entries")).toBe(!success);
     },
@@ -1104,9 +2100,10 @@ describe("the command", () => {
   async function command(
     argv: readonly string[],
     env: Record<string, string> = {},
+    send?: (request: Request) => Promise<Response>,
   ): Promise<{ code: number; lines: string[] }> {
     const lines: string[] = [];
-    const code = await main(argv, env, (line) => lines.push(line));
+    const code = await main(argv, env, (line) => lines.push(line), send);
     for (const line of lines) {
       for (const key of [READER_KEY, STRANGER_KEY]) expect(line).not.toContain(key);
     }
@@ -1118,32 +2115,80 @@ describe("the command", () => {
     NEMAR_CONFORMANCE_OTHER_KEY: STRANGER_KEY,
   };
 
-  test("prints a line for each case and the counts, and exits 0 when none fails", async () => {
+  test("prints a line for each case, how access control fared and the counts, and exits 0", async () => {
     const host = startHostB();
     const { code, lines } = await command(argvFor(host.base), KEYS);
     expect(code).toBe(0);
     const results = await conform(host);
-    expect(lines).toHaveLength(results.length + 1);
+    expect(lines).toHaveLength(results.length + 2);
     for (const [at, { id, detail }] of results.entries()) {
       expect(lines[at]).toMatch(/^pass /);
       expect(lines[at]?.split(/\s+/)[1]).toBe(id);
       expect(lines[at]?.endsWith(detail)).toBe(true);
     }
-    expect(lines.at(-1)).toBe(`${results.length} passed, 0 failed, 0 skipped`);
+    expect(lines.slice(-2)).toEqual([
+      "access control was tested by all 8 errors cases",
+      `${results.length} passed, 0 failed, 0 skipped`,
+    ]);
   });
 
-  test("without a key it skips what needs one, and still exits 0", async () => {
-    const { code, lines } = await command(argvFor(startHostB().base));
+  test.each([
+    ["no key", {}],
+    ["the reader's alone", { NEMAR_CONFORMANCE_KEY: READER_KEY }],
+    ["an empty one for the other", { ...KEYS, NEMAR_CONFORMANCE_OTHER_KEY: "" }],
+  ])("with %s it says that access control was not tested, and still exits 0", async (_w, env) => {
+    const { code, lines } = await command(argvFor(startHostB().base), env);
     expect(code).toBe(0);
+    expect(lines.at(-2)).toStartWith("access control was NOT tested: every errors case needs both");
     expect(lines.at(-1)).toMatch(/^\d+ passed, 0 failed, [1-9]\d* skipped$/);
   });
 
+  test("a run that skips some of the errors cases says how many", async () => {
+    const annexedOnly = when(
+      (asked) => isManifest(asked) && asked.query === "",
+      () => json(ENTRIES.slice(1)),
+    );
+    const { lines } = await command(argvFor(startHostB(annexedOnly).base), KEYS);
+    expect(lines.at(-2)).toBe(
+      "access control was tested in part: 2 of 8 errors cases were skipped",
+    );
+  });
+
+  test("the restricted dataset is the one the errors cases ask about", async () => {
+    const host = startHostB();
+    await command([...argvFor(host.base), "--restricted", SECOND], KEYS);
+    const asked = host.log.filter(by("stranger", isItem)).map(({ path }) => path);
+    expect(new Set(asked)).toEqual(
+      new Set([`/api/datasets/${SECOND}`, `/api/datasets/${UNKNOWN}`]),
+    );
+  });
+
   test("exits 1 when a case fails", async () => {
-    const push = whenPath(isPush, () => new Response("001f# service=git-receive-pack\n"));
+    const push = when(isPush, () => new Response("001f# service=git-receive-pack\n"));
     const { code, lines } = await command(argvFor(startHostB(push).base), KEYS);
     expect(code).toBe(1);
     expect(lines.filter((line) => line.startsWith("fail"))).toHaveLength(2);
     expect(lines.at(-1)).toMatch(/ passed, 2 failed, 0 skipped$/);
+  });
+
+  test("the time limits are given in seconds, one for a request and one for the run", async () => {
+    let answer = () => {};
+    const slow = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const base = serve(async () => {
+      await slow;
+      return new Response("late");
+    });
+    const failure = async (...limits: string[]) =>
+      (await command([...argvFor(base), ...limits], KEYS)).lines.find((l) => l.startsWith("fail"));
+    expect(await failure("--request-timeout", "0.05")).toEndWith(
+      "no whole answer at the descriptor's path in 50 ms",
+    );
+    expect(await failure("--run-timeout", "0.04")).toEndWith(
+      "the run's 40 ms were over before the descriptor's path had answered",
+    );
+    answer();
   });
 
   test("a redirect is not followed on the way, so no other origin is asked with the key", async () => {
@@ -1152,33 +2197,67 @@ describe("the command", () => {
       seen.push(request.url);
       return new Response("[]");
     });
-    const host = startHostB(whenPath(isManifest, () => Response.redirect(`${other}/m`, 302)));
+    const host = startHostB(when(isManifest, () => Response.redirect(`${other}/m`, 302)));
     const { lines } = await command(argvFor(host.base), KEYS);
     expect(lines.find((line) => line.includes("manifest.entries"))).toMatch(/^fail .*302 at/);
     expect(seen).toEqual([]);
   });
 
-  test("bad arguments exit 2 and repeat no value", async () => {
+  test("http is for this machine, by any of its names", async () => {
+    const asked: string[] = [];
+    const send = async (request: Request) => {
+      asked.push(new URL(request.url).origin);
+      return absent();
+    };
+    const local = ["http://localhost:8787", "http://127.0.0.1:8787", "http://[::1]:8787"];
+    for (const base of [...local, "https://api.example.org"]) {
+      expect((await command(argvFor(base), KEYS, send)).code, base).toBe(1);
+    }
+    expect([...new Set(asked)]).toEqual([...local, "https://api.example.org"]);
+  });
+
+  test("bad arguments exit 2, say which, and repeat no value", async () => {
     const { base, log } = startHostB();
     const good = argvFor(base);
-    const wrong: { argv: string[]; env?: Record<string, string> }[] = [
-      { argv: [] },
-      { argv: good.slice(2) },
-      { argv: good.slice(0, 4) },
-      { argv: [...good, "--key", READER_KEY] },
-      { argv: [...good, READER_KEY] },
-      { argv: argvFor("api.example.org") },
-      { argv: argvFor("https://api.example.org/nemar") },
-      { argv: argvFor(`https://${READER_KEY}@api.example.org`) },
-      { argv: argvFor("http://api.example.org") },
-      { argv: argvFor("ftp://127.0.0.1") },
-      { argv: good, env: { NEMAR_CONFORMANCE_KEY: `${READER_KEY}\n` } },
-      { argv: good, env: { NEMAR_CONFORMANCE_OTHER_KEY: `Bearer ${STRANGER_KEY}` } },
+    const OPTION = "an option is not known, or has no value";
+    const REQUIRED = "--base, --dataset and --unknown are all required";
+    const ORIGIN = "--base must be a bare origin, as https://api.example.org";
+    const HTTPS = "--base must be https, or http on this machine";
+    const wrong: { argv: string[]; env?: Record<string, string>; why: string }[] = [
+      { argv: [], why: REQUIRED },
+      { argv: good.slice(2), why: REQUIRED },
+      { argv: good.slice(0, 4), why: REQUIRED },
+      { argv: [...good, "--key", READER_KEY], why: OPTION },
+      { argv: [...good, READER_KEY], why: OPTION },
+      { argv: [...good, "--restricted"], why: OPTION },
+      { argv: argvFor("api.example.org"), why: ORIGIN },
+      { argv: argvFor("https://api.example.org/nemar"), why: ORIGIN },
+      { argv: argvFor(`https://${READER_KEY}@api.example.org`), why: ORIGIN },
+      { argv: argvFor("http://api.example.org"), why: HTTPS },
+      { argv: argvFor("ftp://127.0.0.1"), why: HTTPS },
+      ...["0", "-1", "1e3", "soon", "86401"].flatMap((limit) =>
+        ["--request-timeout", "--run-timeout"].map((name) => ({
+          argv: [...good, `${name}=${limit}`],
+          why: `${name} must be a number of seconds, more than 0 and at most 86400`,
+        })),
+      ),
+      {
+        argv: good,
+        env: { NEMAR_CONFORMANCE_KEY: `${READER_KEY}\n` },
+        why: "NEMAR_CONFORMANCE_KEY is not one word of printable characters",
+      },
+      {
+        argv: good,
+        env: { NEMAR_CONFORMANCE_OTHER_KEY: `Bearer ${STRANGER_KEY}` },
+        why: "NEMAR_CONFORMANCE_OTHER_KEY is not one word of printable characters",
+      },
     ];
-    for (const { argv, env } of wrong) {
+    for (const { argv, env, why } of wrong) {
       const { code, lines } = await command(argv, env);
       expect(code, argv.join(" ")).toBe(2);
-      expect(lines.at(-1)).toMatch(/^usage: /);
+      expect(lines[0]).toBe(why);
+      expect(lines[1]).toStartWith("usage: ");
+      expect(lines).toHaveLength(2);
     }
     expect(log).toEqual([]);
   });
