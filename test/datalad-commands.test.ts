@@ -165,10 +165,14 @@ describe("datalad commands - clone errors", () => {
   // a source run's data host was production (#2822).
   test.skipIf(LIVE_TARGET_BLOCKED)("clone fails for non-existent dataset", async () => {
     const configDir = createConfigDir();
-    const { stdout, exitCode } = await runCli(["dataset", "clone", "nm999999"], { configDir });
+    const { stdout, stderr, exitCode } = await runCli(["dataset", "clone", "nm999999"], {
+      configDir,
+    });
     expect(exitCode).toBe(1);
-    // Error message appears via console.log fallback after spinner
-    expect(stdout.includes("not found") || stdout.includes("404")).toBe(true);
+    // The second wording is the API client's, for an API whose descriptor could not be read.
+    expect(`${stdout}\n${stderr}`).toMatch(
+      /No backend holds nm999999\. Asked: nemar|Dataset nm999999 not found/,
+    );
   });
 
   test("clone fails if output path exists", async () => {
