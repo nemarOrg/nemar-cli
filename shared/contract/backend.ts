@@ -1,5 +1,5 @@
 /**
- * The NEMAR backend contract, `nemar-backend` 1.0.0: how a backend that serves NEMAR datasets
+ * The NEMAR backend contract, `nemar-backend` 1.1.0: how a backend that serves NEMAR datasets
  * describes itself, so that one client reads several backends by what each one says (ADR 0197).
  *
  * A backend answers `GET` and `HEAD` at {@link BACKEND_DESCRIPTOR_PATH} on its own origin with a
@@ -39,11 +39,11 @@
  * its catalog item route proves that it holds it (ADR 0197).
  *
  * ROUTES. A route's value is a path template. It starts with `/` and holds only the letters, digits
- * and `-._~!$&'()*+,;=:@/` of a plain path, and the placeholders `{id}`, `{ref}`, `{key}` and
- * `{path}`, each at most once: so no scheme, no host, no `%`, no backslash and no fragment. It has no
- * `//`, no segment that is `.` or `..`, and no `?` except one: the `manifest` route may end in exactly
- * `?ref={ref}`, an optional query (below). The route names, the capability each needs and the
- * placeholders each takes:
+ * and `-._~!$&'()*+,;=:@/` of a plain path, and the placeholders `{id}`, `{ref}`, `{key}`, `{path}`,
+ * `{group}`, `{team}`, `{user}`, `{kind}` and `{principal}`, each at most once: so no scheme, no host,
+ * no `%`, no backslash and no fragment. It has no `//`, no segment that is `.` or `..`, and no `?`
+ * except one: the `manifest` route may end in exactly `?ref={ref}`, an optional query (below). The route
+ * names, the capability each needs and the placeholders each takes:
  *
  *   catalog_list   catalog    none             the catalog list (below)
  *   catalog_item   catalog    {id}             one dataset: 200 when it is here
@@ -53,6 +53,18 @@
  *   git            git        {id}             the repository base for smart HTTP, as `/git/{id}.git`
  *   objects        objects    {id}, {key}      one annexed object by its git-annex key
  *   files          objects or manifest, optional: {id}, {ref}, {path}, a file git holds at a ref
+ *
+ *   group_list         groups   none                         the caller's groups
+ *   group_item         groups   {group}                      one group, its members and its teams
+ *   group_invitations  groups   {group}                      POST invites a person to the group
+ *   group_teams        groups   {group}                      POST makes a team of the group
+ *   team_item          groups   {group}, {team}              one team; DELETE ends it
+ *   team_member        groups   {group}, {team}, {user}      PUT adds a person to the team, DELETE
+ *                                                            takes them out of it
+ *   grant_list         grants   {id}                         who may do what with a dataset; PUT gives
+ *   grant_item         grants   {id}, {kind}, {principal}    DELETE revokes what one of them was given
+ *
+ * What those eight answer and take is below, "GROUPS AND GRANTS".
  *
  * A 404 of the catalog item route is "not here" and "not yours" alike. A 401 is neither: no credential
  * was sent, or the one that was sent was refused.
@@ -68,6 +80,10 @@
  *   BACKEND_API_VERSION_HEADER.
  *
  *   OpenAPI. With `openapi.auth` "required", a caller with no credential gets a 401 or a 403.
+ *
+ *   Item. A 200 of the catalog item route is an object whose `dataset` is the dataset as an entry of
+ *   the list: the pointers `datasets.list.id` and `datasets.list.name`, read from there, give its id and
+ *   its display name ({@link readCatalogItem}). `datasets.current_ref` is a pointer into the whole answer.
  *
  *   Pages. A page asked for with `paging.limit` holds no more entries than were asked for.
  *
@@ -95,9 +111,11 @@
  *   may get a 401 for a dataset that is here and a 404 for an id that is not.
  *
  * A declared capability with a route above must give its routes, and a route above must have its
- * capability declared. A capability with no route here (zarr, groups, grants, upload, mcp,
- * job-grants) gets its routes and its conformance cases in the minor that builds it, and a backend
- * declares a capability only when the conformance suite of the version it declares holds cases for it.
+ * capability declared. A capability with no route here (zarr, upload, mcp, job-grants) gets its routes
+ * and its conformance cases in the minor that builds it, and a backend declares a capability only when
+ * the conformance suite of the version it declares holds cases for it. So no backend of 1.0.0 declares
+ * `groups` or `grants`, whose routes came with 1.1.0, and a descriptor that does is refused for the
+ * routes it lacks (`missing_route`).
  *
  * THE CURRENT STATE. A client builds the manifest address of a dataset's current state from the
  * descriptor and the catalog item answer alone ({@link currentManifestPath}): when
@@ -127,11 +145,72 @@
  * so that a client can say so; "entries read so far" counts it. `name` is text nobody vetted for a
  * client: it may be empty or hold any character, and a client sanitizes it before printing it.
  *
+ * A number in the answer that counts datasets counts only those the caller may read: a total over every
+ * dataset says how many there are that the caller may not. A number at the top of the answer whose key has
+ * the word `count` or `total`, as `total_count` and `datasetCount` have, counts datasets and nothing else.
+ *
  * A list can change while its pages are read: an entry may come twice, so a client keeps the first of
  * each id, and with offset paging one may be missed when another leaves the list. A client stops after
  * BACKEND_LIST_PAGES_MAX pages, and when `next` is an address it has asked for already. What it holds
  * then is an INCOMPLETE list, which it reports as one, never as the catalog. That bounds the pages, not
  * their size, which is the client's own to bound (READING, below).
+ *
+ * GROUPS AND GRANTS. A group is people who share datasets, a team is some of the people of one group, and
+ * a grant gives a person or a team a permission on one dataset. What a caller may do is the backend's to
+ * decide, never the client's. The id of a group, of a team and of a person is a whole number from 1 to
+ * BACKEND_ACCESS_ID_MAX, which a path holds in decimal digits. No group is ever given that largest one,
+ * so a client can ask with it what the backend answers for a group that is not there.
+ *
+ *   Group list. `{ "groups": [{ "id", "name", "role" }] }`: the groups the caller belongs to, and the
+ *   caller's role in each. A caller with no credential gets a 401. The rule for a number that counts
+ *   datasets (THE CATALOG LIST) holds here for one that counts groups: it counts the caller's own.
+ *
+ *   Group. `{ "group": { "id", "name" }, "members": [member], "teams": [team] }`, with every member and
+ *   every team of the group. A member is `{ "userId", "role", "account" }`: the role is one of
+ *   BACKEND_GROUP_ROLES, and `account` is optional, as is the person's `name` in it; null is none.
+ *
+ *   Team. `{ "team": team }`, where a team is `{ "id", "name", "memberIds" }` here and in a group:
+ *   `memberIds` are the ids of the people in it. No two teams have one id, in whatever groups they are,
+ *   because a grant names a team by its id alone.
+ *
+ *   Grant list. `{ "entries": [grant] }`: every entry by which somebody has access to the dataset,
+ *   however they came by it. A grant is
+ *   `{ "principal": { "kind", "id" }, "permission", "source", "expiresAt" }`: the kind is one of
+ *   BACKEND_GRANT_KINDS and the permission one of BACKEND_GRANT_PERMISSIONS. `source` is optional and
+ *   one of BACKEND_GRANT_SOURCES: `holder` is who holds the dataset, which for a group is its owners and
+ *   admins; `grant` is what was given on this dataset, for a group to everybody in it; `group-wide` is
+ *   what a group gives everybody in it on each dataset it holds. An entry for a group that has no source
+ *   does not say which of its people it is for. `expiresAt` is a time in UTC, as `2027-01-31T23:59:59Z`;
+ *   null, or none at all, is no end. A grant whose end has passed gives nothing, and may still be listed.
+ *   A caller who may read the dataset and not its grants gets a 403.
+ *
+ *   A list, of groups or of grants, that the backend cut short has `"truncated": true`, and a client
+ *   reports it as an incomplete one.
+ *
+ *   Refusals. A group that is not there, and the grants of a dataset that is not here, are a 404 to a
+ *   caller with a credential. A group the caller may not read gets the answer of a group that is not
+ *   there, at every route with its id, by the rule for datasets under "ANSWERS". A team that is not of
+ *   the group in the path gets the answer of a team that is not there: a 404. An error of these eight
+ *   routes is a JSON object whose `error` is a short code, `^[a-z][a-z0-9_-]{0,63}$`, as `not_found`
+ *   ({@link readErrorCode}).
+ *
+ *   Writes. A body is JSON, and says so in its `Content-Type`. What was asked for is done when the answer
+ *   is a 200 or a 201 that is a JSON object with no `error` in it and with no `ok` but true
+ *   ({@link saysDone}). It is not done when the answer is a 4xx. Any other answer, or none, says neither.
+ *
+ *     group_invitations  POST    { "target": { "kind": "orcid", "id": "0000-0002-1825-0097" }, "role" },
+ *                                the role `admin` or `member`. The person is a member once they accept.
+ *     group_teams        POST    { "name" }. The answer holds the new `team`.
+ *     team_item          DELETE  ends the team, with its memberships and what it was given.
+ *     team_member        PUT and DELETE, with no body. The answer holds the `team` as it then is.
+ *     grant_list         PUT     { "principal": { "kind", "id" }, "permission", "expiresAt" }, the kind
+ *                                `user` or `team`, the permission `read` or `write`, `expiresAt`
+ *                                optional. It takes the place of what the principal was given on the
+ *                                dataset before, the end included. The answer holds the `grant` as it
+ *                                then is.
+ *     grant_item         DELETE  ends what the principal, a `user` or a `team`, was given.
+ *
+ *   The conformance suite changes nothing, so it asks for none of these.
  *
  * READING. {@link parseBackendDescriptor} is the client's rule, and BACKEND_DESCRIPTOR_REFUSALS says
  * what it refuses. What a newer minor adds is ignored, so that its descriptor reads in an older client:
@@ -140,7 +219,11 @@
  * therefore brings route names of its own, and never changes what a known word or a known route means.
  * An unknown `paging.style` or `openapi.auth` is refused. A client left with no auth method it knows
  * sends that backend no credential, ever. Another major is `unsupported_contract`, which a client
- * reports with {@link unsupportedContractSentence}.
+ * reports with {@link unsupportedContractSentence}. A member or a grant whose role, kind, permission or
+ * source is a word the client does not know is shown with that word and never left out: the list would
+ * otherwise say that fewer people have access than do. For the same reason an entry of a grant list that
+ * it cannot read, as one whose `expiresAt` is no such time, hides neither the others nor itself:
+ * {@link readGrantList} gives those it can read, and for whom the rest are, and a client says so.
  *
  * The functions here take answers that have been read already, and this contract caps the size of the
  * descriptor alone. So the caller bounds the bytes it reads of every answer, the list, the item and the
@@ -161,7 +244,7 @@
 export const BACKEND_CONTRACT_NAME = "nemar-backend";
 
 /** The version of the contract this module defines. A backend's descriptor writes this constant. */
-export const BACKEND_CONTRACT_VERSION = "1.0.0";
+export const BACKEND_CONTRACT_VERSION = "1.1.0";
 
 /** The major of {@link BACKEND_CONTRACT_VERSION}: the only one this module reads. */
 export const BACKEND_CONTRACT_MAJOR = 1;
@@ -193,6 +276,21 @@ export const BACKEND_CAPABILITIES = [
 ] as const;
 export type BackendCapability = (typeof BACKEND_CAPABILITIES)[number];
 
+/** What a member of a group may be: the words this version knows. */
+export const BACKEND_GROUP_ROLES = ["owner", "admin", "member"] as const;
+
+/** Who an entry of a dataset's grants may be for: the words this version knows. */
+export const BACKEND_GRANT_KINDS = ["user", "team", "group"] as const;
+
+/** What an entry of a dataset's grants may allow: the words this version knows. */
+export const BACKEND_GRANT_PERMISSIONS = ["read", "write", "admin"] as const;
+
+/** Where an entry of a dataset's grants may come from: the words this version knows. */
+export const BACKEND_GRANT_SOURCES = ["holder", "grant", "group-wide"] as const;
+
+/** The largest id of a group, a team or a person, of fifteen digits; no group ever has it. */
+export const BACKEND_ACCESS_ID_MAX = 999_999_999_999_999;
+
 /** The credentials a backend may take, a NEMAR API key or a NEMAR session: the words this version knows. */
 export const BACKEND_AUTH_METHODS = ["api_key", "session"] as const;
 export type BackendAuthMethod = (typeof BACKEND_AUTH_METHODS)[number];
@@ -205,11 +303,29 @@ const ROUTE_NAMES = [
   "git",
   "objects",
   "files",
+  "group_list",
+  "group_item",
+  "group_invitations",
+  "group_teams",
+  "team_item",
+  "team_member",
+  "grant_list",
+  "grant_item",
 ] as const;
 export type BackendRouteName = (typeof ROUTE_NAMES)[number];
 
 /** The only placeholders a route template may hold. */
-const PLACEHOLDERS = ["{id}", "{ref}", "{key}", "{path}"] as const;
+const PLACEHOLDERS = [
+  "{id}",
+  "{ref}",
+  "{key}",
+  "{path}",
+  "{group}",
+  "{team}",
+  "{user}",
+  "{kind}",
+  "{principal}",
+] as const;
 type Placeholder = (typeof PLACEHOLDERS)[number];
 
 /** The one query a template may hold: the manifest route's optional ref. */
@@ -375,6 +491,10 @@ const QUERY_PARAM = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 const AGREEMENT = /^[!-~]{1,128}$/;
 /** One character a template may hold besides a placeholder: RFC 3986's `pchar` without `%`, and `/`. */
 const PATH_CHARACTER = /^[A-Za-z0-9\-._~!$&'()*+,;=:@/]$/;
+/** A role, a kind, a permission or a source. */
+const ACCESS_WORD = /^[a-z][a-z0-9_-]{0,31}$/;
+const ERROR_CODE = /^[a-z][a-z0-9_-]{0,63}$/;
+const UTC_SECONDS = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/;
 
 interface RouteRule {
   /** The route may be given only when one of these is declared. */
@@ -385,33 +505,39 @@ interface RouteRule {
   readonly refQuery: boolean;
 }
 
+/** The rule of a route that takes exactly these placeholders, and no query. */
+const takes = (capability: BackendCapability, ...placeholders: Placeholder[]): RouteRule => ({
+  capabilities: [capability],
+  required: placeholders,
+  allowed: placeholders,
+  refQuery: false,
+});
+
 const ROUTE_RULES: Readonly<Record<BackendRouteName, RouteRule>> = {
-  catalog_list: { capabilities: ["catalog"], required: [], allowed: [], refQuery: false },
-  catalog_item: {
-    capabilities: ["catalog"],
-    required: ["{id}"],
-    allowed: ["{id}"],
-    refQuery: false,
-  },
+  catalog_list: takes("catalog"),
+  catalog_item: takes("catalog", "{id}"),
   manifest: {
     capabilities: ["manifest"],
     required: ["{id}"],
     allowed: ["{id}", "{ref}"],
     refQuery: true,
   },
-  git: { capabilities: ["git"], required: ["{id}"], allowed: ["{id}"], refQuery: false },
-  objects: {
-    capabilities: ["objects"],
-    required: ["{id}", "{key}"],
-    allowed: ["{id}", "{key}"],
-    refQuery: false,
-  },
+  git: takes("git", "{id}"),
+  objects: takes("objects", "{id}", "{key}"),
   files: {
     capabilities: ["objects", "manifest"],
     required: ["{id}", "{ref}", "{path}"],
     allowed: ["{id}", "{ref}", "{path}"],
     refQuery: false,
   },
+  group_list: takes("groups"),
+  group_item: takes("groups", "{group}"),
+  group_invitations: takes("groups", "{group}"),
+  group_teams: takes("groups", "{group}"),
+  team_item: takes("groups", "{group}", "{team}"),
+  team_member: takes("groups", "{group}", "{team}", "{user}"),
+  grant_list: takes("grants", "{id}"),
+  grant_item: takes("grants", "{id}", "{kind}", "{principal}"),
 };
 
 /** The routes a declared capability must give. */
@@ -421,6 +547,15 @@ const CAPABILITY_ROUTES: Readonly<Partial<Record<BackendCapability, readonly Bac
     manifest: ["manifest"],
     git: ["git"],
     objects: ["objects"],
+    groups: [
+      "group_list",
+      "group_item",
+      "group_invitations",
+      "group_teams",
+      "team_item",
+      "team_member",
+    ],
+    grants: ["grant_list", "grant_item"],
   };
 
 const OPENAPI_RULE: RouteRule = { capabilities: [], required: [], allowed: [], refQuery: false };
@@ -451,6 +586,11 @@ function isIntegerWithin(value: unknown, min: number, max: number): value is num
   return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
 }
 
+/** True for a number that may be the id of a group, a team or a person. */
+export function isAccessId(value: unknown): value is number {
+  return isIntegerWithin(value, 1, BACKEND_ACCESS_ID_MAX);
+}
+
 function isPointer(value: unknown): value is string {
   return typeof value === "string" && value.length <= TEXT_MAX_LENGTH && JSON_POINTER.test(value);
 }
@@ -461,7 +601,7 @@ function isQueryParam(value: unknown): value is string {
 
 /**
  * The placeholders of a template's path, in order, or null when the path holds a character a template
- * may not, or a brace that is not one of the four placeholders'.
+ * may not, or a brace that is not a placeholder's.
  */
 function pathPlaceholders(path: string): Placeholder[] | null {
   const found: Placeholder[] = [];
@@ -746,6 +886,12 @@ export interface BackendRouteValues {
   readonly key?: string;
   /** A path of segments joined by `/`; each segment is percent-encoded and the slashes are kept. */
   readonly path?: string;
+  /** This and the other numbers are ids of the group and grant routes ({@link isAccessId}). */
+  readonly group?: number;
+  readonly team?: number;
+  readonly user?: number;
+  readonly kind?: string;
+  readonly principal?: number;
 }
 
 /** `value` percent-encoded, or null for text that is not well formed (a lone surrogate). */
@@ -760,8 +906,9 @@ function percentEncode(value: string): string | null {
 /**
  * The path a parsed descriptor's route template names for `values`, each value percent-encoded, or
  * null when a placeholder of the path has no value or one that cannot be a path segment: empty, `.`,
- * `..` or not well-formed text (each segment of a `{path}` is judged alone). The manifest route's
- * optional `?ref={ref}` is filled when `values.ref` is given and dropped when it is not.
+ * `..` or not well-formed text (each segment of a `{path}` is judged alone), or a number that is no id
+ * of a group, a team or a person. The manifest route's optional `?ref={ref}` is filled when `values.ref`
+ * is given and dropped when it is not.
  */
 export function expandBackendRoute(
   template: BackendPath,
@@ -786,15 +933,9 @@ export function expandBackendRoute(
       at += 1;
       continue;
     }
-    const value =
-      placeholder === "{id}"
-        ? values.id
-        : placeholder === "{ref}"
-          ? values.ref
-          : placeholder === "{key}"
-            ? values.key
-            : values.path;
-    if (value === undefined) return null;
+    const given = values[placeholder.slice(1, -1) as keyof BackendRouteValues];
+    if (given === undefined || (typeof given === "number" && !isAccessId(given))) return null;
+    const value = String(given);
     const segments: string[] = [];
     for (const segment of placeholder === "{path}" ? value.split("/") : [value]) {
       const encoded = segment === "" || isDotSegment(segment) ? null : percentEncode(segment);
@@ -922,4 +1063,198 @@ export function readCatalogListPage(
   const encoded = percentEncode(cursor);
   if (encoded === null) return { ok: false, reason: "invalid_list_answer" };
   return { ...page, next: nextPage(`${paging.param}=${encoded}`) };
+}
+
+/**
+ * The dataset of a catalog item answer, read as an entry of the list (see the module's comment,
+ * "ANSWERS", Item), or null when it has no id or no name there. Whether the id is the one that was
+ * asked for is the caller's to compare.
+ */
+export function readCatalogItem(
+  descriptor: BackendDescriptor,
+  answer: unknown,
+): BackendCatalogEntry | null {
+  const list = descriptor.datasets.list;
+  if (list === undefined) return null;
+  const id = resolveJsonPointer(answer, `/dataset${list.id}`);
+  const name = resolveJsonPointer(answer, `/dataset${list.name}`);
+  return typeof id === "string" && typeof name === "string" ? { id, name } : null;
+}
+
+// Groups and grants. Each reader returns only what this version names of an answer, or null for one that
+// does not hold it, whole: part of a list is never taken for the list. Every `name` is text nobody
+// vetted, as a dataset's is; every role, kind, permission and source is a word of printable ASCII, and may
+// be one that this version does not know.
+
+/** A group of the caller's own, with the caller's role in it. */
+export interface BackendGroupSummary {
+  readonly id: number;
+  readonly name: string;
+  readonly role: string;
+}
+
+export interface BackendGroupMember {
+  readonly userId: number;
+  readonly role: string;
+  /** The person's name, or null when the answer gives none. */
+  readonly name: string | null;
+}
+
+export interface BackendTeam {
+  readonly id: number;
+  readonly name: string;
+  /** The ids of the people in it. */
+  readonly memberIds: readonly number[];
+}
+
+export interface BackendGroup {
+  readonly id: number;
+  readonly name: string;
+  readonly members: readonly BackendGroupMember[];
+  readonly teams: readonly BackendTeam[];
+}
+
+/** One entry of a dataset's grants: who it is for, what it allows, where it comes from and its end. */
+export interface BackendGrant {
+  readonly kind: string;
+  readonly id: number;
+  readonly permission: string;
+  /** Null when the answer does not say. */
+  readonly source: string | null;
+  /** `2027-01-31T23:59:59Z`, or null for no end. */
+  readonly expiresAt: string | null;
+}
+
+const isAccessWord = (value: unknown): value is string =>
+  typeof value === "string" && ACCESS_WORD.test(value);
+
+/** Every entry of a list as `read` gives it, or null when the list is none or has one it refuses. */
+function readEach<T>(value: unknown, read: (entry: unknown) => T | null): T[] | null {
+  if (!Array.isArray(value)) return null;
+  const entries: T[] = [];
+  for (const one of value) {
+    const entry = read(one);
+    if (entry === null) return null;
+    entries.push(entry);
+  }
+  return entries;
+}
+
+/** Whether a list says that it was cut short, or null when what it says is neither yes nor no. */
+function readTruncated(answer: unknown): boolean | null {
+  const truncated = resolveJsonPointer(answer, "/truncated") ?? false;
+  return typeof truncated === "boolean" ? truncated : null;
+}
+
+function readGroupSummary(value: unknown): BackendGroupSummary | null {
+  if (!isRecord(value)) return null;
+  const [id, name, role] = [own(value, "id"), own(value, "name"), own(value, "role")];
+  return isAccessId(id) && typeof name === "string" && isAccessWord(role)
+    ? { id, name, role }
+    : null;
+}
+
+/** The answer of the `group_list` route. */
+export function readGroupList(
+  answer: unknown,
+): { readonly groups: readonly BackendGroupSummary[]; readonly truncated: boolean } | null {
+  const groups = readEach(resolveJsonPointer(answer, "/groups"), readGroupSummary);
+  const truncated = readTruncated(answer);
+  return groups === null || truncated === null ? null : { groups, truncated };
+}
+
+function readMember(value: unknown): BackendGroupMember | null {
+  if (!isRecord(value)) return null;
+  const [userId, role] = [own(value, "userId"), own(value, "role")];
+  const name = resolveJsonPointer(value, "/account/name") ?? null;
+  if (!isAccessId(userId) || !isAccessWord(role)) return null;
+  return name === null || typeof name === "string" ? { userId, role, name } : null;
+}
+
+function readTeamEntry(value: unknown): BackendTeam | null {
+  if (!isRecord(value)) return null;
+  const [id, name, memberIds] = [own(value, "id"), own(value, "name"), own(value, "memberIds")];
+  if (!isAccessId(id) || typeof name !== "string") return null;
+  return Array.isArray(memberIds) && memberIds.every(isAccessId) ? { id, name, memberIds } : null;
+}
+
+/** The answer of the `group_item` route. */
+export function readGroup(answer: unknown): BackendGroup | null {
+  const id = resolveJsonPointer(answer, "/group/id");
+  const name = resolveJsonPointer(answer, "/group/name");
+  const members = readEach(resolveJsonPointer(answer, "/members"), readMember);
+  const teams = readEach(resolveJsonPointer(answer, "/teams"), readTeamEntry);
+  if (!isAccessId(id) || typeof name !== "string") return null;
+  return members === null || teams === null ? null : { id, name, members, teams };
+}
+
+/** The `team` of an answer: that of the `team_item` route, and of a write that makes or changes one. */
+export function readTeam(answer: unknown): BackendTeam | null {
+  return readTeamEntry(resolveJsonPointer(answer, "/team"));
+}
+
+function readGrantEntry(value: unknown): BackendGrant | null {
+  const kind = resolveJsonPointer(value, "/principal/kind");
+  const id = resolveJsonPointer(value, "/principal/id");
+  const permission = resolveJsonPointer(value, "/permission");
+  const source = resolveJsonPointer(value, "/source") ?? null;
+  const expiresAt = resolveJsonPointer(value, "/expiresAt") ?? null;
+  if (!isAccessWord(kind) || !isAccessId(id) || !isAccessWord(permission)) return null;
+  if (source !== null && !isAccessWord(source)) return null;
+  if (expiresAt !== null && !(typeof expiresAt === "string" && UTC_SECONDS.test(expiresAt))) {
+    return null;
+  }
+  return { kind, id, permission, source, expiresAt };
+}
+
+/** An entry of a dataset's grants that cannot be read: whom it is for, where it says that. */
+export interface BackendUnreadGrant {
+  readonly kind: string | null;
+  readonly id: number | null;
+}
+
+/** The answer of the `grant_list` route. Who shows `grants` says that there are `unread` ones as well. */
+export interface BackendGrantList {
+  readonly grants: readonly BackendGrant[];
+  readonly unread: readonly BackendUnreadGrant[];
+  readonly truncated: boolean;
+}
+
+export function readGrantList(answer: unknown): BackendGrantList | null {
+  const entries = resolveJsonPointer(answer, "/entries");
+  const truncated = readTruncated(answer);
+  if (!Array.isArray(entries) || truncated === null) return null;
+  const grants: BackendGrant[] = [];
+  const unread: BackendUnreadGrant[] = [];
+  for (const entry of entries) {
+    const grant = readGrantEntry(entry);
+    if (grant !== null) {
+      grants.push(grant);
+      continue;
+    }
+    const kind = resolveJsonPointer(entry, "/principal/kind");
+    const id = resolveJsonPointer(entry, "/principal/id");
+    unread.push({ kind: isAccessWord(kind) ? kind : null, id: isAccessId(id) ? id : null });
+  }
+  return { grants, unread, truncated };
+}
+
+/** The `grant` of the answer to a write that gives one. */
+export function readGrant(answer: unknown): BackendGrant | null {
+  return readGrantEntry(resolveJsonPointer(answer, "/grant"));
+}
+
+/** The short code in an error answer of the group and grant routes, or null when it has none. */
+export function readErrorCode(answer: unknown): string | null {
+  const code = resolveJsonPointer(answer, "/error");
+  return typeof code === "string" && ERROR_CODE.test(code) ? code : null;
+}
+
+/**
+ * Whether the answer to a write, a 200 or a 201, says that what was asked for is done. One that carries an
+ * error of any form, or says of itself that it is not `ok`, does not, whatever its status is.
+ */
+export function saysDone(answer: unknown): boolean {
+  if (!isRecord(answer) || Object.hasOwn(answer, "error")) return false;
+  return !Object.hasOwn(answer, "ok") || own(answer, "ok") === true;
 }

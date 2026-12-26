@@ -3,8 +3,8 @@
  * case fail when a backend does not do what the case asks, and only then?
  *
  * `host-b` is a whole backend of the authenticated data host's shape (ADR 0114), under a neutral name,
- * which this file serves on loopback: descriptor, catalog, manifest, git, objects and files, behind
- * sign-in, with git's own `Basic` on the git route. As it stands it passes every case. ONE TABLE then
+ * which this file serves on loopback: descriptor, catalog, manifest, git, objects and files, groups and
+ * grants, behind sign-in, with git's own `Basic` on the git route. As it stands it passes every case. ONE TABLE then
  * changes one thing of it a row, and says which cases fail; every case of the suite is in at least one
  * row, which a test counts. The suite is meant for a backend that nobody here wrote, so a scripted one is
  * the only thing that can be wrong on purpose. nemar-api's own run, through the real Worker, is `backend/test/backend-conformance.test.ts`.
@@ -22,6 +22,7 @@ import { join } from "node:path";
 import ts from "typescript";
 import { main } from "../scripts/backend-conformance";
 import {
+  BACKEND_ACCESS_ID_MAX,
   BACKEND_CONTRACT_NAME,
   BACKEND_CONTRACT_VERSION,
   BACKEND_DESCRIPTOR_MAX_BYTES,
@@ -63,7 +64,31 @@ const ANNEXED: Readonly<Record<string, string>> = { [KEY]: "1234567", [EMPTY_KEY
 /** Text of the backend's own answers that no detail may repeat. */
 const NOT_FOUND = "nothing-of-yours-is-here";
 
+/** A group of the reader's alone, and one that the stranger is in too. */
+const GROUP = 12;
+const SHARED_GROUP = 13;
+/** The reader's alone, as GROUP is, in the tests that name it; it has no team. */
+const LONE_GROUP = 14;
+const TEAM = { id: 7, name: "Analysts", memberIds: [42] };
+const MEMBERS: readonly Json[] = [
+  { userId: 3, role: "owner", since: "2026-12-01T00:00:00Z", account: { name: "Ana" } },
+  { userId: 42, role: "member", since: "2026-12-01T00:00:00Z" },
+];
+const GRANTS: readonly Json[] = [
+  { source: "holder", principal: { kind: "group", id: GROUP }, permission: "admin" },
+  { source: "group-wide", principal: { kind: "group", id: GROUP }, permission: "read" },
+  {
+    source: "grant",
+    principal: { kind: "user", id: 42 },
+    permission: "read",
+    expiresAt: "2030-01-31T23:59:59Z",
+  },
+  { principal: { kind: "team", id: TEAM.id }, permission: "write", expiresAt: null },
+];
+
 const OPENAPI: Json = { path: "/api/openapi.json", auth: "required" };
+
+const CAPABILITIES = ["catalog", "git", "objects", "manifest", "groups", "grants"];
 
 const DESCRIPTOR: Json = {
   contract: BACKEND_CONTRACT_NAME,
@@ -86,7 +111,7 @@ const DESCRIPTOR: Json = {
       },
     },
   },
-  capabilities: ["catalog", "git", "objects", "manifest"],
+  capabilities: CAPABILITIES,
   routes: {
     catalog_list: "/api/datasets",
     catalog_item: "/api/datasets/{id}",
@@ -94,6 +119,14 @@ const DESCRIPTOR: Json = {
     git: "/git/{id}.git",
     objects: "/o/{id}/{key}",
     files: "/f/{id}/{ref}/{path}",
+    group_list: "/api/groups",
+    group_item: "/api/groups/{group}",
+    group_invitations: "/api/groups/{group}/invitations",
+    group_teams: "/api/groups/{group}/teams",
+    team_item: "/api/groups/{group}/teams/{team}",
+    team_member: "/api/groups/{group}/teams/{team}/members/{user}",
+    grant_list: "/api/datasets/{id}/grants",
+    grant_item: "/api/datasets/{id}/grants/{kind}/{principal}",
   },
   agreements: [],
 };
@@ -195,6 +228,32 @@ function list(query: string, ids: readonly string[] = [DATASET, SECOND]): Respon
   return json({ datasets, nextCursor: to < ids.length ? String(to) : null });
 }
 
+/** The catalog item answer about a dataset, with the fields of `more` in it. */
+const itemOf = (id: string, more: Json = {}): Json => ({
+  dataset: { id, name: `Dataset ${id}`, ...more },
+});
+
+/** One group as its own route answers it, with the parts of `more` in place of its own. */
+const groupOf = (id: number, more: Json = {}): Json => ({
+  ok: true,
+  group: { id, name: "Test lab", description: "" },
+  role: "owner",
+  members: MEMBERS,
+  teams: [TEAM],
+  ...more,
+});
+
+/** The groups that a caller is in, each with the caller's role. */
+const groupsOf = (caller: Caller): Json => ({
+  ok: true,
+  groups: (caller === "reader" ? [GROUP, SHARED_GROUP] : [SHARED_GROUP]).map((id) => ({
+    id,
+    name: "Test lab",
+    role: caller === "reader" ? "owner" : "member",
+  })),
+  truncated: false,
+});
+
 const FILE_PATH = `/f/${DATASET}/${COMMIT}/${encodePath(GIT_FILE)}`;
 
 /** What host-b answers when nothing is changed. */
@@ -211,8 +270,13 @@ function hostB(asked: Asked, descriptor: Json): Response {
   if (path === "/api/openapi.json") return json({ openapi: "3.1.0", paths: {} });
   const mine = caller === "reader";
   if (path === "/api/datasets") return list(query, mine ? undefined : []);
+  if (path === "/api/groups") return json(groupsOf(caller));
+  if (path === `/api/groups/${SHARED_GROUP}`) return json(groupOf(SHARED_GROUP, { teams: [] }));
   if (!mine) return absent();
-  if (path === `/api/datasets/${DATASET}`) return json({ id: DATASET, name: "Oddball" });
+  if (path === `/api/groups/${GROUP}`) return json(groupOf(GROUP));
+  if (path === `/api/groups/${GROUP}/teams/${TEAM.id}`) return json({ ok: true, team: TEAM });
+  if (path === `/api/datasets/${DATASET}/grants`) return json({ entries: GRANTS });
+  if (path === `/api/datasets/${DATASET}`) return json(itemOf(DATASET));
   if (path === `/api/datasets/${DATASET}/manifest`) {
     return query === "" || query === `?ref=${COMMIT}` ? json(ENTRIES) : absent();
   }
@@ -343,6 +407,31 @@ const isAnyList: Match = ({ path }) => path === "/api/datasets";
 const isList = by("reader", isAnyList);
 const isItem: Match = ({ path }) => /^\/api\/datasets\/[^/]+$/.test(path);
 const isAnyManifest: Match = ({ path }) => path.endsWith("/manifest");
+const isGroupList: Match = ({ path }) => path === "/api/groups";
+const isGroup: Match = ({ path }) => /^\/api\/groups\/[^/]+$/.test(path);
+const isTeam: Match = ({ path }) => /^\/api\/groups\/[^/]+\/teams\/[^/]+$/.test(path);
+const isGrants: Match = ({ path }) => path.endsWith("/grants");
+const isInvitations: Match = ({ path }) => path.endsWith("/invitations");
+const isTeams: Match = ({ path }) => path.endsWith("/teams");
+/** The reader's list of these groups, in this order; each of them is there, and any but GROUP has no team. */
+const inGroups = (...ids: readonly number[]): Change =>
+  oneOf(
+    when(by("reader", isGroupList), () =>
+      json({ groups: ids.map((id) => ({ id, name: "Test lab", role: "owner" })) }),
+    ),
+    ...ids
+      .filter((id) => id !== GROUP)
+      .map((id) =>
+        when(
+          by("reader", ({ path }) => path === `/api/groups/${id}`),
+          () => json(groupOf(id, { teams: [] })),
+        ),
+      ),
+  );
+/** Of the group that is the reader's alone, and of the one that is not there. */
+const isTheirs = (matches: Match) => about(`/${GROUP}`, matches);
+const teamToStrangers = when(isTheirs(by("stranger", isTeam)), () => json({ team: TEAM }));
+const isNoGroup = (matches: Match) => about(`/${BACKEND_ACCESS_ID_MAX}`, matches);
 const isManifest = by("reader", isAnyManifest);
 /** A manifest at a ref that does not exist. */
 const isNowhere: Match = ({ query }) => query === "?ref=conformance-no-such-ref";
@@ -390,6 +479,16 @@ const DEPEND_ON_ENTRIES = [
   "errors.file",
 ];
 
+const DEPEND_ON_GROUP = ["groups.team", "groups.foreign-team"];
+/** The cases that ask for a team of the reader's one group that a stranger is not in. */
+const DEPEND_ON_TEAM = [...DEPEND_ON_GROUP, "errors.group"];
+const DEPEND_ON_GROUPS = [
+  "groups.item",
+  ...DEPEND_ON_GROUP,
+  "groups.no-credential",
+  "errors.group",
+];
+
 interface Row {
   readonly what: string;
   /** What host-b's descriptor says instead, at dotted paths. */
@@ -417,13 +516,13 @@ function cacheOf(matches: Match): Change {
 }
 
 const WITHOUT_MANIFEST = {
-  capabilities: ["catalog", "git", "objects"],
+  capabilities: CAPABILITIES.filter((word) => word !== "manifest"),
   routes: Object.fromEntries(
     Object.entries(DESCRIPTOR.routes as Json).filter(([name]) => name !== "manifest"),
   ),
 };
 const WITHOUT_OBJECTS = {
-  capabilities: ["catalog", "git", "manifest"],
+  capabilities: CAPABILITIES.filter((word) => word !== "objects"),
   routes: Object.fromEntries(
     Object.entries(DESCRIPTOR.routes as Json).filter(([name]) => name !== "objects"),
   ),
@@ -496,7 +595,7 @@ const ROWS: readonly Row[] = [
   })),
   {
     what: "a capability the contract does not name",
-    described: { capabilities: ["catalog", "git", "objects", "manifest", "zar"] },
+    described: { capabilities: [...CAPABILITIES, "zar"] },
     fails: { "descriptor.words": /capabilities: zar$/ },
   },
   {
@@ -521,7 +620,7 @@ const ROWS: readonly Row[] = [
   },
   {
     what: "a capability with no case in this version",
-    described: { capabilities: ["catalog", "git", "objects", "manifest", "zarr"] },
+    described: { capabilities: [...CAPABILITIES, "zarr"] },
     fails: { "descriptor.capabilities": /zarr$/ },
   },
   {
@@ -710,6 +809,23 @@ const ROWS: readonly Row[] = [
     fails: { "catalog.item": /^404 at catalog_item, not 200$/ },
     // The reader is refused as a stranger is, so nothing is shown.
     skips: ["errors.item"],
+  },
+  {
+    what: "an item that is the bare dataset",
+    change: when(about(DATASET, by("reader", isItem)), () =>
+      json({ id: DATASET, name: "Oddball" }),
+    ),
+    fails: { "catalog.item": /^200 at catalog_item, but no id and name of a list's entry/ },
+  },
+  {
+    what: "an item with no name, though the list has one",
+    change: when(about(DATASET, by("reader", isItem)), () => json({ dataset: { id: DATASET } })),
+    fails: { "catalog.item": /^200 at catalog_item, but no id and name of a list's entry/ },
+  },
+  {
+    what: "an item that is another dataset's",
+    change: when(about(DATASET, by("reader", isItem)), () => json(itemOf(SECOND))),
+    fails: { "catalog.item": /^200 at catalog_item, about another dataset$/ },
   },
   {
     what: "an unknown id that is a bad request",
@@ -932,7 +1048,7 @@ const ROWS: readonly Row[] = [
   },
   {
     what: "upload declared, whose cases a later version holds",
-    described: { capabilities: ["catalog", "git", "objects", "manifest", "upload"] },
+    described: { capabilities: [...CAPABILITIES, "upload"] },
     change: when(isPush, () => new Response("001f# service=git-receive-pack\n")),
     fails: { "descriptor.capabilities": /upload$/ },
     skips: ["git.no-push", "git.no-push-anonymous"],
@@ -1015,6 +1131,218 @@ const ROWS: readonly Row[] = [
       "objects.unknown": /^manifest is not declared/,
       "errors.object": /^manifest is not declared/,
     },
+  },
+  // groups and grants
+  ...(
+    [
+      ["no list at all", { groups: null }],
+      ["a group without the caller's role", { groups: [{ id: GROUP, name: "Test lab" }] }],
+      ["a group whose id is text", { groups: [{ id: "12", name: "Test lab", role: "owner" }] }],
+      [
+        "a word for yes where it says that it was cut short",
+        { ...groupsOf("reader"), truncated: "yes" },
+      ],
+    ] as const
+  ).map(([what, answer]) => ({
+    what: `a group list with ${what}`,
+    change: when(by("reader", isGroupList), () => json(answer)),
+    fails: { "groups.list": /^200 at group_list, but a client cannot read the answer$/ },
+    skips: DEPEND_ON_GROUPS,
+  })),
+  {
+    what: "a group list with a role the contract does not name",
+    change: when(by("reader", isGroupList), () =>
+      json({ groups: [{ id: GROUP, name: "", role: "guest" }] }),
+    ),
+    fails: { "groups.list": /^not in contract version [\d.]+: role guest$/ },
+    skips: DEPEND_ON_GROUPS,
+  },
+  {
+    what: "a reader in no group, which shows nothing",
+    change: when(by("reader", isGroupList), () => json({ groups: [] })),
+    fails: {},
+    skips: ["groups.list", ...DEPEND_ON_GROUPS],
+  },
+  ...(
+    [
+      ["without its members' roles", { members: [{ userId: 3 }] }],
+      ["without its members", { members: undefined }],
+      ["without its teams", { teams: undefined }],
+      ["with a team that does not say who is in it", { teams: [{ id: 7, name: "Analysts" }] }],
+      ["whose member's name is no text", { members: [{ ...MEMBERS[0], account: { name: 1 } }] }],
+    ] as const
+  ).map(([what, more]) => ({
+    what: `a group ${what}`,
+    change: when(isTheirs(by("reader", isGroup)), () => json(groupOf(GROUP, more))),
+    fails: { "groups.item": /^200 at group_item, but a client cannot read the answer$/ },
+    skips: DEPEND_ON_TEAM,
+  })),
+  {
+    what: "a group with a role the contract does not name",
+    change: when(isTheirs(by("reader", isGroup)), () =>
+      json(groupOf(GROUP, { members: [...MEMBERS, { userId: 5, role: "gest" }] })),
+    ),
+    fails: { "groups.item": /^not in contract version [\d.]+: role gest$/ },
+    skips: DEPEND_ON_GROUP,
+  },
+  {
+    what: "a group that is another one",
+    change: when(isTheirs(by("reader", isGroup)), () => json(groupOf(SHARED_GROUP))),
+    fails: { "groups.item": /^200 at group_item, about another group$/ },
+    skips: DEPEND_ON_GROUP,
+  },
+  {
+    what: "a group that leaves its reader out",
+    change: when(isTheirs(by("reader", isGroup)), () =>
+      json(groupOf(GROUP, { members: MEMBERS.slice(1) })),
+    ),
+    fails: { "groups.item": /no member has the role that group_list gives the reader$/ },
+    skips: DEPEND_ON_GROUP,
+  },
+  {
+    what: "a group with no team, which shows nothing of one",
+    change: when(isTheirs(by("reader", isGroup)), () => json(groupOf(GROUP, { teams: [] }))),
+    fails: {},
+    skips: DEPEND_ON_TEAM,
+  },
+  {
+    what: "a reader's list whose first group has a team, and whose next has none",
+    change: inGroups(GROUP, LONE_GROUP, SHARED_GROUP),
+    fails: {},
+  },
+  {
+    what: "a reader's list whose first group has no team, and whose next has one",
+    change: inGroups(LONE_GROUP, GROUP, SHARED_GROUP),
+    fails: {},
+    skips: DEPEND_ON_GROUP,
+  },
+  {
+    what: "a team that a stranger reads, of the first group of the reader's list",
+    change: oneOf(inGroups(GROUP, LONE_GROUP, SHARED_GROUP), teamToStrangers),
+    fails: { "errors.group": /^200 at GET team_item with another account, which is no refusal$/ },
+  },
+  {
+    what: "a team that a stranger reads, of a group behind one with no team",
+    change: oneOf(inGroups(LONE_GROUP, GROUP, SHARED_GROUP), teamToStrangers),
+    fails: { "errors.group": /^200 at GET team_item with another account, which is no refusal$/ },
+    skips: DEPEND_ON_GROUP,
+  },
+  {
+    what: "a team that is another one",
+    change: when(isTheirs(by("reader", isTeam)), () => json({ team: { ...TEAM, id: 8 } })),
+    fails: { "groups.team": /^200 at team_item, about another team$/ },
+  },
+  {
+    what: "a team that is not there, though its group has it",
+    change: when(by("reader", isTeam), absent),
+    fails: { "groups.team": /^404 at team_item, not 200$/ },
+  },
+  {
+    what: "a team that is there under any group",
+    change: when(by("reader", isTeam), () => json({ team: TEAM })),
+    fails: { "groups.foreign-team": /^200 at team_item under another group, not 404$/ },
+  },
+  {
+    what: "two groups with a team of one id, which a grant could not tell apart",
+    change: when(about(`/${SHARED_GROUP}`, by("reader", isGroup)), () =>
+      json(groupOf(SHARED_GROUP)),
+    ),
+    fails: { "groups.foreign-team": /^200 at group_item of another group, with the same team/ },
+  },
+  {
+    what: "a team of another group that is forbidden, where none is not found",
+    change: when(about(`/${SHARED_GROUP}/`, by("reader", isTeam)), () =>
+      json({ error: "forbidden" }, 403),
+    ),
+    fails: { "groups.foreign-team": /^403 at team_item under another group, not 404$/ },
+  },
+  {
+    what: "a reader of one group alone, who shows nothing of a team under another",
+    change: when(by("reader", isGroupList), () =>
+      json({ groups: [{ id: GROUP, name: "Test lab", role: "owner" }] }),
+    ),
+    fails: {},
+    skips: ["groups.foreign-team"],
+  },
+  {
+    what: "a group list whose total tells its reader how many groups there are",
+    change: when(by("reader", isGroupList), () => json({ ...groupsOf("reader"), total: 3 })),
+    fails: { "groups.list": /^total at group_list is more than the groups of the list$/ },
+    skips: DEPEND_ON_GROUPS,
+  },
+  {
+    what: "a group list whose total tells a stranger how many groups there are",
+    change: when(by("stranger", isGroupList), () =>
+      json({ ...groupsOf("stranger"), groupCount: 2 }),
+    ),
+    fails: {
+      "errors.group": /^groupCount at group_list with another account is more than the groups/,
+    },
+  },
+  {
+    what: "a group that is forbidden where there is none, to its own reader",
+    change: when(isNoGroup(by("reader", isGroup)), () => json({ error: "forbidden" }, 403)),
+    fails: { "groups.unknown": /^403 at group_item of a group that is not there, not 404$/ },
+  },
+  {
+    what: "a group that is not there and does not say so in a code",
+    change: when(isNoGroup(by("reader", isGroup)), () => json({ error: "No such group." }, 404)),
+    fails: { "groups.unknown": /^404 at .* without an error code$/ },
+  },
+  {
+    what: "a group list that is empty for a caller with no credential",
+    change: when(by("anyone", isGroupList), () => json({ groups: [] })),
+    fails: { "groups.no-credential": /^200 at group_list without a credential, not 401$/ },
+  },
+  {
+    what: "a group list that asks for a credential in a page",
+    change: when(by("anyone", isGroupList), () => new Response("<html>", { status: 401 })),
+    fails: { "groups.no-credential": /^401 at .* without an error code$/ },
+  },
+  ...(
+    [
+      ["with no list in it", { grants: GRANTS }],
+      ["with an entry for nobody", { entries: [{ permission: "read" }] }],
+      ["with a source that is no word", { entries: [{ ...GRANTS[2], source: 1 }] }],
+      ["with an entry that allows nothing", { entries: [{ principal: { kind: "user", id: 4 } }] }],
+      ["with an end that is a day", { entries: [{ ...GRANTS[2], expiresAt: "2030-01-31" }] }],
+    ] as const
+  ).map(([what, answer]) => ({
+    what: `an answer about grants ${what}`,
+    change: when(by("reader", isGrants), ({ path }) =>
+      path.includes(DATASET) ? json(answer) : absent(),
+    ),
+    fails: { "grants.list": /^200 at grant_list, but a client cannot read the answer$/ },
+  })),
+  ...(
+    [
+      ["kind", { ...GRANTS[2], principal: { kind: "usr", id: 4 } }, "kind usr"],
+      ["permission", { ...GRANTS[2], permission: "raed" }, "permission raed"],
+      ["source", { ...GRANTS[2], source: "hodler" }, "source hodler"],
+    ] as const
+  ).map(([what, entry, said]) => ({
+    what: `grants with a ${what} the contract does not name`,
+    change: when(about(DATASET, by("reader", isGrants)), () =>
+      json({ entries: [...GRANTS, entry] }),
+    ),
+    fails: { "grants.list": new RegExp(`^not in contract version [\\d.]+: ${said}$`) },
+  })),
+  {
+    what: "a list of no grants, which shows nothing",
+    change: when(about(DATASET, by("reader", isGrants)), () => json({ entries: [] })),
+    fails: {},
+    skips: ["grants.list"],
+  },
+  {
+    what: "grants that the reader of the dataset may not read, which the contract allows",
+    change: when(about(DATASET, by("reader", isGrants)), () => json({ error: "forbidden" }, 403)),
+    fails: {},
+    skips: ["grants.list", "errors.grants"],
+  },
+  {
+    what: "the grants of an unknown dataset, none",
+    change: when(about(UNKNOWN, by("reader", isGrants)), () => json({ entries: [] })),
+    fails: { "grants.unknown": /^200 at grant_list of unknown, not 404$/ },
   },
   // errors: a stranger, a caller with no credential, and a HEAD of either
   ...(["stranger", "anyone"] as const).flatMap((caller): Row[] => {
@@ -1152,6 +1480,83 @@ const ROWS: readonly Row[] = [
         },
       },
       {
+        what: `a list whose total tells ${who} how many datasets are hidden`,
+        change: when(by(caller, isAnyList), () =>
+          json({ datasets: [], nextCursor: null, total: 2 }),
+        ),
+        fails: {
+          "errors.list": new RegExp(`^total at .* ${who} is more than the entries of the whole`),
+        },
+      },
+      {
+        what: `a list that counts what it hides from ${who} on a page of one alone`,
+        change: when(by(caller, isAnyList), ({ query }) =>
+          json({
+            datasets: [],
+            nextCursor: null,
+            ...(query === "?limit=1" ? { datasetCount: 2 } : {}),
+          }),
+        ),
+        fails: { "errors.list": /^datasetCount at / },
+      },
+      ...["total_datasets", "Total-Count", "totalBytes", "COUNT"].map((key) => ({
+        what: `a list whose ${key} is more than what ${who} may read`,
+        change: when(by(caller, isAnyList), () =>
+          json({ datasets: [], nextCursor: null, [key]: 2 }),
+        ),
+        fails: { "errors.list": new RegExp(`^${key} at `) },
+      })),
+      {
+        what: `a group that ${who} reads and is not in`,
+        change: when(isTheirs(by(caller, isGroup)), () => json(groupOf(GROUP))),
+        fails: { "errors.group": read("group_item") },
+      },
+      {
+        what: `a group whose HEAD ${who} reads and is not in`,
+        change: when(isTheirs(by(caller, using("HEAD", isGroup))), served),
+        fails: { "errors.group": headed("group_item") },
+      },
+      {
+        what: `a team that ${who} reads, of a group it is not in`,
+        change: when(isTheirs(by(caller, isTeam)), () => json({ team: TEAM })),
+        fails: { "errors.group": read("team_item") },
+      },
+      {
+        what: `a team whose HEAD ${who} reads, of a group it is not in`,
+        change: when(isTheirs(by(caller, using("HEAD", isTeam))), served),
+        fails: { "errors.group": headed("team_item") },
+      },
+      {
+        what: `the invitations of a group that ${who} reads and is not in`,
+        change: when(isTheirs(by(caller, isInvitations)), () => json({ invitations: [] })),
+        fails: { "errors.group": read("group_invitations") },
+      },
+      {
+        what: `the teams of a group that ${who} reads and is not in`,
+        change: when(isTheirs(by(caller, isTeams)), () => json({ teams: [TEAM] })),
+        fails: { "errors.group": read("group_teams") },
+      },
+      {
+        what: `a team that tells ${who} its group is there`,
+        change: when(isTheirs(by(caller, isTeam)), () => json({ error: NOT_FOUND }, 403)),
+        fails: { "errors.group": /^GET team_item with .* by the status, 403 and 40[14]$/ },
+      },
+      {
+        what: `a team's route that takes no GET, and says so to ${who} where there is a group alone`,
+        change: when(isTheirs(by(caller, isTeams)), () => json({ error: NOT_FOUND }, 405)),
+        fails: { "errors.group": /^GET group_teams with .* by the status, 405 and 40[14]$/ },
+      },
+      {
+        what: `grants that ${who} reads`,
+        change: when(theDataset(isGrants), () => json({ entries: GRANTS })),
+        fails: { "errors.grants": read("grant_list") },
+      },
+      {
+        what: `grants whose HEAD ${who} reads`,
+        change: when(theDataset(using("HEAD", isGrants)), served),
+        fails: { "errors.grants": headed("grant_list") },
+      },
+      {
         what: `an answer for an unknown item that names another to ${who}`,
         change: when(by(caller, isItem), () =>
           json({ error: NOT_FOUND, similar: [DATASET.toUpperCase()] }, 404),
@@ -1256,6 +1661,37 @@ const ROWS: readonly Row[] = [
     fails: { "errors.git-tracked": /by the body$/, "errors.file": /by the body$/ },
   },
   {
+    what: "a group that is forbidden to a stranger where one that is not there is not found",
+    change: when(isTheirs(by("stranger", isGroup)), () => json({ error: NOT_FOUND }, 403)),
+    fails: { "errors.group": /by the status, 403 and 404$/ },
+  },
+  {
+    what: "a group that tells a stranger its name in the refusal",
+    change: when(isTheirs(by("stranger", isGroup)), () =>
+      json({ error: NOT_FOUND, name: "Test lab" }, 404),
+    ),
+    fails: { "errors.group": /by the body$/ },
+  },
+  {
+    what: "a stranger who is in every group of the reader's, which shows nothing",
+    change: when(by("stranger", isGroupList), () => json(groupsOf("reader"))),
+    fails: {},
+    skips: ["errors.group"],
+  },
+  {
+    what: "a group that nobody has to sign in for, and a stranger who is in every one",
+    change: oneOf(
+      when(by("stranger", isGroupList), () => json(groupsOf("reader"))),
+      when(isTheirs(by("anyone", isGroup)), () => json(groupOf(GROUP))),
+    ),
+    fails: { "errors.group": /^200 at GET group_item with no credential, which is no refusal$/ },
+  },
+  {
+    what: "grants that are forbidden to a stranger where those of an unknown dataset are not found",
+    change: when(about(DATASET, by("stranger", isGrants)), () => json({ error: NOT_FOUND }, 403)),
+    fails: { "errors.grants": /by the status, 403 and 404$/ },
+  },
+  {
     what: "a repository that tells a stranger it is there",
     change: when(about(DATASET, by("stranger", isFetch)), hidden),
     fails: { "errors.git": /by the body$/ },
@@ -1347,6 +1783,8 @@ const ROWS: readonly Row[] = [
         "object",
         "file",
         "git",
+        "group",
+        "grants",
       ].map((name) => [`errors.${name}`, new RegExp(`^${status} at `)]),
     ),
   })),
@@ -1613,12 +2051,125 @@ describe("a backend that does what its descriptor says", () => {
     );
   });
 
-  test("a total that counts what is hidden passes, which the README says", async () => {
+  test("may count what the caller may read, page by page or whole", async () => {
+    const theirs = [SECOND, "hb000003", "hb000004"].map((id) => ({ id, name: "" }));
+    const host = await expectAllPass(
+      when(by("stranger", isAnyList), ({ query }) => {
+        const datasets = query === "?limit=1" ? theirs.slice(0, 1) : theirs;
+        return json({ datasets, nextCursor: null, count: datasets.length, totalDatasets: 3 });
+      }),
+    );
+    // What counts no more than there is, is not asked about again.
+    expect(host.log.filter(by("stranger", isAnyList))).toHaveLength(2);
+  });
+
+  test("may have a number whose key only has such a word in it, or that counts no list", async () => {
     await expectAllPass(
-      when(by("stranger", isAnyList), () => json({ datasets: [], nextCursor: null, total: 2 })),
+      when(by("stranger", isAnyList), () =>
+        json({
+          datasets: [],
+          nextCursor: null,
+          accountId: 77,
+          country: 840,
+          discount: 5,
+          subtotals: 3,
+          totalling: 9,
+        }),
+      ),
+    );
+  });
+
+  test("may count the groups of a list that it cut short, and be asked twice about any other", async () => {
+    await expectAllPass(
+      when(by("reader", isGroupList), () =>
+        json({ ...groupsOf("reader"), total: 250, truncated: true }),
+      ),
+    );
+    let asked = 0;
+    await expectAllPass(
+      when(by("stranger", isGroupList), () => {
+        asked += 1;
+        return json({ ...groupsOf("stranger"), total: asked === 1 ? 2 : 1 });
+      }),
+    );
+    expect(asked).toBe(2);
+  });
+
+  test("a door that no group of the reader's has is said to be left out, and the others are judged", async () => {
+    const said = "404 to another account, 401 to no credential";
+    const detail = async (change: Change) => {
+      const host = startHostB(change);
+      const results = await conform(host);
+      expect(idsOf(results, "skipped")).toContain("errors.group");
+      const looked = host.log.filter(
+        ({ path, caller }) => caller === "reader" && /^\/api\/groups\/(?:14|1\d\d)$/.test(path),
+      );
+      const judged = host.log.filter(by("anyone", isInvitations)).length;
+      expect(judged).toBeGreaterThan(0);
+      return {
+        detail: detailOf(results, "errors.group"),
+        looked: new Set(looked.map((a) => a.path)).size,
+      };
+    };
+    expect(await detail(inGroups(LONE_GROUP, SHARED_GROUP))).toEqual({
+      detail: `${said}; no group that the other account is not in shows a team, so no team was asked for`,
+      looked: 1,
+    });
+    // Each group is a request, so it stops after twenty; the one with a team is behind them here.
+    const many = Array.from({ length: 25 }, (_, index) => 100 + index);
+    expect(await detail(inGroups(SHARED_GROUP, ...many, GROUP))).toEqual({
+      detail: `${said}; none of the first 20 groups that the other account is not in shows a team, so no team was asked for`,
+      looked: 20,
+    });
+    const everywhere = oneOf(
+      when(by("stranger", isGroupList), () =>
+        json({ groups: [{ id: LONE_GROUP, name: "", role: "member" }] }),
+      ),
+      inGroups(LONE_GROUP),
+    );
+    expect((await detail(everywhere)).detail).toBe(
+      "401 to no credential; the other account's list has every group of the reader's, so it was not judged; no group of the reader's shows a team, so no team was asked for",
+    );
+    const readme = readFileSync(join(SUITE, "README.md"), "utf8");
+    expect(readme).toContain(
+      "A group list that says it was cut short may count more than it shows, and a key that runs the word together, as `totalcount`, is not seen as a count: look at both by eye.",
+    );
+  });
+
+  test("a stranger who is in every group of the reader's: the README says what that can hide", async () => {
+    const host = startHostB(when(by("stranger", isGroupList), () => json(groupsOf("reader"))));
+    const results = await conform(host);
+    expect(idsOf(results, "skipped")).toEqual(["errors.group"]);
+    expect(detailOf(results, "errors.group")).toBe(
+      "401 to no credential; the other account's list has every group of the reader's, so it was not judged",
+    );
+    expect(host.log.filter(isTheirs(by("anyone", isGroup))).length).toBeGreaterThan(0);
+    const readme = readFileSync(join(SUITE, "README.md"), "utf8");
+    expect(readme).toContain("**Whether another account's group list is its own.**");
+    expect(readme).toContain("**Whether a plain reader is refused the grants.**");
+  });
+
+  test("may have a list that shrank while it was read, which is asked about once more", async () => {
+    let asked = 0;
+    await expectAllPass(
+      when(by("stranger", isAnyList), () => {
+        asked += 1;
+        return json({ datasets: [], nextCursor: null, total: asked === 1 ? 2 : 0 });
+      }),
+    );
+    expect(asked).toBe(4);
+  });
+
+  test("a count that no key at the top names passes, which the README says", async () => {
+    await expectAllPass(
+      when(by("stranger", isAnyList), () =>
+        json({ datasets: [], nextCursor: null, size: 2, page: { total: 2 } }, 200, {
+          "X-Total-Count": "2",
+        }),
+      ),
     );
     expect(readFileSync(join(SUITE, "README.md"), "utf8")).toContain(
-      "A bare total cannot be judged",
+      "A total is judged only where its key says that it is one",
     );
   });
 
@@ -1925,7 +2476,7 @@ describe("what the suite reads of an answer is bounded, exactly", () => {
 
   test("any other answer, at 16 MiB", async () => {
     const isTheItem = ({ url }: Request) => url.endsWith(`/api/datasets/${DATASET}`);
-    const fits = await runWith(isTheItem, "{}", 16 * MIB);
+    const fits = await runWith(isTheItem, JSON.stringify(itemOf(DATASET)), 16 * MIB);
     expect(detailOf(fits, "catalog.item")).toBe("200");
     let letGo = 0;
     const tooLong = await runWith(isTheItem, "{}", 32 * MIB, () => {
@@ -2132,7 +2683,7 @@ describe("a run never hangs", () => {
     // The second answer came too late, though no timer said so, and nothing is asked after it.
     expect(detailOf(results, "descriptor.head")).toMatch(/^the run's 400 ms were over/);
     expect(asked).toBe(2);
-    expect(idsOf(results, "skipped").at(-1)).toBe("errors.git");
+    expect(idsOf(results, "skipped").at(-1)).toBe("errors.grants");
   });
 
   test("a deadline that is no time at all, or more than a timer takes, is refused", async () => {
@@ -2199,7 +2750,7 @@ describe("what a backend does not declare, and what a run was not given", () => 
     ]) {
       const results = await conform(startHostB(), given);
       const errors = results.filter(({ id }) => id.startsWith("errors."));
-      expect(errors).toHaveLength(8);
+      expect(errors).toHaveLength(10);
       for (const { outcome, detail } of errors) {
         expect(outcome).toBe("skipped");
         expect(detail).toMatch(/^needs the (git )?credentials of a reader and of another account$/);
@@ -2265,7 +2816,7 @@ describe("the current state is the one the item names, when the descriptor says 
     "datasets.current_ref": "/latest",
   });
   const item = when(about(DATASET, by("reader", isItem)), () =>
-    json({ id: DATASET, latest: "v2" }),
+    json({ ...itemOf(DATASET), latest: "v2" }),
   );
   const serveManifest: Change = oneOf(
     item,
@@ -2345,7 +2896,7 @@ describe("the errors cases may ask about another dataset, that everyone may not 
       return list(asked.query, caller === "reader" ? [DATASET, SECOND] : [DATASET]);
     }
     if (path.includes(SECOND) && caller === "reader") {
-      if (isItem(asked)) return json({ id: SECOND, name: "Hidden" });
+      if (isItem(asked)) return json(itemOf(SECOND));
       if (isAnyManifest(asked)) return isRef(asked) ? json(SECOND_ENTRIES) : absent();
       return hostB({ ...asked, path: path.replace(SECOND, DATASET) }, DESCRIPTOR);
     }
@@ -2360,9 +2911,10 @@ describe("the errors cases may ask about another dataset, that everyone may not 
     const itself = await conform(startHostB(openDataset));
     expect(idsOf(itself, "fail")).toEqual([
       "git.sign-in",
-      ...["list", "item", "manifest", "git-tracked", "annexed", "object", "file", "git"].map(
-        (name) => `errors.${name}`,
-      ),
+      ...[
+        ...["list", "item", "manifest", "git-tracked", "annexed", "object", "file", "git"],
+        "grants",
+      ].map((name) => `errors.${name}`),
     ]);
   });
 
@@ -2438,21 +2990,21 @@ describe("the errors cases may ask about another dataset, that everyone may not 
       "routes.manifest": "/m/{id}/{ref}",
       "datasets.current_ref": "/latest",
     });
-    const itemOf = (id: string, latest: string | null) =>
-      when(about(id, by("reader", isItem)), () => json({ id, latest }));
+    const itemAt = (id: string, latest: string | null) =>
+      when(about(id, by("reader", isItem)), () => json({ ...itemOf(id), latest }));
     const manifests = when(
       ({ path, caller }) =>
         path === `/m/${DATASET}/v2` || (caller === "reader" && path === `/m/${SECOND}/v7`),
       ({ path }) => json(path.includes(SECOND) ? SECOND_ENTRIES : ENTRIES),
     );
     const host = startHostB(
-      oneOf(itemOf(DATASET, "v2"), itemOf(SECOND, "v7"), manifests, openDataset),
+      oneOf(itemAt(DATASET, "v2"), itemAt(SECOND, "v7"), manifests, openDataset),
       described,
     );
     expect((await conform(host, given)).filter(({ outcome }) => outcome !== "pass")).toEqual([]);
     expect(host.log.some(({ path }) => path === `/m/${UNKNOWN}/v7`)).toBe(true);
     const noState = startHostB(
-      oneOf(itemOf(DATASET, "v2"), itemOf(SECOND, null), manifests, openDataset),
+      oneOf(itemAt(DATASET, "v2"), itemAt(SECOND, null), manifests, openDataset),
       described,
     );
     const results = await conform(noState, given);
@@ -2460,7 +3012,7 @@ describe("the errors cases may ask about another dataset, that everyone may not 
     expect(idsOf(results, "skipped")).toEqual(["errors.manifest", ...NO_FILES]);
     expect(detailOf(results, "errors.manifest")).toMatch(/^restricted has no current state/);
     const noItem = startHostB(
-      oneOf(itemOf(DATASET, "v2"), when(about(SECOND, isItem), refusalOf), manifests, openDataset),
+      oneOf(itemAt(DATASET, "v2"), when(about(SECOND, isItem), refusalOf), manifests, openDataset),
       described,
     );
     expect(idsOf(await conform(noItem, given), "skipped")).toEqual([
@@ -2638,7 +3190,7 @@ describe("the command", () => {
       expect(lines[at]?.endsWith(detail)).toBe(true);
     }
     expect(lines.slice(-3)).toEqual([
-      "access control was tested by all 8 errors cases",
+      "access control was tested by all 10 errors cases",
       expect.stringMatching(
         /^the other key was not checked, and a mistyped one can pass: run this/,
       ),
@@ -2668,7 +3220,7 @@ describe("the command", () => {
     );
     const { lines } = await command(argvFor(startHostB(annexedOnly).base), KEYS);
     expect(lines.at(-3)).toBe(
-      "access control was tested in part: 2 of 8 errors cases were skipped",
+      "access control was tested in part: 2 of 10 errors cases were skipped",
     );
   });
 

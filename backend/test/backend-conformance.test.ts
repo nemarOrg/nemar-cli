@@ -140,7 +140,7 @@ describe("nemar-api passes the suite of the contract it declares", () => {
     expect(said).toEqual({
       "descriptor.answers": "pass: 200",
       "descriptor.parses": "pass: a client reads it",
-      "descriptor.version": "pass: 1.0.0",
+      "descriptor.version": "pass: 1.1.0",
       "descriptor.words": "pass: every key and word is the contract's",
       "descriptor.capabilities": "pass: 2 declared, each with cases",
       "descriptor.paths": "pass: no absolute address",

@@ -581,8 +581,8 @@ export type DatasetHome =
   | ApiToAsk;
 
 /**
- * Whether a catalog item answer is about `datasetId`. The contract does not say where an item holds
- * its id; both backends hold it in `dataset`, under the name that their list's entries give it.
+ * Whether a catalog item answer is about `datasetId`. An item holds its id in `dataset`, under the name
+ * that the list's entries give it (`shared/contract/backend.ts`, "ANSWERS", Item).
  */
 function isAbout(item: unknown, datasetId: string, idPointer: string): boolean {
   return resolveJsonPointer(item, `/dataset${idPointer}`) === datasetId;

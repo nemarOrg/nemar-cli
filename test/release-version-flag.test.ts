@@ -34,6 +34,8 @@ import {
 import { derivativesCommand } from "../src/commands/derivatives";
 import { doctorCommand } from "../src/commands/doctor";
 import { engineCommand } from "../src/commands/engine";
+import { grantCommand } from "../src/commands/grant";
+import { groupCommand } from "../src/commands/group";
 import { sandboxCommand } from "../src/commands/sandbox";
 import { zarrCommand } from "../src/commands/zarr";
 import {
@@ -61,6 +63,8 @@ const SHARED_GROUPS = [
   derivativesCommand,
   doctorCommand,
   engineCommand,
+  grantCommand,
+  groupCommand,
   sandboxCommand,
   zarrCommand,
 ];

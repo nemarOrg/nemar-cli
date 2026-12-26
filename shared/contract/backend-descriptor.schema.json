@@ -140,7 +140,7 @@
           "allOf": [
             { "$ref": "#/$defs/TemplateWithRefQuery" },
             { "$ref": "#/$defs/HasId" },
-            { "not": { "pattern": "\\{(?:key|path)\\}" } }
+            { "not": { "pattern": "\\{(?:key|path|group|team|user|kind|principal)\\}" } }
           ]
         },
         "git": { "$ref": "#/$defs/IdTemplate" },
@@ -149,7 +149,7 @@
             { "$ref": "#/$defs/Template" },
             { "$ref": "#/$defs/HasId" },
             { "pattern": "\\{key\\}" },
-            { "not": { "pattern": "\\{(?:ref|path)\\}" } }
+            { "not": { "pattern": "\\{(?:ref|path|group|team|user|kind|principal)\\}" } }
           ]
         },
         "files": {
@@ -158,7 +158,40 @@
             { "$ref": "#/$defs/HasId" },
             { "pattern": "\\{ref\\}" },
             { "pattern": "\\{path\\}" },
-            { "not": { "pattern": "\\{key\\}" } }
+            { "not": { "pattern": "\\{(?:key|group|team|user|kind|principal)\\}" } }
+          ]
+        },
+        "group_list": {
+          "allOf": [{ "$ref": "#/$defs/Template" }, { "$ref": "#/$defs/NoPlaceholder" }]
+        },
+        "group_item": { "$ref": "#/$defs/GroupTemplate" },
+        "group_invitations": { "$ref": "#/$defs/GroupTemplate" },
+        "group_teams": { "$ref": "#/$defs/GroupTemplate" },
+        "team_item": {
+          "allOf": [
+            { "$ref": "#/$defs/Template" },
+            { "pattern": "\\{group\\}" },
+            { "pattern": "\\{team\\}" },
+            { "not": { "pattern": "\\{(?:id|ref|key|path|user|kind|principal)\\}" } }
+          ]
+        },
+        "team_member": {
+          "allOf": [
+            { "$ref": "#/$defs/Template" },
+            { "pattern": "\\{group\\}" },
+            { "pattern": "\\{team\\}" },
+            { "pattern": "\\{user\\}" },
+            { "not": { "pattern": "\\{(?:id|ref|key|path|kind|principal)\\}" } }
+          ]
+        },
+        "grant_list": { "$ref": "#/$defs/IdTemplate" },
+        "grant_item": {
+          "allOf": [
+            { "$ref": "#/$defs/Template" },
+            { "pattern": "\\{id\\}" },
+            { "pattern": "\\{kind\\}" },
+            { "pattern": "\\{principal\\}" },
+            { "not": { "pattern": "\\{(?:ref|key|path|group|team|user)\\}" } }
           ]
         }
       }
@@ -208,6 +241,44 @@
       "else": { "properties": { "routes": { "properties": { "files": false } } } }
     },
     {
+      "if": { "$ref": "#/$defs/DeclaresGroups" },
+      "then": {
+        "properties": {
+          "routes": {
+            "required": [
+              "group_list",
+              "group_item",
+              "group_invitations",
+              "group_teams",
+              "team_item",
+              "team_member"
+            ]
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "routes": {
+            "properties": {
+              "group_list": false,
+              "group_item": false,
+              "group_invitations": false,
+              "group_teams": false,
+              "team_item": false,
+              "team_member": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "$ref": "#/$defs/DeclaresGrants" },
+      "then": { "properties": { "routes": { "required": ["grant_list", "grant_item"] } } },
+      "else": {
+        "properties": { "routes": { "properties": { "grant_list": false, "grant_item": false } } }
+      }
+    },
+    {
       "description": "A manifest route with {ref} in its path needs datasets.current_ref.",
       "if": {
         "required": ["routes"],
@@ -236,22 +307,22 @@
   ],
   "$defs": {
     "Template": {
-      "description": "A path template: it starts with one /, and holds RFC 3986 path characters, no %, and the placeholders {id}, {ref}, {key} and {path}.",
+      "description": "A path template: it starts with one /, and holds RFC 3986 path characters, no %, and the placeholders {id}, {ref}, {key}, {path}, {group}, {team}, {user}, {kind} and {principal}.",
       "type": "string",
       "maxLength": 256,
-      "pattern": "^/(?:[A-Za-z0-9._~!$&'()*+,;=:@/-]|\\{(?:id|ref|key|path)\\})*(?![\\s\\S])",
+      "pattern": "^/(?:[A-Za-z0-9._~!$&'()*+,;=:@/-]|\\{(?:id|ref|key|path|group|team|user|kind|principal)\\})*(?![\\s\\S])",
       "not": { "$ref": "#/$defs/RefusedPart" }
     },
     "TemplateWithRefQuery": {
       "description": "A Template that may end in exactly ?ref={ref}.",
       "type": "string",
       "maxLength": 256,
-      "pattern": "^/(?:[A-Za-z0-9._~!$&'()*+,;=:@/-]|\\{(?:id|ref|key|path)\\})*(?:\\?ref=\\{ref\\})?(?![\\s\\S])",
+      "pattern": "^/(?:[A-Za-z0-9._~!$&'()*+,;=:@/-]|\\{(?:id|ref|key|path|group|team|user|kind|principal)\\})*(?:\\?ref=\\{ref\\})?(?![\\s\\S])",
       "not": { "$ref": "#/$defs/RefusedPart" }
     },
     "RefusedPart": {
       "description": "// anywhere, one placeholder twice, or a segment that is . or ..",
-      "pattern": "//|(\\{(?:id|ref|key|path)\\})[\\s\\S]*\\1|/\\.{1,2}(?:[/?]|(?![\\s\\S]))"
+      "pattern": "//|(\\{(?:id|ref|key|path|group|team|user|kind|principal)\\})[\\s\\S]*\\1|/\\.{1,2}(?:[/?]|(?![\\s\\S]))"
     },
     "NoPlaceholder": { "not": { "pattern": "\\{" } },
     "HasId": { "pattern": "\\{id\\}" },
@@ -260,7 +331,15 @@
       "allOf": [
         { "$ref": "#/$defs/Template" },
         { "$ref": "#/$defs/HasId" },
-        { "not": { "pattern": "\\{(?:ref|key|path)\\}" } }
+        { "not": { "pattern": "\\{(?:ref|key|path|group|team|user|kind|principal)\\}" } }
+      ]
+    },
+    "GroupTemplate": {
+      "description": "A Template with {group} and no other placeholder.",
+      "allOf": [
+        { "$ref": "#/$defs/Template" },
+        { "pattern": "\\{group\\}" },
+        { "not": { "pattern": "\\{(?:id|ref|key|path|team|user|kind|principal)\\}" } }
       ]
     },
     "JsonPointer": {
@@ -328,6 +407,14 @@
     "DeclaresObjects": {
       "required": ["capabilities"],
       "properties": { "capabilities": { "contains": { "const": "objects" } } }
+    },
+    "DeclaresGroups": {
+      "required": ["capabilities"],
+      "properties": { "capabilities": { "contains": { "const": "groups" } } }
+    },
+    "DeclaresGrants": {
+      "required": ["capabilities"],
+      "properties": { "capabilities": { "contains": { "const": "grants" } } }
     }
   }
 }
