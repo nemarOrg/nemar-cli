@@ -353,10 +353,21 @@ export function validateDataset(data: unknown): Dataset {
 }
 
 /**
- * List datasets with optional filters
+ * How much of an answer a catalog read takes, and for how long (`lib/backend-catalog.ts`).
+ * `sendKey: false` leaves a stored key out of the request.
+ */
+export interface CatalogReadLimits {
+  sendKey: boolean;
+  maxBodyBytes: number;
+  timeoutMs: number;
+}
+
+/**
+ * List datasets with optional filters. Without `limits` the answer is read whole, with no deadline.
  */
 export async function listDatasets(
   filters: DatasetListFilters = {},
+  limits?: CatalogReadLimits,
 ): Promise<DatasetsListResponse> {
   const params = new URLSearchParams();
   if (filters.mine) params.set("mine", "true");
@@ -384,8 +395,11 @@ export async function listDatasets(
   const query = params.toString() ? `?${params.toString()}` : "";
   const response = await request<DatasetsListResponse>(
     `/datasets${query}`,
-    {},
-    filters.mine ? true : "optional",
+    { maxBodyBytes: limits?.maxBodyBytes },
+    limits?.sendKey === false ? false : filters.mine ? true : "optional",
+    undefined,
+    "json",
+    limits?.timeoutMs,
   );
   response.datasets = response.datasets.map(validateDataset);
   return response;
@@ -443,10 +457,12 @@ export async function getFacets(
  * shapes don't line up 1:1 with this legacy interface (nullable columns,
  * etc.), so the validated value is cast rather than returned as-is -- the
  * validation itself, not the cast, is what the drift guard actually buys.
+ * `limits` is as for `listDatasets`.
  */
 export async function searchDatasets(
   query: string,
   filters: DatasetSearchFilters = {},
+  limits?: CatalogReadLimits,
 ): Promise<DatasetSearchResponse> {
   const params = new URLSearchParams({ q: query });
   if (filters.modality) params.set("modality", filters.modality);
@@ -468,9 +484,11 @@ export async function searchDatasets(
   if (filters.includeUnknown) params.set("include_unknown", "1");
   const response = await request(
     `/datasets/search?${params.toString()}`,
-    {},
-    "optional",
+    { maxBodyBytes: limits?.maxBodyBytes },
+    limits?.sendKey === false ? false : "optional",
     datasetSearchEnvelopeSchema,
+    "json",
+    limits?.timeoutMs,
   );
   return response as unknown as DatasetSearchResponse;
 }
@@ -494,7 +512,7 @@ export async function getDataset(datasetId: string): Promise<Dataset> {
  */
 export async function getDatasetAnswer(
   datasetId: string,
-  limits: { sendKey: boolean; maxBodyBytes: number; timeoutMs: number },
+  limits: CatalogReadLimits,
 ): Promise<unknown> {
   return request<unknown>(
     `/datasets/${encodeURIComponent(datasetId)}`,

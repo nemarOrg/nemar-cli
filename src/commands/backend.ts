@@ -188,7 +188,8 @@ Description:
   A backend is a NEMAR service that holds datasets and describes itself: what
   it is called, which dataset ids are its own and what it serves. The first is
   the NEMAR API your account uses; an authenticated NEMAR data host that goes
-  with it is another. 'nemar dataset clone --backend <name>' reads from one.
+  with it is another. 'nemar dataset clone', 'list', 'search' and 'status'
+  take --backend <name> to read from one.
 
   The list is the CLI's own, and your API key goes only to backends on it.
   NEMAR_DATA_HOSTS adds https origins, for staging.
