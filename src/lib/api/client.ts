@@ -31,6 +31,7 @@ import {
   PROFILE_EDIT_ERROR_CODES,
   UPLOAD_ACCESS_ERROR_CODES,
 } from "../../../shared/contract/user.js";
+import { BodyTooLongError, readBoundedText } from "../bounded-body.js";
 import { getConfig } from "../config.js";
 import { isDebugEnabled, recordHttpExchange } from "../debug-log.js";
 import { printMaintenanceBanner } from "../maintenance-banner.js";
@@ -120,7 +121,7 @@ const TRANSIENT_RETRY_AFTER_MAX_RETRIES = 2;
  * RFC 9110 (a whole number of seconds) counts: an empty or blank header, a fraction or an HTTP date
  * is not the transient contract.
  */
-function retryAfterSecondsOf(response: Response): number | undefined {
+export function retryAfterSecondsOf(response: Response): number | undefined {
   const header = response.headers.get("retry-after");
   if (header === null || !/^\s*\d+\s*$/.test(header)) return undefined;
   return Number(header);
@@ -135,7 +136,7 @@ function retryAfterSecondsOf(response: Response): number | undefined {
  * 500, 502 or bare 503 on purpose, with a meaning the caller reads. A network failure (status 0)
  * never gets here; callers classify it.
  */
-function transientRetryWaitSeconds(
+export function transientRetryWaitSeconds(
   response: Response,
   rawBody: string,
   retryableRead: boolean,
@@ -212,8 +213,10 @@ async function waitBeforeRetry(
 /**
  * The fetch options of `request()`, plus `retryTransient`: false opts out of both 429 and 503
  * retries for callers with their own retry ladder. True by default; 503 writes are never retried.
+ * `maxBodyBytes` bounds the body of the answer: a longer one is a failed read (`ApiError` with
+ * status 0), never a part taken for the whole. Without it the body is read whole.
  */
-export type RequestOptions = RequestInit & { retryTransient?: boolean };
+export type RequestOptions = RequestInit & { retryTransient?: boolean; maxBodyBytes?: number };
 
 /**
  * Make an authenticated or unauthenticated API request
@@ -236,7 +239,7 @@ export async function request<T>(
   // stall it. A caller's own `options.signal` still aborts the request.
   timeoutMs?: number,
 ): Promise<T> {
-  const { retryTransient = true, ...options } = requestOptions;
+  const { retryTransient = true, maxBodyBytes, ...options } = requestOptions;
   const url = `${getApiUrl()}${path}`;
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -313,7 +316,10 @@ export async function request<T>(
     // classifier), regardless of whether --debug was ever involved.
     let rawBody: string;
     try {
-      rawBody = await response.text();
+      rawBody =
+        maxBodyBytes === undefined
+          ? await response.text()
+          : await readBoundedText(response, maxBodyBytes);
     } catch (readError) {
       if (isDebugEnabled()) {
         recordHttpExchange({
@@ -334,7 +340,9 @@ export async function request<T>(
       // isRetryablePublishError, which treats statusCode 0 as retryable. The
       // status line the server DID send is preserved in `details` for anyone
       // reading the error, not lost.
-      throw new ApiError(0, "Failed to read response body", {
+      const message =
+        readError instanceof BodyTooLongError ? readError.message : "Failed to read response body";
+      throw new ApiError(0, message, {
         httpStatus: response.status,
         originalError: readError instanceof Error ? readError.message : String(readError),
       });
