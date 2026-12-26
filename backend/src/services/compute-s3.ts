@@ -20,7 +20,8 @@
  *
  * THE RECORDS BUCKET'S DERIVATIVE PREFIX (plan derivative-store-direct, card D2): `presignRecordsPut` signs a PUT
  * of a direct job's runner file only under `derivative-records/{dataset}/{folder}/`, and nothing else of the
- * records bucket.
+ * records bucket. No other address into `derivative-records/` can be made at all: `presign` refuses one, so what the
+ * Worker keeps beside those folders (a product's list, `productListRef`) is written and read by its binding alone.
  *
  * THE ENDPOINT. It is `globalThis.NEMAR_COMPUTE_S3_URL` when set, else the Worker secret
  * `COMPUTE_R2_S3_ENDPOINT` (the account endpoint, which is never written in this public repository).
@@ -339,6 +340,13 @@ async function presign(
     );
   }
   assertKey(key);
+  if (
+    bucket === "records" &&
+    key.startsWith(`${DERIVATIVE_RECORDS_PREFIX}/`) &&
+    !(method === "PUT" && isDerivativeRecordsKey(key))
+  ) {
+    throw new ComputeS3Error("key_invalid", "no address is signed for that derivative record");
+  }
   assertExpiry(options.expiresIn);
   // The expiry is in the URL BEFORE signing, so that it is part of the signature.
   const url = `${objectUrl(s3, bucket, key)}?X-Amz-Expires=${options.expiresIn}${signedQuery === "" ? "" : `&${signedQuery}`}`;
