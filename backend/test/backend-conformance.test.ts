@@ -164,8 +164,9 @@ describe("nemar-api passes the suite of the contract it declares", () => {
       "errors.git-tracked": `skipped: 404 at manifest of restricted ${REFUSED}`,
       "errors.annexed": `skipped: 404 at manifest of restricted ${REFUSED}`,
     });
-    expect(lines.slice(-2)).toEqual([
+    expect(lines.slice(-3)).toEqual([
       "access control was tested in part: 3 of 5 errors cases were skipped",
+      expect.stringMatching(/^the other key was not checked, and a mistyped one can pass/),
       "21 passed, 0 failed, 3 skipped",
     ]);
     expect(code).toBe(0);
@@ -200,7 +201,7 @@ describe("nemar-api passes the suite of the contract it declares", () => {
 
   test("a published dataset is no restricted one: the errors cases say who may read it", async () => {
     const { code, said } = await conform([], BOTH);
-    expect(said["errors.list"]).toBe("fail: catalog_list with another account holds restricted");
+    expect(said["errors.list"]).toBe("fail: catalog_list with another account names restricted");
     expect(said["errors.item"]).toBe(
       "fail: 200 at GET catalog_item with another account, which is no refusal",
     );

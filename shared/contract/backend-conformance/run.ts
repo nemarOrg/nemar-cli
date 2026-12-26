@@ -141,22 +141,37 @@ const MARK = "conformance-mark";
 const AS_IS = { "Accept-Encoding": "identity" };
 
 /**
- * The headers that one of two answers may have alone, by chance. Any other that only one of them has
- * tells a stranger which is which.
+ * The headers a detail names. The answers they are read from came to a credential, which the name of any
+ * other could repeat, whole or in part.
  */
-const IGNORED_HEADERS: Readonly<Record<string, string>> = {
-  date: "the clock, which a server may leave out",
-  age: "there only when a cache on the way answered",
-  "cf-ray": "an id of the request, given by the edge",
-  "x-request-id": "an id of the request",
-  "request-id": "an id of the request",
-};
-
-/**
- * The headers whose values two refusals must share. The first three can name what is behind the
- * refusal, and a HEAD, which has no body to compare, can give its size away in the last.
- */
-const COMPARED_HEADERS = ["ETag", "Location", "WWW-Authenticate", "Content-Length"] as const;
+const NAMED_HEADERS: readonly string[] = [
+  "accept-ranges",
+  "access-control-allow-origin",
+  "age",
+  "allow",
+  "cache-control",
+  "cf-cache-status",
+  "cf-ray",
+  "content-disposition",
+  "content-encoding",
+  "content-length",
+  "content-range",
+  "content-type",
+  "date",
+  "etag",
+  "expires",
+  "last-modified",
+  "link",
+  "location",
+  "retry-after",
+  "server",
+  "server-timing",
+  "set-cookie",
+  "vary",
+  "www-authenticate",
+  "x-cache",
+  "x-request-id",
+];
 
 /** Ends a case that does not pass. Thrown, so that a case reads as the steps of its question. */
 class CaseEnd extends Error {
@@ -188,8 +203,6 @@ interface ManifestEntry {
 interface Run {
   readonly target: ConformanceTarget;
   readonly origin: string;
-  /** The words of the credentials, in lower case, which no detail may repeat. */
-  readonly secrets: readonly string[];
   readonly requestTimeoutMs: number;
   readonly runTimeoutMs: number;
   /** When the run ends, on the clock of `performance.now()`. */
@@ -254,15 +267,28 @@ const wholeDocument =
   (status: number): Reading | undefined =>
     status === 200 ? { max, keep: true } : undefined;
 
+const isSuccess = (status: number): boolean => status >= 200 && status < 300;
+const isRedirect = (status: number): boolean => status >= 300 && status < 400;
+
 /** Reads the body of anything but a success, to compare it. */
 const refusalBody = (status: number): Reading | undefined =>
-  status >= 200 && status < 300 ? undefined : { max: ANSWER_MAX_BYTES, keep: true };
+  isSuccess(status) ? undefined : { max: ANSWER_MAX_BYTES, keep: true };
+
+/** Reads any body, up to what is read of an ordinary answer. */
+const anyBody = (): Reading => ({ max: ANSWER_MAX_BYTES, keep: true });
 
 /** What kept a request from being answered, in one word: the message can hold an address or a header. */
 function errorWord(error: unknown): string {
   if (!(error instanceof Error)) return "error";
   const { code } = error as Error & { readonly code?: unknown };
   return printable(typeof code === "string" ? code : error.name);
+}
+
+/** When a request has to be over, and how it ends when it is not. */
+interface Deadline {
+  readonly at: number;
+  readonly signal: AbortSignal;
+  readonly pass: () => CaseEnd;
 }
 
 /**
@@ -272,31 +298,39 @@ function errorWord(error: unknown): string {
  * The deadline covers the body too, and does not trust `fetch` to give up when it is told to.
  */
 async function ask(run: Run, what: string, url: URL, options: Ask = {}): Promise<Answer> {
-  const left = run.endsAt - performance.now();
-  const lastOfRun = left <= run.requestTimeoutMs;
-  const runIsOver = `the run's ${run.runTimeoutMs} ms were over before ${what} had answered`;
-  if (left <= 0) {
+  const now = performance.now();
+  const at = Math.min(run.endsAt, now + run.requestTimeoutMs);
+  const pass = () => {
+    if (at < run.endsAt) {
+      return new CaseEnd("fail", `no whole answer at ${what} in ${run.requestTimeoutMs} ms`);
+    }
     run.over = true;
-    return fail(runIsOver);
-  }
+    const over = `the run's ${run.runTimeoutMs} ms were over before ${what} had answered`;
+    return new CaseEnd("fail", over);
+  };
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(
-      () => {
-        if (lastOfRun) run.over = true;
-        const late = `no whole answer at ${what} in ${run.requestTimeoutMs} ms`;
-        reject(new CaseEnd("fail", lastOfRun ? runIsOver : late));
-        controller.abort();
-      },
-      Math.min(left, run.requestTimeoutMs),
-    );
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(pass());
+      controller.abort();
+    }, at - now);
   });
+  const deadline = { at, signal: controller.signal, pass };
+  let answer: Answer;
   try {
-    return await Promise.race([exchange(run, what, url, options, controller.signal), deadline]);
+    answer = await Promise.race([exchange(run, what, url, options, deadline), timeout]);
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
+  // Not waited for and not asked again: how long to wait is the backend's to say and the caller's to do.
+  return answer.status === 429 ? fail(`429 at ${what}: rate-limited, so not judged`) : answer;
+}
+
+/** Lets go of a body, without waiting for whoever sends it. */
+function letGo(body: { cancel(): Promise<void> } | null | undefined): void {
+  // A body that is broken already has nothing left to let go of.
+  body?.cancel().catch(() => {});
 }
 
 async function exchange(
@@ -304,12 +338,13 @@ async function exchange(
   what: string,
   url: URL,
   { method = "GET", headers: given, credential, read }: Ask,
-  signal: AbortSignal,
+  deadline: Deadline,
 ): Promise<Answer> {
   const headers: Record<string, string> = { ...given };
   if (credential !== undefined && url.origin === run.origin) {
     headers[credential.header] = credential.value;
   }
+  const { at, signal, pass } = deadline;
   let response: Response;
   try {
     const request = new Request(url.href, { method, headers, redirect: "manual", signal });
@@ -317,86 +352,109 @@ async function exchange(
   } catch (error) {
     return fail(`no answer at ${what} (${errorWord(error)})`);
   }
+  if (performance.now() >= at) {
+    letGo(response.body);
+    throw pass();
+  }
   const { status } = response;
   const reading = read?.(status, response.headers);
   if (reading === undefined) {
-    // A body that is broken already has nothing left to let go of, and the case has its status.
-    await response.body?.cancel().catch(() => {});
+    letGo(response.body);
     return { status, headers: response.headers, bytes: new Uint8Array(0), length: 0 };
   }
-  return { status, headers: response.headers, ...(await readBody(response, reading, what)) };
+  const body = await readBody(response, reading, what, deadline);
+  return { status, headers: response.headers, ...body };
 }
 
-/** A body up to `max` bytes, and whether there was more. */
+/**
+ * A body up to `max` bytes, and whether there was more. The clock is read at every chunk, because chunks
+ * that are there at once, each of a byte or of none, would keep the timer from ever running; and the
+ * reader lets go when the deadline passes, because a body may go on for as long as somebody reads it.
+ */
 async function readBody(
   response: Response,
   { max, keep }: Reading,
   what: string,
+  { at, signal, pass }: Deadline,
 ): Promise<Pick<Answer, "bytes" | "length" | "longerThan">> {
   const reader = response.body?.getReader();
-  const chunks: Uint8Array[] = [];
+  const stop = () => letGo(reader);
+  signal.addEventListener("abort", stop);
+  // Grown by doubling: a list of the chunks would hold an object for each byte of a slow answer.
+  let bytes = new Uint8Array(0);
   let length = 0;
-  while (reader !== undefined) {
-    let chunk: { readonly done: boolean; readonly value?: Uint8Array | undefined };
-    try {
-      chunk = await reader.read();
-    } catch (error) {
-      return fail(`${response.status} at ${what}, and the body broke off (${errorWord(error)})`);
+  try {
+    while (reader !== undefined) {
+      let chunk: { readonly done: boolean; readonly value?: Uint8Array | undefined };
+      try {
+        chunk = await reader.read();
+      } catch (error) {
+        return fail(`${response.status} at ${what}, and the body broke off (${errorWord(error)})`);
+      }
+      if (performance.now() >= at) {
+        stop();
+        throw pass();
+      }
+      if (chunk.done || chunk.value === undefined) break;
+      const start = length;
+      length += chunk.value.byteLength;
+      if (length > max) {
+        stop();
+        return { bytes: new Uint8Array(0), length, longerThan: max };
+      }
+      if (!keep) continue;
+      if (length > bytes.byteLength) {
+        const larger = new Uint8Array(Math.min(max, Math.max(length, 2 * bytes.byteLength)));
+        larger.set(bytes.subarray(0, start));
+        bytes = larger;
+      }
+      bytes.set(chunk.value, start);
     }
-    if (chunk.done || chunk.value === undefined) break;
-    length += chunk.value.byteLength;
-    if (length > max) {
-      await reader.cancel().catch(() => {});
-      return { bytes: new Uint8Array(0), length, longerThan: max };
-    }
-    if (keep) chunks.push(chunk.value);
+  } finally {
+    signal.removeEventListener("abort", stop);
   }
-  const bytes = new Uint8Array(keep ? length : 0);
-  let at = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, at);
-    at += chunk.byteLength;
-  }
-  return { bytes, length };
+  return { bytes: keep ? bytes.subarray(0, length) : bytes, length };
 }
 
 /**
- * One request as `target.credential`. A 401 to a run that has none is not the backend's failure: the
- * case needs a credential.
+ * One request as `target.credential`, unless `options` gives the form of it that git sends. A 401 to a
+ * run that has none is not the backend's failure: the case needs a credential.
  */
 async function askAsReader(run: Run, what: string, url: URL, options: Ask = {}): Promise<Answer> {
-  const { credential } = run.target;
+  const credential = options.credential ?? run.target.credential;
   const answer = await ask(run, what, url, { ...options, credential });
   return answer.status === 401 && credential === undefined
     ? skip(`401 at ${what}: needs a credential`)
     : answer;
 }
 
+/** The answer at the end of an address's redirects, and the statuses on the way to it. */
+interface Followed {
+  readonly answer: Answer;
+  readonly statuses: readonly [number, ...number[]];
+}
+
+const inTurn = ({ statuses }: Followed): string => statuses.join(", then ");
+
 /**
  * The same, following a redirect to where the bytes are, as a reader does. Each step is a request of
  * ours, so the credential stays behind when the address is another origin's.
  */
-async function askForBytes(
-  run: Run,
-  what: string,
-  url: URL,
-  options: Ask,
-): Promise<{ readonly answer: Answer; readonly statuses: string }> {
-  const statuses: number[] = [];
-  let address = url;
+async function askForBytes(run: Run, what: string, url: URL, options: Ask): Promise<Followed> {
+  let answer = await askAsReader(run, what, url, options);
+  const statuses: [number, ...number[]] = [answer.status];
+  let from = url;
   let at = what;
   for (;;) {
-    const answer = await askAsReader(run, at, address, options);
-    statuses.push(answer.status);
     const location = answer.headers.get("Location");
-    if (answer.status < 300 || answer.status > 399 || location === null) {
-      return { answer, statuses: statuses.join(", then ") };
-    }
+    if (!isRedirect(answer.status) || location === null) return { answer, statuses };
     if (statuses.length > REDIRECTS_MAX) return fail(`more than ${REDIRECTS_MAX} redirects`);
-    const next = httpAddress(location, address.href);
+    const next = httpAddress(location, from.href);
     if (next === undefined) return fail(`${answer.status} at ${at} to no HTTP address`);
-    address = next;
+    from = next;
     at = `where ${what} redirects to`;
+    answer = await askAsReader(run, at, next, options);
+    statuses.push(answer.status);
   }
 }
 
@@ -834,6 +892,9 @@ function knownEntries(run: Run, descriptor: BackendDescriptor): readonly Manifes
 
 type Tracking = "git-tracked" | "annexed";
 
+const isTracked = ({ checksum_algorithm }: ManifestEntry): boolean =>
+  checksum_algorithm === GIT_TRACKED;
+
 /** The first entry whose bytes git holds, or the first whose bytes git-annex names. */
 function firstEntry(
   entries: readonly ManifestEntry[],
@@ -841,8 +902,7 @@ function firstEntry(
   minSize = 0,
 ): ManifestEntry {
   const entry = entries.find(
-    ({ checksum_algorithm, size }) =>
-      (checksum_algorithm === GIT_TRACKED) === (tracking === "git-tracked") && size >= minSize,
+    (one) => isTracked(one) === (tracking === "git-tracked") && one.size >= minSize,
   );
   const withBytes = minSize > 0 ? " with bytes in it" : "";
   return entry ?? skip(`the manifest has no ${tracking} file${withBytes}`);
@@ -860,39 +920,37 @@ function expectLength(answer: Answer, size: number, what: string): void {
   if (length !== String(size)) fail(`Content-Length is not size at ${what}`);
 }
 
-const FIRST_TRACKED = "the bytes_url of the first git-tracked file";
-const FIRST_ANNEXED = "the bytes_url of the first annexed file";
+const FIRST: Readonly<Record<Tracking, string>> = {
+  "git-tracked": "the bytes_url of the first git-tracked file",
+  annexed: "the bytes_url of the first annexed file",
+};
 
-async function manifestTracked(run: Run, descriptor: BackendDescriptor): Promise<string> {
-  const entry = firstEntry(knownEntries(run, descriptor), "git-tracked");
-  const url = bytesAddress(run, entry, FIRST_TRACKED);
-  const answer = await askAsReader(run, FIRST_TRACKED, url, { method: "HEAD", headers: AS_IS });
-  expectStatus(answer, 200, FIRST_TRACKED);
-  expectLength(answer, entry.size, FIRST_TRACKED);
-  return "200";
+function manifestHead(tracking: Tracking): Check {
+  return async (run, descriptor) => {
+    const entry = firstEntry(knownEntries(run, descriptor), tracking);
+    const what = FIRST[tracking];
+    const url = bytesAddress(run, entry, what);
+    const followed = await askForBytes(run, what, url, { method: "HEAD", headers: AS_IS });
+    const { answer } = followed;
+    if (answer.status !== 200) return fail(`${inTurn(followed)} at ${what}, not 200`);
+    expectLength(answer, entry.size, what);
+    return inTurn(followed);
+  };
 }
 
 async function manifestTrackedRead(run: Run, descriptor: BackendDescriptor): Promise<string> {
   const entry = firstEntry(knownEntries(run, descriptor), "git-tracked");
-  const url = bytesAddress(run, entry, FIRST_TRACKED);
+  const what = FIRST["git-tracked"];
   // Counted, not believed: the answer to a HEAD comes out of the manifest on both sides.
   const read = (status: number) => (status === 200 ? { max: entry.size, keep: false } : undefined);
-  const answer = await askAsReader(run, FIRST_TRACKED, url, { headers: AS_IS, read });
-  expectStatus(answer, 200, FIRST_TRACKED);
-  if (answer.longerThan !== undefined) return fail(`more bytes than size at ${FIRST_TRACKED}`);
+  const url = bytesAddress(run, entry, what);
+  const followed = await askForBytes(run, what, url, { headers: AS_IS, read });
+  const { answer } = followed;
+  if (answer.status !== 200) return fail(`${inTurn(followed)} at ${what}, not 200`);
+  if (answer.longerThan !== undefined) return fail(`more bytes than size at ${what}`);
   return answer.length === entry.size
-    ? "200, as many bytes as size"
-    : fail(`fewer bytes than size at ${FIRST_TRACKED}`);
-}
-
-async function manifestAnnexed(run: Run, descriptor: BackendDescriptor): Promise<string> {
-  const entry = firstEntry(knownEntries(run, descriptor), "annexed");
-  const url = bytesAddress(run, entry, FIRST_ANNEXED);
-  const asked = { method: "HEAD", headers: AS_IS } as const;
-  const { answer, statuses } = await askForBytes(run, FIRST_ANNEXED, url, asked);
-  if (answer.status !== 200) return fail(`${statuses} at ${FIRST_ANNEXED}, not 200`);
-  expectLength(answer, entry.size, FIRST_ANNEXED);
-  return statuses;
+    ? `${inTurn(followed)}, as many bytes as size`
+    : fail(`fewer bytes than size at ${what}`);
 }
 
 /** The ref in a git-tracked file's address, when that is an address of the `files` route. */
@@ -935,55 +993,124 @@ async function manifestAtRef(run: Run, descriptor: BackendDescriptor): Promise<s
 // Two answers that must be one
 // ---------------------------------------------------------------------------------------------------
 
-function headerNames(headers: Headers): string[] {
-  const names: string[] = [];
-  headers.forEach((_value, name) => {
-    if (!Object.hasOwn(IGNORED_HEADERS, name.toLowerCase())) names.push(name.toLowerCase());
+/** An answer's headers by name, as a caller sees them. */
+function headersOf({ headers }: Answer): Map<string, string> {
+  const values = new Map<string, string>();
+  headers.forEach((value, name) => {
+    const key = name.toLowerCase();
+    const before = values.get(key);
+    values.set(key, before === undefined ? value : `${before}, ${value}`);
   });
-  return names;
+  return values;
 }
 
-/** The name of a header of an answer to a credential, which it could repeat. */
-const headerWord = ({ secrets }: Run, name: string): string =>
-  secrets.some((secret) => secret.includes(name) || name.includes(secret))
-    ? "(not named here)"
-    : printable(name);
+const isOneValue = (values: readonly unknown[]): boolean => new Set(values).size <= 1;
 
-/** How a caller could tell two answers apart, or undefined when it could not. */
-function difference(run: Run, a: Answer, b: Answer): string | undefined {
-  if (a.status !== b.status) return `the status, ${a.status} and ${b.status}`;
-  if (a.longerThan !== undefined || b.longerThan !== undefined) {
+/**
+ * The headers by which `here`, the answers to one request, can be told from `gone`, those to another.
+ * What differs between identical requests tells nothing: a value that changes by itself is no sign, and
+ * nor is a header that is there by chance. A value that changes does not excuse a header that only one
+ * of the two ever has.
+ */
+function tellingHeaders(here: readonly Answer[], gone: readonly Answer[]): string[] {
+  const [ofHere, ofGone] = [here.map(headersOf), gone.map(headersOf)];
+  const names = new Set([...ofHere, ...ofGone].flatMap((headers) => [...headers.keys()]));
+  return [...names].filter((name) => {
+    const isThere = (headers: ReadonlyMap<string, string>) => headers.has(name);
+    const [has, had] = [ofHere.map(isThere), ofGone.map(isThere)];
+    const isSteady = isOneValue(has) && isOneValue(had);
+    if (isSteady && has[0] !== had[0]) return true;
+    const valuesIn = (all: readonly ReadonlyMap<string, string>[]) =>
+      all.filter(isThere).map((headers) => headers.get(name));
+    const [values, others] = [valuesIn(ofHere), valuesIn(ofGone)];
+    if (values.length === 0 || others.length === 0) return false;
+    return isOneValue(values) && isOneValue(others) && values[0] !== others[0];
+  });
+}
+
+/** The status or the body by which the answers to two requests can be told apart, if they can. */
+function tellingAnswer(here: readonly Answer[], gone: readonly Answer[]): string | undefined {
+  const [first] = here;
+  if (first === undefined) return undefined;
+  const all = [...here, ...gone];
+  const other = all.find(({ status }) => status !== first.status);
+  if (other !== undefined) return `the status, ${first.status} and ${other.status}`;
+  if (all.some(({ longerThan }) => longerThan !== undefined)) {
     return `a body longer than the ${ANSWER_MAX_BYTES} bytes the suite reads`;
   }
-  if (!sameBytes(a.bytes, b.bytes)) return "the body";
-  const [ofA, ofB] = [headerNames(a.headers), headerNames(b.headers)];
-  const alone = [
-    ...ofA.filter((name) => !ofB.includes(name)),
-    ...ofB.filter((name) => !ofA.includes(name)),
-  ];
-  if (alone.length > 0) {
-    return `a header only one has: ${listOfNames(alone.map((name) => headerWord(run, name)))}`;
-  }
-  const changed = COMPARED_HEADERS.filter((name) => a.headers.get(name) !== b.headers.get(name));
-  return changed.length > 0 ? `the value of ${changed.join(", ")}` : undefined;
+  return all.every(({ bytes }) => sameBytes(first.bytes, bytes)) ? undefined : "the body";
 }
 
-/** Fails unless `answer`, which was for a dataset that is here, is also the answer for `unknown`. */
-async function expectSameForUnknown(
+function headerWords(names: readonly string[]): string {
+  const known = names.filter((name) => NAMED_HEADERS.includes(name));
+  if (known.length > 0) return `the ${listOfNames(known)} header`;
+  return "a header not named here";
+}
+
+/** Fails when an answer to somebody else holds the id of `restricted`, in any of its letters' cases. */
+function expectSilence(run: Run, what: string, { bytes, headers }: Answer): void {
+  const id = restrictedId(run).toLowerCase();
+  let said = new TextDecoder().decode(bytes);
+  headers.forEach((value) => {
+    said += ` ${value}`;
+  });
+  if (said.toLowerCase().includes(id)) fail(`${what} names restricted`);
+}
+
+/** The same request, about a dataset that is here and about `unknown`. */
+interface Pair {
+  readonly here: URL;
+  readonly unknown: URL;
+}
+
+/**
+ * Asks both addresses in turn, twice, and fails unless a caller gets one answer. `judge` is given each
+ * answer about the dataset that is here. In turn, so that a clock that ticks or a server that changes
+ * between two requests shows itself within one of the two; and before a header is held against the
+ * backend, both are asked twice more, the other way round.
+ */
+async function expectOneAnswer(
   run: Run,
   what: string,
-  answer: Answer,
-  unknown: URL,
+  pair: Pair,
   options: Ask,
+  judge: (answer: Answer) => void,
+  isOutsider: boolean,
 ): Promise<void> {
-  const other = await ask(run, `${what} of unknown`, unknown, options);
-  const by = difference(run, answer, other);
-  if (by !== undefined) fail(`${what} tells a dataset from unknown by ${by}`);
+  const here: Answer[] = [];
+  const gone: Answer[] = [];
+  const askHere = async () => {
+    const answer = await ask(run, what, pair.here, options);
+    judge(answer);
+    here.push(answer);
+  };
+  const askGone = async () => {
+    const answer = await ask(run, `${what} of unknown`, pair.unknown, options);
+    if (isOutsider) expectSilence(run, `${what} of unknown`, answer);
+    gone.push(answer);
+  };
+  const expectSameAnswer = () => {
+    const by = tellingAnswer(here, gone);
+    if (by !== undefined) fail(`${what} tells a dataset from unknown by ${by}`);
+  };
+  for (const next of [askHere, askGone, askHere, askGone]) await next();
+  expectSameAnswer();
+  if (tellingHeaders(here, gone).length === 0) return;
+  for (const next of [askGone, askHere, askGone, askHere]) await next();
+  expectSameAnswer();
+  const telling = tellingHeaders(here, gone);
+  if (telling.length > 0) fail(`${what} tells a dataset from unknown by ${headerWords(telling)}`);
 }
 
 // ---------------------------------------------------------------------------------------------------
 // git
 // ---------------------------------------------------------------------------------------------------
+
+/** Where a repository lists its refs: with no `service`, as git's older protocol asks. */
+function refsAddress(run: Run, descriptor: BackendDescriptor, id: string): URL {
+  const repository = routeAddress(run, descriptor, "git", { id });
+  return new URL(`${repository.pathname}/info/refs`, run.origin);
+}
 
 function advertisementAddress(
   run: Run,
@@ -991,8 +1118,7 @@ function advertisementAddress(
   id: string,
   service: "git-upload-pack" | "git-receive-pack" = "git-upload-pack",
 ): URL {
-  const repository = routeAddress(run, descriptor, "git", { id });
-  return new URL(`${repository.pathname}/info/refs?service=${service}`, run.origin);
+  return new URL(`${refsAddress(run, descriptor, id).pathname}?service=${service}`, run.origin);
 }
 
 async function gitAdvertisement(run: Run, descriptor: BackendDescriptor): Promise<string> {
@@ -1010,18 +1136,21 @@ async function gitAdvertisement(run: Run, descriptor: BackendDescriptor): Promis
 const offersBasic = (challenges: string): boolean => /(?:^|,)\s*Basic(?:\s|,|$)/i.test(challenges);
 
 async function gitSignIn(run: Run, descriptor: BackendDescriptor): Promise<string> {
-  const { dataset, unknown } = run.target;
   const what = "git-upload-pack without a credential";
-  const url = advertisementAddress(run, descriptor, dataset);
-  const answer = await ask(run, what, url, { read: refusalBody });
-  expectStatus(answer, 401, what);
-  const challenges = answer.headers.get("WWW-Authenticate");
-  if (challenges === null) {
-    return fail(`no WWW-Authenticate header at ${what}, so git asks no credential helper`);
-  }
-  if (!offersBasic(challenges)) return fail(`WWW-Authenticate at ${what} does not offer Basic`);
-  const absent = advertisementAddress(run, descriptor, unknown);
-  await expectSameForUnknown(run, what, answer, absent, { read: refusalBody });
+  // Not `dataset`: git may read what everyone may read without signing in.
+  const pair = {
+    here: advertisementAddress(run, descriptor, restrictedId(run)),
+    unknown: advertisementAddress(run, descriptor, run.target.unknown),
+  };
+  const judge = (answer: Answer) => {
+    expectStatus(answer, 401, what);
+    const challenges = answer.headers.get("WWW-Authenticate");
+    if (challenges === null) {
+      fail(`no WWW-Authenticate header at ${what}, so git asks no credential helper`);
+    }
+    if (!offersBasic(challenges)) fail(`WWW-Authenticate at ${what} does not offer Basic`);
+  };
+  await expectOneAnswer(run, what, pair, { read: refusalBody }, judge, true);
   return "401 for both, offering Basic";
 }
 
@@ -1029,16 +1158,22 @@ function gitPush(caller: "reader" | "anyone"): Check {
   return async (run, descriptor) => {
     const { dataset, unknown } = run.target;
     if (descriptor.capabilities.includes("upload")) return skip("upload is declared");
-    const credential = caller === "reader" ? run.target.credential?.git : undefined;
-    if (caller === "reader" && credential === undefined) return skip("needs a git credential");
-    const what = `git-receive-pack with${caller === "reader" ? "" : "out"} a credential`;
-    const url = advertisementAddress(run, descriptor, dataset, "git-receive-pack");
-    const options = { credential, read: refusalBody };
-    const answer = await ask(run, what, url, options);
-    expectStatus(answer, 403, what);
-    const absent = advertisementAddress(run, descriptor, unknown, "git-receive-pack");
-    await expectSameForUnknown(run, what, answer, absent, options);
-    return "403 for both";
+    const isReader = caller === "reader";
+    const credential = isReader ? run.target.credential?.git : undefined;
+    if (isReader && credential === undefined) return skip("needs a git credential");
+    const what = `git-receive-pack with${isReader ? "" : "out"} a credential`;
+    const pair = {
+      here: advertisementAddress(run, descriptor, dataset, "git-receive-pack"),
+      unknown: advertisementAddress(run, descriptor, unknown, "git-receive-pack"),
+    };
+    let status = 0;
+    const judge = (answer: Answer) => {
+      status = answer.status;
+      // A caller with no credential may be asked for one first.
+      if (isReader || status !== 401) expectStatus(answer, 403, what);
+    };
+    await expectOneAnswer(run, what, pair, { credential, read: refusalBody }, judge, !isReader);
+    return `${status} for both`;
   };
 }
 
@@ -1058,7 +1193,7 @@ function annexKey(
     template === undefined ? null : expandBackendRoute(template, { id: datasetId, key: MARK });
   return (
     valueInAddress(run, marked, entry.bytes_url) ??
-    fail(`${FIRST_ANNEXED} is not an address of the objects route`)
+    fail(`${FIRST.annexed} is not an address of the objects route`)
   );
 }
 
@@ -1079,7 +1214,9 @@ async function objectRange(run: Run, descriptor: BackendDescriptor): Promise<str
       : undefined;
   };
   const headers = { ...AS_IS, Range: "bytes=0-0" };
-  const { answer, statuses } = await askForBytes(run, "objects", url, { headers, read });
+  const followed = await askForBytes(run, "objects", url, { headers, read });
+  const { answer } = followed;
+  const statuses = inTurn(followed);
   if (answer.status === 206) {
     if (answer.headers.get("Content-Range") !== `bytes 0-0/${size}`) {
       return fail("the Content-Range header at objects is not that of byte 0 of size");
@@ -1150,53 +1287,114 @@ const outsiders = ({ stranger }: Accounts): readonly Outsider[] => [
   { who: "no credential", refusals: [401, 403, 404] },
 ];
 
+/** One way of asking an address. */
+interface Way {
+  readonly how: string;
+  readonly method: "GET" | "HEAD";
+  readonly headers?: Readonly<Record<string, string>>;
+}
+
+const GET: Way = { how: "GET", method: "GET" };
+const HEAD: Way = { how: "HEAD", method: "HEAD" };
+/** A server may keep the parts of a file apart from the whole, and guard only one of the two. */
+const RANGE: Way = { how: "a range", method: "GET", headers: { Range: "bytes=0-0" } };
+
+/** An address of something of `restricted`, and the same one of `unknown` when there is one. */
+interface Door {
+  readonly what: string;
+  readonly here: URL;
+  readonly unknown?: URL | undefined;
+  /** Its bytes may be elsewhere: the reader is followed to them, as far as they are the reader's. */
+  readonly isFile?: boolean;
+  /** No route of the contract's: any error is a refusal, when it is one for both. */
+  readonly isUnlisted?: boolean;
+}
+
+/** Skips a case whose reader is refused as a stranger is: it is not one that shows anything. */
+function expectReader(status: number, what: string): void {
+  if (status === 403 || status === 404) {
+    skip(`${status} at ${what} to its reader too, so another's refusal shows nothing`);
+  }
+}
+
 /**
- * Asks one route as everyone who may not read `restricted`: each must be refused, and when `absent`, the
- * same address for `unknown`, is given, by an answer that does not tell the two apart. Then asks it as
- * the reader, because a route that refuses the reader too has shown nothing.
+ * Asks each door as everyone who may not read `restricted`: each must be refused, and by the answer that
+ * `unknown` gets. THE READER GOES FIRST, in every way that the others then go, so that a cache on the way
+ * that takes no notice of the credential has something to give away. Whether the reader is let in at the
+ * first door decides whether a refusal shows anything at all.
  */
 async function expectRefusals(
   run: Run,
-  what: string,
-  methods: readonly ("GET" | "HEAD")[],
   known: Accounts,
-  hidden: URL,
-  absent?: URL,
+  ways: readonly Way[],
+  first: Door,
+  ...others: readonly Door[]
 ): Promise<string> {
-  const said: string[] = [];
-  for (const { who, credential, refusals } of outsiders(known)) {
-    for (const method of methods) {
-      const at = `${method} ${what} with ${who}`;
-      const options = { method, credential, read: refusalBody };
-      const answer = await ask(run, at, hidden, options);
-      // A route may take no HEAD at all, whoever asks.
-      if (!refusals.includes(answer.status) && !(method === "HEAD" && answer.status === 405)) {
-        return fail(`${answer.status} at ${at}, which is no refusal`);
-      }
-      if (absent !== undefined) await expectSameForUnknown(run, at, answer, absent, options);
-      if (method === "GET") said.push(`${answer.status} to ${who}`);
+  const doors = [first, ...others];
+  const own: Uint8Array[] = [];
+  const statuses: number[] = [];
+  for (const { what, here, isFile = false } of doors) {
+    for (const { method, headers } of ways) {
+      const options = { method, headers: headers ?? {}, credential: known.reader, read: anyBody };
+      const at = `${what} with the reader`;
+      const followed = isFile ? await askForBytes(run, at, here, options) : undefined;
+      const answer = followed?.answer ?? (await askAsReader(run, at, here, options));
+      statuses.push(followed?.statuses[0] ?? answer.status);
+      if (isSuccess(answer.status) && answer.bytes.byteLength > 0) own.push(answer.bytes);
     }
   }
-  const answer = await ask(run, `${what} with the reader`, hidden, { credential: known.reader });
-  expectReader(answer, what);
+  const said: string[] = [];
+  for (const { who, credential, refusals } of outsiders(known)) {
+    for (const { what, here, unknown, isUnlisted = false } of doors) {
+      for (const { how, method, headers } of ways) {
+        const at = `${how} ${what} with ${who}`;
+        const options = { method, headers: headers ?? {}, credential, read: refusalBody };
+        let refusal = 0;
+        const judge = ({ status, bytes }: Answer) => {
+          refusal = status;
+          // A route may take no HEAD at all, whoever asks.
+          const isRefusal =
+            refusals.includes(status) ||
+            (method === "HEAD" && status === 405) ||
+            (isUnlisted && status >= 400);
+          if (!isRefusal) fail(`${status} at ${at}, which is no refusal`);
+          if (own.some((body) => sameBytes(body, bytes))) {
+            fail(`${status} at ${at}, with what its reader gets as the body`);
+          }
+        };
+        if (unknown === undefined) judge(await ask(run, at, here, options));
+        else await expectOneAnswer(run, at, { here, unknown }, options, judge, true);
+        if (here === first.here && how === "GET") said.push(`${refusal} to ${who}`);
+      }
+    }
+  }
+  const [status = 0] = statuses;
+  expectReader(status, first.what);
   // A 413 is what the contract gives a reader whose manifest is too large for one answer.
-  if ((answer.status < 200 || answer.status > 399) && answer.status !== 413) {
-    return fail(`${answer.status} at ${what} to the reader of restricted`);
+  if (!isSuccess(status) && !isRedirect(status) && status !== 413) {
+    return fail(`${status} at ${first.what} to the reader of restricted`);
   }
   return said.join(", ");
 }
 
-const GET_AND_HEAD = ["GET", "HEAD"] as const;
+/** A door of a route, for `restricted` and for `unknown`. */
+const doorOf = (run: Run, what: string, addressFor: (id: string) => URL): Door => ({
+  what,
+  here: addressFor(restrictedId(run)),
+  unknown: addressFor(run.target.unknown),
+});
 
-/** Whether a caller's list holds `id`, page by page; or the status that refused them the list. */
+/**
+ * Whether a caller's list holds `restricted`, page by page; or the status that refused them the list.
+ * An outsider's pages may not hold it anywhere, in an entry or beside them.
+ */
 async function listHolds(
   run: Run,
   descriptor: BackendDescriptor,
-  id: string,
   { who, credential, refusals }: Outsider,
+  isOutsider: boolean,
 ): Promise<boolean | number> {
   const what = `catalog_list with ${who}`;
-  const read = wholeDocument(ANSWER_MAX_BYTES);
   const asked = new Set<BackendPath>();
   let readBefore = 0;
   for (let path = catalogListPath(descriptor); path !== null; ) {
@@ -1205,10 +1403,15 @@ async function listHolds(
       return fail(`${what} does not end in ${BACKEND_LIST_PAGES_MAX} pages`);
     }
     asked.add(path);
-    const answer = await ask(run, what, new URL(path, run.origin), { credential, read });
+    const url = new URL(path, run.origin);
+    const answer = await ask(run, what, url, { credential, read: anyBody });
+    if (isOutsider) expectSilence(run, what, answer);
     if (refusals.includes(answer.status)) return answer.status;
     const page = pageOf(descriptor, answer, what, readBefore);
-    if (page.entries.some((entry) => entry.id === id)) return true;
+    if (page.entries.some(({ id }) => id === restrictedId(run))) return true;
+    if (isOutsider && page.dropped > 0) {
+      return fail(`datasets.ids does not match ${page.dropped} entries of ${what}`);
+    }
     readBefore += page.read;
     path = page.next;
   }
@@ -1217,31 +1420,30 @@ async function listHolds(
 
 async function errorsList(run: Run, descriptor: BackendDescriptor): Promise<string> {
   const known = accounts(run, "api");
-  const id = restrictedId(run);
+  const reader = { who: "the reader", credential: known.reader, refusals: [] };
+  const readerHolds = await listHolds(run, descriptor, reader, false);
   const said: string[] = [];
   for (const outsider of outsiders(known)) {
-    const holds = await listHolds(run, descriptor, id, outsider);
-    if (holds === true) return fail(`catalog_list with ${outsider.who} holds restricted`);
-    said.push(`${holds === false ? "not in the list of" : `${holds} to`} ${outsider.who}`);
+    const { who, credential } = outsider;
+    // The shortest page there is too, which a server may make in another way than the longest.
+    const shortest = addressOf(run, catalogListPath(descriptor, 1), "catalog_list");
+    const what = `catalog_list with ${who}`;
+    expectSilence(run, what, await ask(run, what, shortest, { credential, read: anyBody }));
+    const holds = await listHolds(run, descriptor, outsider, true);
+    if (holds === true) return fail(`${what} holds restricted`);
+    said.push(`${holds === false ? "not in the list of" : `${holds} to`} ${who}`);
   }
-  const reader = { who: "the reader", credential: known.reader, refusals: [] };
-  return (await listHolds(run, descriptor, id, reader)) === true
+  return readerHolds === true
     ? said.join(", ")
     : skip("the reader's own list does not hold restricted, so another's shows nothing");
 }
 
 async function errorsItem(run: Run, descriptor: BackendDescriptor): Promise<string> {
   const known = accounts(run, "api");
-  const address = (id: string) => routeAddress(run, descriptor, "catalog_item", { id });
-  const [hidden, absent] = [address(restrictedId(run)), address(run.target.unknown)];
-  return expectRefusals(run, "catalog_item", GET_AND_HEAD, known, hidden, absent);
-}
-
-/** Skips a case whose reader is refused as a stranger is: it is not one that shows anything. */
-function expectReader({ status }: Answer, what: string): void {
-  if (status === 403 || status === 404) {
-    skip(`${status} at ${what} to its reader too, so another's refusal shows nothing`);
-  }
+  const door = doorOf(run, "catalog_item", (id) =>
+    routeAddress(run, descriptor, "catalog_item", { id }),
+  );
+  return expectRefusals(run, known, [GET, HEAD], door);
 }
 
 /** The item of `restricted`, which only a backend whose item names the current ref is asked for. */
@@ -1253,7 +1455,7 @@ async function restrictedItem(run: Run, descriptor: BackendDescriptor): Promise<
   const what = "catalog_item of restricted";
   const url = routeAddress(run, descriptor, "catalog_item", { id });
   const answer = await askAsReader(run, what, url, { read: wholeDocument(ANSWER_MAX_BYTES) });
-  expectReader(answer, what);
+  expectReader(answer.status, what);
   return { document: documentOf(answer, what) };
 }
 
@@ -1271,11 +1473,39 @@ async function restrictedManifest(
   return (id) => manifestAddress(run, descriptor, id, item);
 }
 
+/** The ref of the current state of `restricted`, or undefined when nothing the suite may read names it. */
+async function restrictedRef(run: Run, descriptor: BackendDescriptor): Promise<string | undefined> {
+  const { current_ref } = descriptor.datasets;
+  if (current_ref !== undefined) {
+    const item = await restrictedItem(run, descriptor);
+    const ref = resolveJsonPointer(item?.document, current_ref);
+    return typeof ref === "string" ? ref : undefined;
+  }
+  try {
+    const tracked = (await restrictedEntries(run, descriptor)).find(isTracked);
+    return tracked && refInAddress(run, descriptor, restrictedId(run), tracked);
+  } catch (error) {
+    // The manifest could not be read, which is what the case goes on to say of it.
+    if (error instanceof CaseEnd && run.over !== true) return undefined;
+    throw error;
+  }
+}
+
 async function errorsManifest(run: Run, descriptor: BackendDescriptor): Promise<string> {
   const known = accounts(run, "api");
-  const address = await restrictedManifest(run, descriptor);
-  const [hidden, absent] = [address(restrictedId(run)), address(run.target.unknown)];
-  return expectRefusals(run, "manifest", GET_AND_HEAD, known, hidden, absent);
+  const current = doorOf(run, "manifest", await restrictedManifest(run, descriptor));
+  if (!hasRefQuery(descriptor)) return expectRefusals(run, known, [GET, HEAD], current);
+  // The route is two: with its query and without. The current state is asked for by one of them.
+  const bare = doorOf(run, "manifest without a ref", (id) =>
+    routeAddress(run, descriptor, "manifest", { id }),
+  );
+  const ref = await restrictedRef(run, descriptor);
+  const atRef = doorOf(run, "manifest at its ref", (id) =>
+    routeAddress(run, descriptor, "manifest", ref === undefined ? { id } : { id, ref }),
+  );
+  const others = [bare, atRef].filter(({ here }) => here.href !== current.here.href);
+  const said = await expectRefusals(run, known, [GET, HEAD], current, ...others);
+  return ref === undefined ? `${said}; its ref is not known` : said;
 }
 
 /** The manifest of `restricted` as its reader is given it: where its files are. */
@@ -1290,11 +1520,13 @@ function restrictedEntries(
     const address = await restrictedManifest(run, descriptor);
     const what = "manifest of restricted";
     const answer = await askAsReader(run, what, address(restrictedId(run)), { read: readManifest });
-    expectReader(answer, what);
+    expectReader(answer.status, what);
     return entriesOf(answer, what);
   })();
   return run.restrictedEntries;
 }
+
+const EVERY_WAY = [GET, HEAD, RANGE];
 
 /**
  * The address a manifest gives for a file of `restricted`, asked as someone who may not have it. It needs
@@ -1304,10 +1536,15 @@ function errorsBytes(tracking: Tracking): Check {
   return async (run, descriptor) => {
     const known = accounts(run, "api");
     const entry = firstEntry(await restrictedEntries(run, descriptor), tracking);
-    const what = tracking === "annexed" ? FIRST_ANNEXED : FIRST_TRACKED;
-    const url = bytesAddress(run, entry, what);
-    if (url.origin !== run.origin) return skip(`${what} is on another origin, which is not judged`);
-    return expectRefusals(run, what, GET_AND_HEAD, known, url);
+    const what = FIRST[tracking];
+    const here = bytesAddress(run, entry, what);
+    if (here.origin !== run.origin) {
+      return skip(`${what} is on another origin, which is not judged`);
+    }
+    // An address that names its dataset has one that names another; one that does not is judged alone.
+    const other = here.href.replaceAll(restrictedId(run), run.target.unknown);
+    const unknown = other === here.href ? undefined : new URL(other);
+    return expectRefusals(run, known, EVERY_WAY, { what, here, unknown, isFile: true });
   };
 }
 
@@ -1315,9 +1552,10 @@ async function errorsObject(run: Run, descriptor: BackendDescriptor): Promise<st
   const known = accounts(run, "api");
   const entry = firstEntry(await restrictedEntries(run, descriptor), "annexed");
   const key = annexKey(run, descriptor, restrictedId(run), entry);
-  const address = (id: string) => routeAddress(run, descriptor, "objects", { id, key });
-  const [hidden, absent] = [address(restrictedId(run)), address(run.target.unknown)];
-  return expectRefusals(run, "objects", GET_AND_HEAD, known, hidden, absent);
+  const door = doorOf(run, "objects", (id) =>
+    routeAddress(run, descriptor, "objects", { id, key }),
+  );
+  return expectRefusals(run, known, EVERY_WAY, { ...door, isFile: true });
 }
 
 async function errorsFile(run: Run, descriptor: BackendDescriptor): Promise<string> {
@@ -1327,17 +1565,19 @@ async function errorsFile(run: Run, descriptor: BackendDescriptor): Promise<stri
   // A backend may take only a full commit id here, which no other answer has to name.
   const ref =
     refInAddress(run, descriptor, restrictedId(run), entry) ??
-    fail(`${FIRST_TRACKED} is not an address of the files route`);
-  const address = (id: string) => routeAddress(run, descriptor, "files", { id, ref, path });
-  const [hidden, absent] = [address(restrictedId(run)), address(run.target.unknown)];
-  return expectRefusals(run, "files", GET_AND_HEAD, known, hidden, absent);
+    fail(`${FIRST["git-tracked"]} is not an address of the files route`);
+  const door = doorOf(run, "files", (id) =>
+    routeAddress(run, descriptor, "files", { id, ref, path }),
+  );
+  return expectRefusals(run, known, EVERY_WAY, { ...door, isFile: true });
 }
 
 async function errorsGit(run: Run, descriptor: BackendDescriptor): Promise<string> {
   const known = accounts(run, "git");
-  const address = (id: string) => advertisementAddress(run, descriptor, id);
-  const [hidden, absent] = [address(restrictedId(run)), address(run.target.unknown)];
-  return expectRefusals(run, "git-upload-pack", ["GET"], known, hidden, absent);
+  const smart = doorOf(run, "git-upload-pack", (id) => advertisementAddress(run, descriptor, id));
+  // Whether a backend speaks the older protocol is its own affair; whom it tells the refs is not.
+  const older = doorOf(run, "info/refs with no service", (id) => refsAddress(run, descriptor, id));
+  return expectRefusals(run, known, [GET], smart, { ...older, isUnlisted: true });
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -1382,9 +1622,9 @@ const CASES: readonly Case[] = [
   { id: "catalog.unknown", capability: "catalog", check: catalogUnknown },
   { id: "manifest.entries", capability: "manifest", check: manifestEntries },
   { id: "manifest.ref", capability: "manifest", when: hasRefQuery, check: manifestAtRef },
-  { id: "manifest.git-tracked", capability: "manifest", check: manifestTracked },
+  { id: "manifest.git-tracked", capability: "manifest", check: manifestHead("git-tracked") },
   { id: "manifest.git-tracked-read", capability: "manifest", check: manifestTrackedRead },
-  { id: "manifest.annexed", capability: "manifest", check: manifestAnnexed },
+  { id: "manifest.annexed", capability: "manifest", check: manifestHead("annexed") },
   { id: "git.advertisement", capability: "git", check: gitAdvertisement },
   { id: "git.sign-in", capability: "git", check: gitSignIn },
   { id: "git.no-push", capability: "git", check: gitPush("reader") },
@@ -1448,11 +1688,7 @@ export async function runBackendConformance(target: ConformanceTarget): Promise<
   );
   const runTimeoutMs = deadline("runTimeoutMs", target.runTimeoutMs, RUN_TIMEOUT_MS);
   const endsAt = performance.now() + runTimeoutMs;
-  const { credential, otherCredential } = target;
-  const secrets = [credential, credential?.git, otherCredential, otherCredential?.git].flatMap(
-    (sent) => sent?.value.toLowerCase().match(/\S+/g) ?? [],
-  );
-  const run: Run = { target, origin, secrets, requestTimeoutMs, runTimeoutMs, endsAt };
+  const run: Run = { target, origin, requestTimeoutMs, runTimeoutMs, endsAt };
   const results: CaseResult[] = [];
   for (const one of CASES) {
     const result = await runCase(one, run);

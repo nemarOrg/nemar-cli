@@ -11,6 +11,11 @@ A backend passes the suite of the version its `contract_version` declares, and d
 They are the cases that ask whether someone who may not read a dataset can find out that it is there.
 Without both, every one of them is `skipped`, and access control was not tested, whatever else passed.
 
+**The suite does not check that the other account's key is a valid one.**
+A backend that answers a key it does not know with a 404 treats it as it treats an account that may not read the dataset, so a mistyped key passes.
+Check the key first: run the suite with it as `credential` and with a `dataset` that its account may read and not everyone may.
+`catalog.item` passes then only for a key the backend knows.
+
 ## Running it
 
 `runBackendConformance(target)` takes a `fetch`, so a backend's own tests can run the suite in process, against the application and not a network.
@@ -49,9 +54,10 @@ bun run scripts/backend-conformance.ts --base https://api.example.org --dataset 
 ```
 
 with the API keys, both optional, in the environment variables `NEMAR_CONFORMANCE_KEY` and `NEMAR_CONFORMANCE_OTHER_KEY`.
-Its last lines say how much of access control was tested, and the counts.
+Its last lines say how much of access control was tested, that the other key was not checked, and the counts.
 `--request-timeout` and `--run-timeout` set the deadlines, in seconds.
 The suite sends only `GET` and `HEAD`, so a run changes nothing.
+A run of every case is more than two hundred requests, one after the other, because each address of the `errors` cases is asked several times.
 
 What the caller gives:
 
@@ -78,6 +84,7 @@ At most 200 characters of it are the backend's choice.
 - `fail`: it did not, and `detail` says what came instead.
   An answer longer than the suite reads (128 MiB of a manifest, 16 MiB of any other but the descriptor) is a failure too, because part of an answer is never judged: give a smaller dataset.
   So is one that does not arrive in time.
+  A 429 is a failure that says "rate-limited, so not judged": it is no verdict on what was asked, and the suite neither waits nor asks again.
   When the run's own deadline passes, the case it falls in fails and every later one is `skipped`.
 - `skipped`: the case could not be asked, or what came would have come from a backend that does it wrong as well.
   `detail` says why: a credential was not given, the dataset has no file of a kind, an earlier case did not pass, or the reader of `restricted` is refused as everyone is.
@@ -110,29 +117,49 @@ They run in this order, because a later one uses what an earlier one read.
 | `catalog.unknown` | `catalog` | The item route of `unknown` is a 404. |
 | `manifest.entries` | `manifest` | The manifest of the current state of `dataset` is a bare array of valid entries, at least one. A 413 is a valid answer that this case cannot read, so it is `skipped`. |
 | `manifest.ref` | `manifest` | Where the route takes `?ref={ref}`, the manifest at the current state's ref lists the same files, and one at a ref that does not exist is a 404. |
-| `manifest.git-tracked` | `manifest` | `HEAD` of the `bytes_url` of the first file that git tracks is a 200 whose `Content-Length` is the entry's `size`. |
+| `manifest.git-tracked` | `manifest` | `HEAD` of the `bytes_url` of the first file that git tracks, at the end of its redirects, is a 200 whose `Content-Length` is the entry's `size`. |
 | `manifest.git-tracked-read` | `manifest` | `GET` of the same is a 200 of `size` bytes, counted. |
-| `manifest.annexed` | `manifest` | `HEAD` of the `bytes_url` of the first annexed file, at the end of its redirects, is a 200 whose `Content-Length` is `size`. |
+| `manifest.annexed` | `manifest` | The same as `manifest.git-tracked`, of the first annexed file. |
 | `git.advertisement` | `git` | With `credential.git`, the advertisement of `git-upload-pack` is a 200 of git's media type. |
-| `git.sign-in` | `git` | Without one it is a 401 whose `WWW-Authenticate` offers `Basic`, which is what makes git ask its credential helper, and `unknown` gets the same answer. |
-| `git.no-push` | `git` | With `credential.git`, `git-receive-pack` is a 403, for `dataset` and `unknown` alike. |
-| `git.no-push-anonymous` | `git` | Without one it is the same. |
+| `git.sign-in` | `git` | Without one, that of `restricted` is a 401 whose `WWW-Authenticate` offers `Basic`, which is what makes git ask its credential helper, and `unknown` gets the same answer. |
+| `git.no-push` | `git` | With `credential.git`, `git-receive-pack` is a 403, by one answer for `dataset` and `unknown`. |
+| `git.no-push-anonymous` | `git` | Without one it is a 403 or a 401, by one answer for both. |
 | `objects.range` | `objects` | The first byte of the first annexed file that is not empty, by its key: a 206 of one byte with its `Content-Range`, or a 200 of `size` bytes. A redirect to where the bytes are is followed, without the credential when it leaves `base`. |
 | `objects.unknown` | `objects` | A key of the same kind that nothing has is a 404. |
-| `errors.list` | `catalog` | No page of the list shows `restricted` to the other account or to a caller with no credential. |
+| `errors.list` | `catalog` | No page of the list names `restricted` to the other account or to a caller with no credential, in an entry or anywhere else in the answer. |
 | `errors.item` | `catalog` | The item route refuses both of them, by the same answer for `restricted` and for `unknown`: "not yours" and "not here" are one answer. |
-| `errors.manifest` | `manifest` | The same of the manifest route. |
+| `errors.manifest` | `manifest` | The same of the manifest route: at the current state, and where the route takes `?ref={ref}`, without a ref and at the ref of the current state. |
 | `errors.git-tracked` | `manifest` | The `bytes_url` of the first file of `restricted` that git tracks refuses both of them, whatever routes the descriptor names. |
 | `errors.annexed` | `manifest` | The same of its first annexed file. |
 | `errors.object` | `objects` | The same as `errors.item`, of an object. |
 | `errors.file` | `manifest` | The same of a file that git tracks, when the descriptor names a `files` route. |
-| `errors.git` | `git` | The same of the advertisement of `git-upload-pack`. |
+| `errors.git` | `git` | The same of the advertisement of `git-upload-pack`, and of `info/refs` with no `service`, which git's older protocol asks. |
 
-The `errors` cases ask each route with `GET` and, but for git, with `HEAD`.
+### How the `errors` cases judge
+
+The reader of `restricted` is asked first and the others after, so that a cache on the way that takes no notice of the credential is found out.
+Each address is asked with `GET` and, but for git, with `HEAD`; a file's is also asked for its first byte alone.
+
 A refusal is a 404 or a 403, and a 401 only for a caller with no credential: for one that has a credential, a 401 says that it was refused itself.
 A `HEAD` may also be a 405.
-One answer means one status, one body, the same header names, and the same values of `ETag`, `Location`, `WWW-Authenticate` and `Content-Length`.
-The headers that one of two answers may have alone by chance are listed in `run.ts`, each with its reason.
+The body of a refusal may not be what the reader gets.
+
+"Not yours" and "not here" are one answer: the same status, the same body and the same headers with their values.
+`restricted` and `unknown` are asked in turn, twice each, and what differs between two identical requests is not held against the backend:
+the value of a header, as `Date`, or whether it is there at all, as `Age`.
+A header whose value changes every time, and that only one of the two ever has, does tell them apart.
+Before a header fails a case, both are asked twice more.
+No answer for `unknown` may name `restricted`.
+
+What this cannot see, or sees as a failure on purpose:
+
+- **A bare total cannot be judged.**
+  A list that leaves a dataset out and still counts it, in a field such as `total`, tells a stranger that something is hidden, and the suite does not know which numbers are counts: look at that by eye.
+- **A random id inside the body of a refusal fails.**
+  Two bodies are one or they are not: to excuse the part that changes, the suite would have to guess which part that is, and what is hidden there would pass.
+  Put a request's id in a header.
+- **A refusal that repeats the id it was asked for fails** for the same reason.
+- A detail names only headers that are well known; any other is "a header not named here", because a header's name could repeat a credential.
 
 ## Copying it
 

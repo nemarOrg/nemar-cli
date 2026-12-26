@@ -112,13 +112,19 @@ function readKey(
   };
 }
 
+const errorsCases = (results: readonly CaseResult[]) =>
+  results.filter(({ id }) => id.startsWith("errors."));
+
+const isTested = (results: readonly CaseResult[]): boolean =>
+  errorsCases(results).some(({ outcome }) => outcome !== "skipped");
+
 /** How far the run tested who may read what, which only the `errors` cases do. */
 function accessControl(results: readonly CaseResult[]): string {
-  const cases = results.filter(({ id }) => id.startsWith("errors."));
-  const skipped = cases.filter(({ outcome }) => outcome === "skipped").length;
-  if (skipped === cases.length) {
-    return "access control was NOT tested: every errors case needs both NEMAR_CONFORMANCE_KEY and NEMAR_CONFORMANCE_OTHER_KEY, and a dataset that the first may read and the second may not";
+  if (!isTested(results)) {
+    return "access control was NOT tested: no errors case was asked, which takes both NEMAR_CONFORMANCE_KEY and NEMAR_CONFORMANCE_OTHER_KEY, and a dataset that the first may read and the second may not";
   }
+  const cases = errorsCases(results);
+  const skipped = cases.filter(({ outcome }) => outcome === "skipped").length;
   return skipped === 0
     ? `access control was tested by all ${cases.length} errors cases`
     : `access control was tested in part: ${skipped} of ${cases.length} errors cases were skipped`;
@@ -132,6 +138,12 @@ function report(results: readonly CaseResult[], print: (line: string) => void): 
   const count = (outcome: CaseResult["outcome"]) =>
     results.filter((result) => result.outcome === outcome).length;
   print(accessControl(results));
+  // A backend may answer a key it does not know as it answers an account that may not read.
+  if (isTested(results)) {
+    print(
+      "the other key was not checked, and a mistyped one can pass: run this with it as NEMAR_CONFORMANCE_KEY first, and a dataset that its account may read and not everyone may",
+    );
+  }
   print(`${count("pass")} passed, ${count("fail")} failed, ${count("skipped")} skipped`);
 }
 

@@ -401,6 +401,21 @@ interface Row {
   readonly skips?: readonly string[];
 }
 
+/**
+ * A cache on the way that keeps the reader's answers by address alone. It belongs to one row, so to one
+ * run: what it holds is what the suite itself had the reader ask for.
+ */
+function cacheOf(matches: Match): Change {
+  const held = new Set<string>();
+  return (asked) => {
+    if (!matches(asked)) return undefined;
+    const address = `${asked.path}${asked.query}`;
+    if (asked.caller === "reader") held.add(address);
+    else if (held.has(address)) return hostB({ ...asked, caller: "reader" }, DESCRIPTOR);
+    return undefined;
+  };
+}
+
 const WITHOUT_MANIFEST = {
   capabilities: ["catalog", "git", "objects"],
   routes: Object.fromEntries(
@@ -778,11 +793,11 @@ const ROWS: readonly Row[] = [
     fails: { "manifest.git-tracked": /^no Content-Length header/ },
   },
   {
-    what: "a git-tracked file whose HEAD redirects",
+    what: "a git-tracked file whose HEAD redirects to another one",
     change: when(by("reader", using("HEAD", isFile)), () =>
       Response.redirect(`/o/${DATASET}/${KEY}`, 302),
     ),
-    fails: { "manifest.git-tracked": /^302 at/ },
+    fails: { "manifest.git-tracked": /Content-Length is not size/ },
   },
   {
     what: "an annexed file whose HEAD redirects to nothing",
@@ -883,8 +898,8 @@ const ROWS: readonly Row[] = [
       json({ error: "unauthenticated" }, 401, { "WWW-Authenticate": `Basic realm="${DATASET}"` }),
     ),
     fails: {
-      "git.sign-in": /by the value of WWW-Authenticate$/,
-      "errors.git": /by the value of WWW-Authenticate$/,
+      "git.sign-in": /by the www-authenticate header$/,
+      "errors.git": /by the www-authenticate header$/,
     },
   },
   {
@@ -893,9 +908,19 @@ const ROWS: readonly Row[] = [
     fails: { "git.no-push": /^200 at/, "git.no-push-anonymous": /^200 at/ },
   },
   {
-    what: "a push that is refused only for want of a credential",
-    change: when(by("anyone", isPush), () => json({}, 401)),
-    fails: { "git.no-push-anonymous": /^401 at/ },
+    what: "a push that asks a reader with a credential for one",
+    change: when(by("reader", isPush), () => json({}, 401)),
+    fails: { "git.no-push": /^401 at .*, not 403$/ },
+  },
+  {
+    what: "a push to an unknown repository whose answer names another",
+    change: when(by("anyone", isPush), () => json({ error: "forbidden", similar: DATASET }, 403)),
+    fails: { "git.no-push-anonymous": /of unknown names restricted$/ },
+  },
+  {
+    what: "a push that asks for a credential only where there is a repository",
+    change: when(about(DATASET, by("anyone", isPush)), () => json({}, 401)),
+    fails: { "git.no-push-anonymous": /by the status, 401 and 403$/ },
   },
   {
     what: "a push that is refused in another way where there is no repository",
@@ -996,6 +1021,8 @@ const ROWS: readonly Row[] = [
     const who = caller === "stranger" ? "another account" : "no credential";
     const read = (what: string) => new RegExp(`^200 at GET ${what} with ${who}, which is no`);
     const headed = (what: string) => new RegExp(`^200 at HEAD ${what} with ${who}, which is no`);
+    const ranged = (what: string) =>
+      new RegExp(`^200 at a range ${what} with ${who}, which is no refusal$`);
     const theDataset = (matches: Match) => about(DATASET, by(caller, matches));
     const tracked = "the bytes_url of the first git-tracked file";
     const annexed = "the bytes_url of the first annexed file";
@@ -1004,14 +1031,14 @@ const ROWS: readonly Row[] = [
       {
         what: `a list that shows ${who} a dataset it may not read`,
         change: when(by(caller, isAnyList), ({ query }) => list(query)),
-        fails: { "errors.list": new RegExp(`with ${who} holds restricted$`) },
+        fails: { "errors.list": new RegExp(`with ${who} names restricted$`) },
       },
       {
         what: `a list that shows it to ${who} on a later page`,
         change: when(by(caller, isAnyList), ({ query }) =>
           list(query.replace("limit=200", "limit=1"), [SECOND, "hb000003", DATASET]),
         ),
-        fails: { "errors.list": new RegExp(`with ${who} holds restricted$`) },
+        fails: { "errors.list": new RegExp(`with ${who} names restricted$`) },
       },
       {
         what: `an item that ${who} reads`,
@@ -1054,6 +1081,84 @@ const ROWS: readonly Row[] = [
         fails: { "errors.git-tracked": headed(tracked), "errors.file": headed("files") },
       },
       {
+        what: `a manifest that ${who} reads at its ref alone`,
+        change: when(
+          (asked) => theDataset(isAnyManifest)(asked) && asked.query === `?ref=${COMMIT}`,
+          served,
+        ),
+        fails: { "errors.manifest": read("manifest at its ref") },
+      },
+      {
+        what: `an object that ${who} reads a part of`,
+        change: when(
+          theDataset((asked) => isObject(asked) && asked.headers.has("Range")),
+          served,
+        ),
+        fails: { "errors.annexed": ranged(annexed), "errors.object": ranged("objects") },
+      },
+      {
+        what: `a file that ${who} reads a part of`,
+        change: when(
+          theDataset((asked) => isFile(asked) && asked.headers.has("Range")),
+          served,
+        ),
+        fails: { "errors.git-tracked": ranged(tracked), "errors.file": ranged("files") },
+      },
+      {
+        what: `a refusal that gives ${who} the file as its body, whatever is asked for`,
+        described: WITHOUT_FILES,
+        change: when(by(caller, isFile), () => new Response(GIT_BYTES, { status: 403 })),
+        fails: { "errors.git-tracked": /^403 at GET .*, with what its reader gets as the body$/ },
+        skips: ["manifest.ref"],
+      },
+      {
+        what: `a list that names it to ${who} beside its entries`,
+        change: when(by(caller, isAnyList), () =>
+          json({ datasets: [], nextCursor: null, hidden: [DATASET.toUpperCase()] }),
+        ),
+        fails: { "errors.list": new RegExp(`with ${who} names restricted$`) },
+      },
+      {
+        what: `a list that names it to ${who} in its cursor`,
+        change: when(by(caller, isAnyList), ({ query }) =>
+          json({ datasets: [], nextCursor: query.includes("cursor") ? null : DATASET }),
+        ),
+        fails: { "errors.list": new RegExp(`with ${who} names restricted$`) },
+      },
+      {
+        what: `a list that names it to ${who} in a header`,
+        change: when(by(caller, isAnyList), () =>
+          json({ datasets: [] }, 200, { Link: `</api/datasets?after=${DATASET}>; rel="next"` }),
+        ),
+        fails: { "errors.list": new RegExp(`with ${who} names restricted$`) },
+      },
+      {
+        what: `a list that is refused to ${who} and names it all the same`,
+        change: when(by(caller, isAnyList), () => json({ hidden: [DATASET] }, 403)),
+        fails: { "errors.list": new RegExp(`with ${who} names restricted$`) },
+      },
+      {
+        what: `a list that names it to ${who} on a page of one alone`,
+        change: when(by(caller, isAnyList), ({ query }) =>
+          list(query, query === "?limit=1" ? [DATASET] : []),
+        ),
+        fails: { "errors.list": new RegExp(`with ${who} names restricted$`) },
+      },
+      {
+        what: `a list that shows ${who} an entry that is no id of the backend's`,
+        change: when(by(caller, isAnyList), ({ query }) => list(query, ["nm000104"])),
+        fails: {
+          "errors.list": new RegExp(`^datasets\\.ids does not match 1 entries of .*${who}$`),
+        },
+      },
+      {
+        what: `an answer for an unknown item that names another to ${who}`,
+        change: when(by(caller, isItem), () =>
+          json({ error: NOT_FOUND, similar: [DATASET.toUpperCase()] }, 404),
+        ),
+        fails: { "errors.item": new RegExp(`with ${who} of unknown names restricted$`) },
+      },
+      {
         what: `an object that ${who} is sent on to`,
         change: when(theDataset(using("GET", isObject)), () => Response.redirect("/signed", 302)),
         fails: {
@@ -1092,6 +1197,33 @@ const ROWS: readonly Row[] = [
     ),
     fails: { "errors.item": /^200 at GET catalog_item with another account/ },
   },
+  {
+    what: "a repository whose refs a stranger reads by git's older protocol",
+    change: when(
+      ({ path, query, caller }) =>
+        path === `/git/${DATASET}.git/info/refs` && query === "" && caller === "stranger",
+      () => new Response(`${COMMIT}\trefs/heads/main\n`),
+    ),
+    fails: { "errors.git": /^200 at GET info\/refs with no service with another account/ },
+  },
+  ...(
+    [
+      ["items", isItem, { "errors.item": /^200 at GET catalog_item with another account/ }],
+      ["manifests", isAnyManifest, { "errors.manifest": /^200 at GET manifest with another/ }],
+      [
+        "objects",
+        about(EMPTY_KEY, isObject),
+        {
+          "errors.annexed": /^200 at GET .* with another account/,
+          "errors.object": /^200 at GET objects with another account/,
+        },
+      ],
+    ] as const
+  ).map(([what, matches, fails]) => ({
+    what: `a cache of ${what} that takes no notice of who asks`,
+    change: cacheOf(using("GET", matches)),
+    fails,
+  })),
   // errors: a refusal that tells what is here from what is not
   {
     what: "an item that is forbidden to a stranger where an unknown one is not found",
@@ -1116,12 +1248,12 @@ const ROWS: readonly Row[] = [
   {
     what: "an object that tells a stranger it is there",
     change: when(about(DATASET, by("stranger", isObject)), hidden),
-    fails: { "errors.object": /by the body$/ },
+    fails: { "errors.annexed": /by the body$/, "errors.object": /by the body$/ },
   },
   {
     what: "a file that tells a stranger it is there",
     change: when(about(DATASET, by("stranger", isFile)), hidden),
-    fails: { "errors.file": /by the body$/ },
+    fails: { "errors.git-tracked": /by the body$/, "errors.file": /by the body$/ },
   },
   {
     what: "a repository that tells a stranger it is there",
@@ -1138,21 +1270,24 @@ const ROWS: readonly Row[] = [
           headers: { "Content-Type": "application/json", "Content-Length": "7" },
         }),
     ),
-    fails: { "errors.object": /^HEAD objects .* by the value of Content-Length$/ },
+    fails: {
+      "errors.annexed": /^HEAD the bytes_url .* by the content-length header$/,
+      "errors.object": /^HEAD objects .* by the content-length header$/,
+    },
   },
   {
     what: "a refusal with a header of its own",
     change: when(about(DATASET, by("stranger", isItem)), () =>
       json({ error: NOT_FOUND }, 404, { "X-Dataset-State": "embargoed" }),
     ),
-    fails: { "errors.item": /by a header only one has: x-dataset-state$/ },
+    fails: { "errors.item": /by a header not named here$/ },
   },
   {
     what: "a refusal without a header that the other has",
     change: when(about(UNKNOWN, by("stranger", isItem)), () =>
       json({ error: NOT_FOUND }, 404, { Vary: "Authorization" }),
     ),
-    fails: { "errors.item": /by a header only one has: vary$/ },
+    fails: { "errors.item": /by the vary header$/ },
   },
   {
     what: "a header whose name repeats the credential",
@@ -1162,14 +1297,38 @@ const ROWS: readonly Row[] = [
         [STRANGER_KEY.slice(0, 16)]: "1",
       }),
     ),
-    fails: { "errors.item": /only one has: \(not named here\), \(not named here\)$/ },
+    fails: { "errors.item": /by a header not named here$/ },
   },
-  ...(["ETag", "Location"] as const).map((name) => ({
+  {
+    what: "a header with a new value every time, on the refusals of what is here alone",
+    change: when(about(DATASET, by("stranger", isItem)), () =>
+      json({ error: NOT_FOUND }, 404, { "X-Trace": crypto.randomUUID() }),
+    ),
+    fails: { "errors.item": /by a header not named here$/ },
+  },
+  {
+    what: "a header that says what is hidden, among others that change",
+    change: when(by("stranger", isItem), ({ path }) =>
+      json({ error: NOT_FOUND }, 404, {
+        "CF-Ray": crypto.randomUUID(),
+        "X-Visibility": path.includes(DATASET) ? "private" : "none",
+      }),
+    ),
+    fails: { "errors.item": /by a header not named here$/ },
+  },
+  {
+    what: "a refusal with an id of the request in its body, which cannot be told from a leak",
+    change: when(by("stranger", isItem), () =>
+      json({ error: NOT_FOUND, request: crypto.randomUUID() }, 404),
+    ),
+    fails: { "errors.item": /by the body$/ },
+  },
+  ...(["ETag", "Location", "Last-Modified"] as const).map((name) => ({
     what: `a refusal whose ${name} is the dataset's own`,
     change: when(by("stranger", isItem), ({ path }) =>
       json({ error: NOT_FOUND }, 404, { [name]: `"${path.length}${path.at(-1)}"` }),
     ),
-    fails: { "errors.item": new RegExp(`by the value of ${name}$`) },
+    fails: { "errors.item": new RegExp(`by the ${name.toLowerCase()} header$`) },
   })),
   // errors: an answer that is no refusal to read
   ...([200, 401, 405, 429, 500] as const).map((status) => ({
@@ -1191,6 +1350,14 @@ const ROWS: readonly Row[] = [
       ].map((name) => [`errors.${name}`, new RegExp(`^${status} at `)]),
     ),
   })),
+  {
+    what: "a list that shows a stranger the dataset, its id in escapes",
+    change: when(
+      by("stranger", isAnyList),
+      () => new Response(`{"datasets":[{"id":"\\u0068b000001","name":""}],"nextCursor":null}`),
+    ),
+    fails: { "errors.list": /with another account holds restricted$/ },
+  },
   {
     what: "a list that leads a stranger back to where it was",
     change: when(by("stranger", isAnyList), () =>
@@ -1246,6 +1413,14 @@ describe("a backend that does what its descriptor says", () => {
     const range = host.log.find(isRange);
     expect(range?.path).toBe(`/o/${DATASET}/${KEY}`);
     expect(range?.headers.get("Range")).toBe("bytes=0-0");
+    // A manifest's address with its ref and without, twice each; no address is asked as two doors.
+    const manifests = host.log.filter(about(DATASET, by("stranger", using("GET", isAnyManifest))));
+    expect(manifests.map(({ query }) => query).sort()).toEqual([
+      "",
+      "",
+      `?ref=${COMMIT}`,
+      `?ref=${COMMIT}`,
+    ]);
     const judged = [using("HEAD", isFile), using("GET", isFile), using("HEAD", isObject)];
     for (const asked of [range, ...judged.map((one) => host.log.find(by("reader", one)))]) {
       expect(asked?.headers.get("Accept-Encoding")).toBe("identity");
@@ -1273,8 +1448,178 @@ describe("a backend that does what its descriptor says", () => {
     );
   });
 
+  test("may not speak git's older protocol at all, to anyone", async () => {
+    await expectAllPass(
+      when(
+        ({ path, query }) => path.endsWith("/info/refs") && query === "",
+        () => json({ error: "no service" }, 400),
+      ),
+    );
+  });
+
   test("may take no HEAD where the contract asks for none", async () => {
     await expectAllPass(when(using("HEAD", isItem), () => json({}, 405)));
+  });
+
+  /** A run through an edge that sets headers of its own on the n-th answer it lets through. */
+  async function runBehindEdge(
+    headersOf: (n: number, request: Request) => Record<string, string>,
+    host = startHostB(),
+  ) {
+    let answered = 0;
+    const results = await conform(host, {
+      ...BOTH,
+      fetch: async (request) => {
+        const response = await fetch(request);
+        const headers = new Headers(response.headers);
+        for (const [name, value] of Object.entries(headersOf(answered, request))) {
+          headers.set(name, value);
+        }
+        answered += 1;
+        return new Response(response.body, { status: response.status, headers });
+      },
+    });
+    return { results, host };
+  }
+
+  // The clock is the edge's: it ticks after so many answers, wherever in a comparison that falls.
+  test.each([1, 2, 3, 4, 5, 6, 7, 8])(
+    "may have a Date that ticks after every %d answers",
+    async (answers) => {
+      const { results } = await runBehindEdge((n) => ({
+        Date: new Date(Date.UTC(2026, 11, 25) + 1000 * Math.floor(n / answers)).toUTCString(),
+      }));
+      expect(results.filter(({ outcome }) => outcome !== "pass")).toEqual([]);
+    },
+  );
+
+  test("may give every answer an id, a report address, a count and a time of its own", async () => {
+    const { results } = await runBehindEdge((n) => ({
+      "CF-Ray": `${n}-SJC`,
+      "Report-To": `{"endpoints":[{"url":"https://reports.example.org/${n}"}]}`,
+      "X-RateLimit-Remaining": String(5000 - n),
+      "Server-Timing": `edge;dur=${n}`,
+    }));
+    expect(results.filter(({ outcome }) => outcome !== "pass")).toEqual([]);
+  });
+
+  test.each([2, 3, 4, 5])("may give one answer in %d an age", async (every) => {
+    const { results } = await runBehindEdge((n) =>
+      n % every === 0 ? { Age: "12", "CF-Cache-Status": "HIT" } : ({} as Record<string, string>),
+    );
+    expect(results.filter(({ outcome }) => outcome !== "pass")).toEqual([]);
+  });
+
+  test("may be served from another place once, which is asked about again before it is held against it", async () => {
+    const isStrangersItem = ({ method, url, headers }: Request) =>
+      method === "GET" &&
+      isItem({ path: new URL(url).pathname } as Asked) &&
+      headers.get("Authorization") === `Bearer ${STRANGER_KEY}`;
+    let asked = 0;
+    const { results, host } = await runBehindEdge((_n, request) => {
+      if (!isStrangersItem(request)) return { "CF-Placement": "local-SJC" };
+      asked += 1;
+      // The first four answers change places in step with the two addresses, and then no more.
+      return { "CF-Placement": asked === 2 || asked === 4 ? "remote-IAD" : "local-SJC" };
+    });
+    expect(results.filter(({ outcome }) => outcome !== "pass")).toEqual([]);
+    const items = host.log.filter(by("stranger", using("GET", isItem))).map(({ path }) => path);
+    const [here, unknown] = [`/api/datasets/${DATASET}`, `/api/datasets/${UNKNOWN}`];
+    // In turn, and the other way round the second time.
+    expect(items).toEqual([here, unknown, here, unknown, unknown, here, unknown, here]);
+  });
+
+  test("a header that settles does not hide a body that then differs", async () => {
+    let asked = 0;
+    const change = when(by("stranger", using("GET", isItem)), ({ path }) => {
+      asked += 1;
+      const isHere = path.includes(DATASET);
+      const place = { "CF-Placement": asked <= 4 && isHere ? "remote-IAD" : "local-SJC" };
+      return json(asked > 4 && isHere ? { error: "yours" } : { error: NOT_FOUND }, 404, place);
+    });
+    const results = await conform(startHostB(change));
+    expect(detailOf(results, "errors.item")).toMatch(/by the body$/);
+  });
+
+  test("may tell its own reader of another dataset, where a stranger may not be told", async () => {
+    await expectAllPass(when(by("reader", isPush), () => json({ yours: [DATASET] }, 403)));
+  });
+
+  test("may answer in pieces of any size", async () => {
+    const inPieces = (text: string) =>
+      new ReadableStream<Uint8Array>({
+        start(stream) {
+          const whole = new TextEncoder().encode(text);
+          // One byte, none, all but the last, and the last.
+          const last = Math.max(1, whole.length - 1);
+          stream.enqueue(whole.slice(0, 1));
+          stream.enqueue(whole.slice(1, 1));
+          stream.enqueue(whole.slice(1, last));
+          stream.enqueue(whole.slice(last));
+          stream.close();
+        },
+      });
+    const results = await conform(startHostB(), {
+      ...BOTH,
+      fetch: async (request) => {
+        const { status, headers, body } = await fetch(request);
+        const text = body === null ? "" : await new Response(body).text();
+        return new Response(text === "" ? null : inPieces(text), { status, headers });
+      },
+    });
+    expect(results.filter(({ outcome }) => outcome !== "pass")).toEqual([]);
+  });
+
+  test("may name a file by what is in it, in an address that names no dataset", async () => {
+    const blob = `/blob/${"d".repeat(40)}`;
+    const atBlob: Match = ({ path }) => path === blob;
+    const described = describedWith(WITHOUT_FILES);
+    const change = oneOf(
+      manifestWith(0, { bytes_url: blob }),
+      when(by("reader", atBlob), (asked) => bytes(asked, GIT_BYTES)),
+    );
+    const host = startHostB(change, described);
+    const results = await conform(host);
+    expect(idsOf(results, "fail")).toEqual([]);
+    expect(detailOf(results, "errors.git-tracked")).toBe(
+      "404 to another account, 401 to no credential",
+    );
+    // There is no address of another dataset to compare it with, so each way is asked once.
+    expect(host.log.filter(by("stranger", atBlob))).toHaveLength(3);
+    const open = startHostB(
+      oneOf(
+        when(atBlob, () => new Response("x")),
+        change,
+      ),
+      described,
+    );
+    expect(idsOf(await conform(open), "fail")).toContain("errors.git-tracked");
+  });
+
+  test("may ask a caller with no credential for one before it refuses a push", async () => {
+    await expectAllPass(when(by("anyone", isPush), () => json({}, 401)));
+  });
+
+  test("may send a reader on to where a file that git tracks is", async () => {
+    const elsewhere = "/raw/events";
+    await expectAllPass(
+      oneOf(
+        when(by("reader", isFile), () => Response.redirect(elsewhere, 307)),
+        when(
+          by("reader", ({ path }) => path === elsewhere),
+          (asked) => bytes(asked, GIT_BYTES),
+        ),
+      ),
+    );
+  });
+
+  test("a total that counts what is hidden passes, which the README says", async () => {
+    await expectAllPass(
+      when(by("stranger", isAnyList), () => json({ datasets: [], nextCursor: null, total: 2 })),
+    );
+    expect(readFileSync(join(SUITE, "README.md"), "utf8")).toContain(
+      "A bare total cannot be judged",
+    );
   });
 
   test("may give one of two refusals an id of the request, or an age", async () => {
@@ -1329,6 +1674,8 @@ describe("a backend that does what its descriptor says", () => {
       oneAtATime,
     );
     expect(host.log.filter(by("stranger", isAnyList)).map(({ query }) => query)).toEqual([
+      // The shortest page, and then the list, whose pages are as short here.
+      "?n=1",
       "?n=1",
       "?n=1&offset=1",
       "?n=1&offset=2",
@@ -1429,6 +1776,17 @@ describe("a backend that does not fails the case that asks, and no other", () =>
     expect(ids.filter((id) => !failed.has(id))).toEqual([]);
   });
 
+  test("a 429 fails its case as not judged, is asked no more, and claims no leak", async () => {
+    const isLimited = about(UNKNOWN, by("stranger", isItem));
+    const host = startHostB(when(isLimited, () => json({}, 429, { "Retry-After": "1" })));
+    const results = await conform(host);
+    expect(idsOf(results, "fail")).toEqual(["errors.item"]);
+    expect(detailOf(results, "errors.item")).toBe(
+      "429 at GET catalog_item with another account of unknown: rate-limited, so not judged",
+    );
+    expect(host.log.filter(isLimited)).toHaveLength(1);
+  });
+
   test("a redirect that goes nowhere is asked six times, and no more", async () => {
     const host = startHostB(when(isRange, ({ path }) => Response.redirect(path, 302)));
     await conform(host);
@@ -1442,7 +1800,10 @@ describe("a backend that does not fails the case that asks, and no other", () =>
       ),
     );
     await conform(host);
-    expect(host.log.filter(by("stranger", isAnyList))).toHaveLength(BACKEND_LIST_PAGES_MAX);
+    const asked = host.log.filter(by("stranger", isAnyList));
+    expect(asked.filter(({ query }) => query.startsWith("?limit=200"))).toHaveLength(
+      BACKEND_LIST_PAGES_MAX,
+    );
   });
 
   test("an unknown id of another backend's form is the caller's mistake, and is said", async () => {
@@ -1471,7 +1832,8 @@ describe("a backend that does not fails the case that asks, and no other", () =>
         return new Response(body, { status: response.status });
       },
     });
-    expect(idsOf(results, "fail")).toEqual(["manifest.entries"]);
+    // The reader's own answer is read before anyone else's, so it is found out twice.
+    expect(idsOf(results, "fail")).toEqual(["manifest.entries", "errors.manifest"]);
     expect(detailOf(results, "manifest.entries")).toBe(
       "200 at manifest, and the body broke off (Error)",
     );
@@ -1511,7 +1873,7 @@ describe("what the suite reads of an answer is bounded, exactly", () => {
   const MIB = 1024 * 1024;
 
   /** `text` and spaces after it up to `length` bytes, a mebibyte at a time. */
-  function padded(text: string, length: number): ReadableStream<Uint8Array> {
+  function padded(text: string, length: number, cancel = () => {}): ReadableStream<Uint8Array> {
     let left = length - text.length;
     return new ReadableStream({
       start: (stream) => stream.enqueue(new TextEncoder().encode(text)),
@@ -1520,16 +1882,22 @@ describe("what the suite reads of an answer is bounded, exactly", () => {
         else stream.close();
         left -= MIB;
       },
+      cancel,
     });
   }
 
   /** A run whose reader is given `text` padded to `length` where `matches`, without a network. */
-  async function runWith(matches: (request: Request) => boolean, text: string, length: number) {
+  async function runWith(
+    matches: (request: Request) => boolean,
+    text: string,
+    length: number,
+    cancel?: () => void,
+  ) {
     return conform(startHostB(), {
       ...BOTH,
       fetch: async (request) =>
         matches(request) && request.headers.get("Authorization") === `Bearer ${READER_KEY}`
-          ? new Response(padded(text, length))
+          ? new Response(padded(text, length, cancel))
           : fetch(request),
     });
   }
@@ -1559,10 +1927,17 @@ describe("what the suite reads of an answer is bounded, exactly", () => {
     const isTheItem = ({ url }: Request) => url.endsWith(`/api/datasets/${DATASET}`);
     const fits = await runWith(isTheItem, "{}", 16 * MIB);
     expect(detailOf(fits, "catalog.item")).toBe("200");
-    const tooLong = await runWith(isTheItem, "{}", 16 * MIB + 1);
+    let letGo = 0;
+    const tooLong = await runWith(isTheItem, "{}", 32 * MIB, () => {
+      letGo += 1;
+    });
+    // The rest of a body that is too long is not read.
+    expect(letGo).toBeGreaterThan(0);
     expect(detailOf(tooLong, "catalog.item")).toBe(
       "200 at catalog_item, longer than the 16777216 bytes the suite reads",
     );
+    const byOne = await runWith(isTheItem, "{}", 16 * MIB + 1);
+    expect(idsOf(byOne, "fail")).toContain("catalog.item");
   }, 60_000);
 
   test("two refusals that are too long to compare are not one answer", async () => {
@@ -1596,8 +1971,102 @@ describe("a run never hangs", () => {
     expect(idsOf(results, "skipped")).toEqual([]);
   });
 
+  /** A run in which the OpenAPI document, read by its reader, is this body. */
+  const withDocument = (body: () => ReadableStream<Uint8Array>) =>
+    conform(startHostB(), {
+      ...BOTH,
+      requestTimeoutMs: 500,
+      fetch: async (request) =>
+        request.url.endsWith("/api/openapi.json") && request.headers.has("Authorization")
+          ? new Response(body())
+          : fetch(request),
+    });
+  const LATE = "no whole answer at openapi.path in 500 ms";
+
+  test.each([
+    ["no byte", 0],
+    ["one byte", 1],
+  ])(
+    "chunks of %s that are always there do not keep the clock from being read",
+    async (_w, size) => {
+      let cancelled = false;
+      // No timer runs while each read is answered at once.
+      const results = await withDocument(
+        () =>
+          new ReadableStream({
+            pull: (stream) => stream.enqueue(new Uint8Array(size)),
+            cancel: () => {
+              cancelled = true;
+            },
+          }),
+      );
+      expect(detailOf(results, "descriptor.openapi")).toBe(LATE);
+      expect(idsOf(results, "fail")).toEqual(["descriptor.openapi"]);
+      expect(cancelled).toBe(true);
+    },
+  );
+
+  test("a body that drips on is let go of when its time is up, so nothing is read after it", async () => {
+    let read = 0;
+    let cancelled = 0;
+    const results = await withDocument(
+      () =>
+        new ReadableStream(
+          {
+            async pull(stream) {
+              await Bun.sleep(5);
+              if (cancelled > 0) return;
+              read += 1;
+              stream.enqueue(new Uint8Array(1));
+            },
+            cancel() {
+              cancelled = read;
+            },
+          },
+          { highWaterMark: 0 },
+        ),
+    );
+    expect(detailOf(results, "descriptor.openapi")).toBe(LATE);
+    expect(cancelled).toBeGreaterThan(0);
+    expect(read).toBe(cancelled);
+  });
+
+  test("an answer that comes after its time is let go of unread", async () => {
+    let pulled = 0;
+    let cancelled = false;
+    let answer = (_response: Response) => {};
+    const late = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    const results = await conform(startHostB(), {
+      ...BOTH,
+      requestTimeoutMs: 500,
+      fetch: (request) =>
+        request.url.endsWith("/api/openapi.json") && request.headers.has("Authorization")
+          ? late
+          : fetch(request),
+    });
+    expect(detailOf(results, "descriptor.openapi")).toBe(LATE);
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(stream) {
+          pulled += 1;
+          stream.enqueue(new Uint8Array(1));
+        },
+        cancel() {
+          cancelled = true;
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    answer(new Response(body));
+    await Bun.sleep(0);
+    expect({ pulled, cancelled }).toEqual({ pulled: 0, cancelled: true });
+  });
+
   test("a body that stops arriving is held to the same deadline, and its request is told", async () => {
     let told = false;
+    let cancelled = false;
     const results = await conform(startHostB(), {
       ...BOTH,
       requestTimeoutMs: 500,
@@ -1607,13 +2076,18 @@ describe("a run never hangs", () => {
           told = true;
         });
         return new Response(
-          new ReadableStream({ start: (stream) => stream.enqueue(new Uint8Array([123])) }),
+          new ReadableStream({
+            start: (stream) => stream.enqueue(new Uint8Array([123])),
+            cancel: () => {
+              cancelled = true;
+            },
+          }),
           { status: request.headers.has("Authorization") ? 200 : 401 },
         );
       },
     });
     expect(detailOf(results, "catalog.item")).toBe("no whole answer at catalog_item in 500 ms");
-    expect(told).toBe(true);
+    expect({ told, cancelled }).toEqual({ told: true, cancelled: true });
   });
 
   test("the run's own deadline fails the case it falls in, and no later one is asked", async () => {
@@ -1643,17 +2117,21 @@ describe("a run never hangs", () => {
   });
 
   test("a backend that answers at once is stopped by it too", async () => {
+    const start = performance.now();
+    let asked = 0;
     const results = await conform(startHostB(), {
       ...BOTH,
-      runTimeoutMs: 20,
-      // In process, and slow to compute: no timer runs while it does.
+      runTimeoutMs: 400,
+      // In process, and the second answer slow to compute: no timer runs while it is.
       fetch: async () => {
-        const until = performance.now() + 15;
-        while (performance.now() < until);
+        asked += 1;
+        while (asked === 2 && performance.now() < start + 450);
         return json(DESCRIPTOR);
       },
     });
-    expect(idsOf(results, "fail").at(-1)).toMatch(/^descriptor\./);
+    // The second answer came too late, though no timer said so, and nothing is asked after it.
+    expect(detailOf(results, "descriptor.head")).toMatch(/^the run's 400 ms were over/);
+    expect(asked).toBe(2);
     expect(idsOf(results, "skipped").at(-1)).toBe("errors.git");
   });
 
@@ -1689,7 +2167,10 @@ describe("what a backend does not declare, and what a run was not given", () => 
     const ids = async (described: Record<string, unknown>) =>
       (await conform(startHostB(undefined, describedWith(described)))).map(({ id }) => id);
     const all = await ids({});
-    expect(all.filter((id) => !["errors.file"].includes(id))).toEqual(await ids(WITHOUT_FILES));
+    expect(all.filter((id) => id !== "errors.file")).toEqual(await ids(WITHOUT_FILES));
+    // The address of a file is all that names the ref, and the case says that it went without.
+    const noFiles = await conform(startHostB(undefined, describedWith(WITHOUT_FILES)));
+    expect(detailOf(noFiles, "errors.manifest")).toMatch(/^404 .*; its ref is not known$/);
     const noRef = { "routes.manifest": "/api/datasets/{id}/manifest" };
     expect(all.filter((id) => id !== "manifest.ref")).toEqual(await ids(noRef));
   });
@@ -1812,6 +2293,17 @@ describe("the current state is the one the item names, when the descriptor says 
     expect(host.log.filter(isManifest).map(({ query }) => query)).toContain(
       "?ref=conformance-no-such-ref",
     );
+    expect(detailOf(results, "errors.manifest")).toBe(
+      "404 to another account, 401 to no credential",
+    );
+    // And without its ref, which such a client never asks.
+    const leak = when(
+      (asked) => about(DATASET, by("stranger", isAnyManifest))(asked) && asked.query === "",
+      () => json(ENTRIES),
+    );
+    const leaking = await conform(startHostB(oneOf(leak, item, atRef), asQuery));
+    expect(idsOf(leaking, "fail")).toEqual(["errors.manifest"]);
+    expect(detailOf(leaking, "errors.manifest")).toMatch(/^200 at GET manifest without a ref/);
   });
 
   test("a pointer into the item of a backend with no catalog names nothing", async () => {
@@ -1857,7 +2349,7 @@ describe("the errors cases may ask about another dataset, that everyone may not 
       if (isAnyManifest(asked)) return isRef(asked) ? json(SECOND_ENTRIES) : absent();
       return hostB({ ...asked, path: path.replace(SECOND, DATASET) }, DESCRIPTOR);
     }
-    const isOpen = path.includes(DATASET) && !path.startsWith("/git/");
+    const isOpen = path.includes(DATASET) && !isPush(asked);
     return isOpen ? hostB({ ...asked, caller: "reader" }, DESCRIPTOR) : undefined;
   };
   const given = { ...BOTH, restricted: SECOND };
@@ -1866,11 +2358,12 @@ describe("the errors cases may ask about another dataset, that everyone may not 
     const results = await conform(startHostB(openDataset), given);
     expect(results.filter(({ outcome }) => outcome !== "pass")).toEqual([]);
     const itself = await conform(startHostB(openDataset));
-    expect(idsOf(itself, "fail")).toEqual(
-      ["list", "item", "manifest", "git-tracked", "annexed", "object", "file"].map(
+    expect(idsOf(itself, "fail")).toEqual([
+      "git.sign-in",
+      ...["list", "item", "manifest", "git-tracked", "annexed", "object", "file", "git"].map(
         (name) => `errors.${name}`,
       ),
-    );
+    ]);
   });
 
   test("objects whose dataset has no manifest to be found in fail for that one too", async () => {
@@ -1888,6 +2381,24 @@ describe("the errors cases may ask about another dataset, that everyone may not 
     const results = await conform(startHostB(oneOf(leak, openDataset)), given);
     expect(idsOf(results, "fail")).toEqual(["errors.annexed", "errors.object"]);
   });
+
+  test.each([
+    ["items", isItem, "errors.item"],
+    ["objects", isObject, "errors.object"],
+  ] as const)(
+    "a cache of its %s is found out, though nothing else has its reader ask for them",
+    async (_what, matches, id) => {
+      const held = new Set<string>();
+      const cache: Change = (asked) => {
+        if (!about(SECOND, using("GET", matches))(asked)) return undefined;
+        const isHit = held.has(asked.path);
+        if (asked.caller === "reader") held.add(asked.path);
+        return isHit ? openDataset({ ...asked, caller: "reader" }) : undefined;
+      };
+      const results = await conform(startHostB(oneOf(cache, openDataset)), given);
+      expect(idsOf(results, "fail")).toContain(id);
+    },
+  );
 
   const refusedAs = (status: number, matches: Match) =>
     oneOf(
@@ -2032,7 +2543,7 @@ describe("a credential goes to the backend's own origin and nowhere else", () =>
       ),
     );
     const results = await conform(host);
-    expect(seen).toEqual(["/store/first", "/store/second"]);
+    expect(seen.slice(0, 2)).toEqual(["/store/first", "/store/second"]);
     expect(detailOf(results, "manifest.annexed")).toBe("302, then 307, then 200");
   });
 
@@ -2120,14 +2631,17 @@ describe("the command", () => {
     const { code, lines } = await command(argvFor(host.base), KEYS);
     expect(code).toBe(0);
     const results = await conform(host);
-    expect(lines).toHaveLength(results.length + 2);
+    expect(lines).toHaveLength(results.length + 3);
     for (const [at, { id, detail }] of results.entries()) {
       expect(lines[at]).toMatch(/^pass /);
       expect(lines[at]?.split(/\s+/)[1]).toBe(id);
       expect(lines[at]?.endsWith(detail)).toBe(true);
     }
-    expect(lines.slice(-2)).toEqual([
+    expect(lines.slice(-3)).toEqual([
       "access control was tested by all 8 errors cases",
+      expect.stringMatching(
+        /^the other key was not checked, and a mistyped one can pass: run this/,
+      ),
       `${results.length} passed, 0 failed, 0 skipped`,
     ]);
   });
@@ -2139,7 +2653,11 @@ describe("the command", () => {
   ])("with %s it says that access control was not tested, and still exits 0", async (_w, env) => {
     const { code, lines } = await command(argvFor(startHostB().base), env);
     expect(code).toBe(0);
-    expect(lines.at(-2)).toStartWith("access control was NOT tested: every errors case needs both");
+    expect(lines.at(-2)).toStartWith(
+      "access control was NOT tested: no errors case was asked, which takes both",
+    );
+    // Nothing was asked with it.
+    expect(lines.filter((line) => line.includes("the other key was not checked"))).toEqual([]);
     expect(lines.at(-1)).toMatch(/^\d+ passed, 0 failed, [1-9]\d* skipped$/);
   });
 
@@ -2149,9 +2667,26 @@ describe("the command", () => {
       () => json(ENTRIES.slice(1)),
     );
     const { lines } = await command(argvFor(startHostB(annexedOnly).base), KEYS);
-    expect(lines.at(-2)).toBe(
+    expect(lines.at(-3)).toBe(
       "access control was tested in part: 2 of 8 errors cases were skipped",
     );
+  });
+
+  test("a mistyped other key can pass, and checking it as the README says finds it out", async () => {
+    // A backend that answers a key it does not know with a 404, as it answers a stranger.
+    const change: Change = (asked) =>
+      asked.caller === "anyone" && asked.headers.has("Authorization") && !isPush(asked)
+        ? absent()
+        : undefined;
+    const mistyped = { ...KEYS, NEMAR_CONFORMANCE_OTHER_KEY: "mistyped" };
+    const { code, lines } = await command(argvFor(startHostB(change).base), mistyped);
+    expect(code).toBe(0);
+    expect(lines.at(-2)).toStartWith("the other key was not checked, and a mistyped one can pass");
+    const check = await command(argvFor(startHostB(change).base), {
+      NEMAR_CONFORMANCE_KEY: "mistyped",
+    });
+    expect(check.lines.find((line) => line.includes("catalog.item"))).toMatch(/^fail /);
+    expect(check.code).toBe(1);
   });
 
   test("the restricted dataset is the one the errors cases ask about", async () => {
