@@ -2270,6 +2270,12 @@ async function failDirectRow(
  * (`FAIL_ROW_SQL`), so the cleanup selects it until its public folder holds no version and its public objects go
  * in this pass as far as the delete budget reaches, durably after it (`cleanRow` keeps its records prefix). A store
  * that cannot be reached is `later`.
+ *
+ * KNOWN LIMIT: a turn left `later` here counts no attempt (`attempts`, `DERIVATIVE_MAX_ATTEMPTS`), unlike a refused
+ * copy's (`failedTurn`), so an outage of S3 never ends a direct row, and the row takes its turn again on every pass.
+ * Direct rows are served first (`SERVED_FIRST_SQL`), so as many of them as a pass has row slots (three on the tick)
+ * can hold every slot while the outage lasts: rows of superseded versions then get none, and the current release's
+ * copying rows only their share of the turns, though the results bucket they copy from can be reached.
  */
 async function storeDirectRow(
   stores: Stores,
