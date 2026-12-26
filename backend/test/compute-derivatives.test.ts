@@ -881,14 +881,20 @@ async function bindFixtureRelease(env: Bindings, object: PipelineReleaseObject) 
 /** The floor version of the nemar-process 0.1.12 release, newer than the grandfathered one. */
 const RELEASED_FLOOR_VERSION = "1.0.0-b6";
 
-/** Make the real nemar-process 0.1.12 manifest the policy's current release, on an image no run has used yet. */
-async function promoteReleasedFloor(env: Bindings, digit = "c"): Promise<{ digest: string }> {
+/**
+ * Admit the real nemar-process 0.1.12 manifest on an image no run has used yet, naming the floor `floorVersion` when
+ * one is given.
+ */
+async function admitReleasedFloor(
+  digit: string,
+  floorVersion = RELEASED_FLOOR_VERSION,
+): Promise<PipelineReleaseObject> {
   const digest = `sha256:${digit.repeat(64)}`;
   const text = manifestText(
     await Bun.file(
       new URL("../../test/fixtures/pipeline-release/v0.1.12-cuda.print.txt", import.meta.url),
     ).text(),
-  );
+  ).replace(`"nemar-floor": "${RELEASED_FLOOR_VERSION}"`, `"nemar-floor": "${floorVersion}"`);
   const object: PipelineReleaseObject = {
     format: PIPELINE_RELEASE_FORMAT,
     manifest_format: MANIFEST_V0,
@@ -901,8 +907,14 @@ async function promoteReleasedFloor(env: Bindings, digit = "c"): Promise<{ diges
     manifest_sha256: await manifestSha256(text),
   };
   await fx.harness.records.put(releaseObjectKey(digest), JSON.stringify(object));
+  return object;
+}
+
+/** Make that manifest the policy's current release. */
+async function promoteReleasedFloor(env: Bindings, digit = "c"): Promise<{ digest: string }> {
+  const object = await admitReleasedFloor(digit);
   await bindFixtureRelease(env, object);
-  return { digest };
+  return { digest: object.image.digest };
 }
 
 type DerivativeProvenance = {
@@ -4280,6 +4292,69 @@ describe("the storing tick (card C2, ADR 0148 decision 9)", () => {
     expect(await progress()).toEqual({ old: [60, 60, 60, 60], current: [40, 40] });
     expect((await all(env)).every((row) => row.state === "stored")).toBe(true);
   }, 120_000);
+
+  test("a bound canary candidate's run is keyed and copied with the current release's, before the backlog (MUTATION: rank the release's image alone)", async () => {
+    const env = envOf();
+    const backlog: Made[] = [];
+    for (let n = 0; n < 3; n++) backlog.push(await zarrJob());
+    await promoteReleasedFloor(env);
+    const candidate = await admitReleasedFloor("e", "1.0.0-test-candidate");
+    const run = await zarrJob({ recipeVersion: "1.0.0-test-candidate" });
+    await sql(
+      env,
+      "UPDATE compute_jobs SET image_digest = ?1 WHERE id = ?2",
+      candidate.image.digest,
+      run.jobId,
+    );
+    const { policy, version } = await getPolicy(env.DB);
+    const bound = await putPolicy(
+      env.DB,
+      computeUsers.owner,
+      {
+        ...policy,
+        pipelines: {
+          ...policy.pipelines,
+          canary: {
+            datasets: [run.id],
+            recipes: ["nemar-floor"],
+            input: "zarr",
+            candidate: {
+              digest: candidate.image.digest,
+              manifest_sha256: candidate.manifest_sha256,
+            },
+          },
+        },
+      },
+      undefined,
+      "policy",
+      { releaseChange: "candidate", expectedVersion: version },
+    );
+    expect(bound.ok).toBe(true);
+    // One stamp, one row: the candidate's, though three older stamps wait.
+    const pass = await syncDerivatives(env, { maxStamps: 1, maxRows: 1, retention: false });
+    expect(pass).toMatchObject({ available: true, created: 1, stored: 1, errored: 0 });
+    expect(await one(env)).toMatchObject({ stamp_id: run.stampId, state: "stored" });
+  }, 60_000);
+
+  test("past the results' retention a waiting copy fails source_missing and a waiting stamp is skipped for good, neither tried again (MUTATION: leave a missing manifest or table for later)", async () => {
+    const env = envOf();
+    const row = await zarrJob();
+    expect(await syncAll(env, { maxObjects: 1 })).toMatchObject({ created: 1, copied: 1 });
+    const stamp = await zarrJob();
+    // What the results bucket's expiry leaves of both jobs: nothing.
+    for (const { jobId } of [row, stamp]) {
+      const listed = await fx.harness.results.list({ prefix: `jobs/${jobId}/` });
+      expect(listed.objects.length).toBeGreaterThan(0);
+      await fx.harness.results.delete(listed.objects.map((o) => o.key));
+    }
+    expect(await syncAll(env)).toMatchObject({
+      failed: 1,
+      stored: 0,
+      derivative_unkeyable: { table_unreadable: 1 },
+    });
+    expect(await one(env)).toMatchObject({ state: "failed", failure: "source_missing" });
+    expect(await syncAll(env)).toMatchObject({ examined: 0, created: 0, failed: 0 });
+  }, 60_000);
 
   test("a tick leaves expiry and the cleanup of other ended rows to the daily pass (MUTATION: run the retention steps on the tick)", async () => {
     const env = envOf();

@@ -58,8 +58,9 @@
  *    The progress is in D1: `copied` is the copy cursor of a row, a decided stamp leaves the candidate set,
  *    and the rows take turns (`last_attempt_at`).
  *  - THE CURRENT RELEASE FIRST (ADR 0123, amendment of 2026-12-26). The scan and the copying take the work of the
- *    policy's current release and every direct product before any superseded version's (`SERVED_FIRST_SQL`), so a
- *    backlog of an old version delays neither; it is stored with what a pass has left.
+ *    policy's current release, of its bound canary candidate and every direct product before any other version's
+ *    (`SERVED_FIRST_SQL`), so a backlog of a superseded version delays none of them; it is stored with what a pass
+ *    has left, and not at all once its results have expired.
  *  - ISOLATION. The bucket is reached by this binding and by a server-side copy only; no address is ever
  *    signed for it. `description` (`derivative.json`) is read back by an administrator through the admin
  *    route, and ONE route returns an object's bytes: the public quality route (`routes/quality.ts`, ADR
@@ -1095,23 +1096,26 @@ const DATASET_FILTER_SQL = (alias: string, param: string): string =>
   `(${param} IS NULL OR ${alias}.dataset_id IN (SELECT value FROM json_each(${param})))`;
 
 /**
- * What a pass serves first (ADR 0123, amendment of 2026-12-26): 0 for work of the policy's current release and for a
- * product that went direct (`direct`), 1 for any other, a superseded recipe version's. The scan and the copying
- * order by it before their own order, so work of a superseded version is reached only with what a pass has left.
+ * What a pass serves first (ADR 0123, amendment of 2026-12-26): 0 for work of the policy's current release, for work
+ * of the canary candidate the policy binds and for a product that went direct (`direct`), 1 for any other, a
+ * superseded recipe version's. The scan and the copying order by it before their own order, so work of a superseded
+ * version is reached only with what a pass has left.
  *
- * `alias` is of the current release when a run of the release's image names the same recipe, version and engine:
+ * `alias` is of a release when a run of that release's image names the same recipe, version and engine:
  * matched by that tuple and not by the row's own image, because a rebuilt image leaves a tuple as it is and its
  * earlier runs are then as current as its later ones. The dispatcher runs a release's `cuda` image for every job, and
- * the newest policy is the one in force. With no release in the policy nothing is current and only direct work is
- * first. It is read inside the statement that orders by it, so it adds no D1 query and no subrequest to a pass.
+ * the newest policy is the one in force. With no release in the policy, or until some run was made from its image,
+ * nothing is current and only direct work (and a candidate's) is first. It is read inside the statement that orders
+ * by it, so it adds no D1 query and no subrequest to a pass.
  */
 const SERVED_FIRST_SQL = (alias: string, direct: string): string =>
   `CASE WHEN ${direct} OR (${alias}.recipe, ${alias}.recipe_version, ${alias}.engine) IN (
      SELECT c.recipe, c.recipe_version, c.engine
        FROM compute_jobs cj JOIN compute_pipeline_stamps c ON c.job_id = cj.id
-      WHERE cj.image_digest = (
-        SELECT json_extract(p.policy_json, '$.pipelines.release.images.cuda.digest')
-          FROM compute_policy p ORDER BY p.version DESC LIMIT 1))
+      WHERE cj.image_digest IN (SELECT value FROM json_each((
+        SELECT json_extract(p.policy_json, '$.pipelines.release.images.cuda.digest',
+                            '$.pipelines.canary.candidate.digest')
+          FROM compute_policy p ORDER BY p.version DESC LIMIT 1))))
    THEN 0 ELSE 1 END`;
 
 /**
