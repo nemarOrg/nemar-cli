@@ -1517,10 +1517,10 @@ async function fileOrIndexHandler(
   if (!resolved.ok) return notFound("Version not found");
 
   // One scan answers the file-or-directory question; it keeps the entry, or
-  // this directory's immediate children, and nothing else (#1502). A file it
-  // answered before, in this data center and under the same manifest ETag,
-  // can come from the per-path answer cache instead (ADR 0150, item 5),
-  // keyed on the path this query normalized.
+  // this directory's immediate children, and nothing else (#1502). Before a
+  // scan, under the same manifest ETag, a file is looked for in the isolate's
+  // memo, then the path index, then the per-path answer cache (ADR 0150),
+  // the last keyed on the path this query normalized.
   const manifestStart = performance.now();
   const resolveRead = resolvePathRead(rawPath);
   const read = await queryManifest(

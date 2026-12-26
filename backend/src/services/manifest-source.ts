@@ -837,7 +837,8 @@ export function resetEdgeCopyNotices(): void {
  *
  * `lookup`, when given (only by the route's `ResolvePathQuery` reads, through
  * {@link resolvePathRead}), opts this read into the per-path answer cache
- * (see the module comment): consulted after the memo, at the same two points,
+ * (see the module comment): consulted after the memo and the path index, at the
+ * same two points,
  * and written by the caller through {@link rememberPathAnswer}. Omitted, the
  * read neither reads nor counts anything for it.
  */
