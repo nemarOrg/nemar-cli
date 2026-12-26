@@ -2269,10 +2269,12 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
     await spaced();
     standin.log.length = 0;
     await sync(env);
-    expect(asked().map((e) => [e.op, name(e)])).toEqual([
-      ["GetObject", "t001.json"],
-      ["GetObject", "t002.json"],
-    ]);
+    // sent together, so they arrive in either order
+    expect(
+      asked()
+        .map((e) => `${e.op} ${name(e)}`)
+        .sort(),
+    ).toEqual(["GetObject t001.json", "GetObject t002.json"]);
     expect((await stateOf(env, job)).attempts).toBe(1);
   });
 
