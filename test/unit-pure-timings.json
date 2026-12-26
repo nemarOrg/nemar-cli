@@ -1399,6 +1399,7 @@
     "test/annex-remote-log.unit.test.ts": 104,
     "test/backend-contract.unit.test.ts": 699,
     "test/backend-conformance.unit.test.ts": 15160,
+    "test/dataset-catalog-cli.test.ts": 28310,
     "test/backend-cli.test.ts": 7390,
     "test/backends.test.ts": 406,
     "backend/test/backend-conformance.test.ts": 728,

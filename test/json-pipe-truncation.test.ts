@@ -66,7 +66,11 @@ describe("shared JSON writer over a pipe (#2879)", () => {
             return Response.json({ results: datasets, count: 200 });
           if (pathname === "/datasets/nm099999") {
             return Response.json({
-              dataset: { ...datasets[0], description: "A".repeat(2 * 1024 * 1024) },
+              dataset: {
+                ...datasets[0],
+                dataset_id: "nm099999",
+                description: "A".repeat(2 * 1024 * 1024),
+              },
             });
           }
           return Response.json({ datasets, total_count: 200, count: 200, query: "eeg" });
@@ -106,7 +110,13 @@ describe("shared JSON writer over a pipe (#2879)", () => {
         } else if (spec.command[1] === "search") {
           expect(parsed.results as unknown[]).toHaveLength(200);
         } else {
-          expect(parsed.datasets).toEqual(datasets);
+          expect(parsed.datasets).toEqual(
+            datasets.map((d) => ({
+              ...d,
+              backend: "nemar",
+              origin: `http://127.0.0.1:${server.port}`,
+            })),
+          );
         }
       } finally {
         server.stop(true);

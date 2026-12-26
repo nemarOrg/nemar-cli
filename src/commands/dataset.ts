@@ -111,6 +111,7 @@ import {
   requestUploadCredentials,
 } from "../lib/api/data.js";
 import {
+  type CatalogReadLimits,
   type Collaborator,
   type Dataset,
   type DatasetSearchResult,
@@ -147,6 +148,18 @@ import { type DepositAttestation, resolveAttestation } from "../lib/attestation.
 import { isAwsCliAvailable } from "../lib/aws-cli.js";
 import { isCiEnvironment } from "../lib/aws-credential-source.js";
 import {
+  type BackendSummary,
+  type CatalogRead,
+  type CatalogRequest,
+  UnreadableAnswerError,
+  matchesQuery,
+  readCatalogs,
+  shownName,
+  shownText,
+  summarize,
+} from "../lib/backend-catalog.js";
+import {
+  type Backend,
   BackendError,
   type DatasetHome,
   type UsableBackend,
@@ -205,7 +218,7 @@ import {
   writeLocalConfig,
 } from "../lib/dataset-config.js";
 import { markLocalOnly, runDatasetScreen } from "../lib/dataset-screen.js";
-import { markReportedExit, markUsageExit } from "../lib/debug-log.js";
+import { markReportedExit, markUsageExit, unmarkReportedExit } from "../lib/debug-log.js";
 import {
   FacetEnumCliError,
   RANGE_FORMS_HELP,
@@ -289,7 +302,7 @@ import {
   writeSnapshotStamp,
 } from "../lib/http-download.js";
 import { identifierScreenLines } from "../lib/identifier-screen-display.js";
-import { writeJson, writeJsonText } from "../lib/json-output.js";
+import { writeJson, writeJsonText, writeUntrustedJson } from "../lib/json-output.js";
 import {
   detectLicense,
   ensureLicenseFile,
@@ -2172,40 +2185,63 @@ datasetCommand
   .alias("view")
   .description("Check status of a dataset (alias: view)")
   .argument("<dataset-id>", "Dataset ID (e.g., nm000104)")
+  .option(
+    "--backend <name-or-origin>",
+    "Read the dataset from this backend only (see 'nemar backend list')",
+  )
   .option("--json", "Output as JSON for scripting")
   .addHelpText(
     "after",
     `
 Description:
   Show detailed information about a NEMAR dataset including owner,
-  creation date, GitHub repository, and DOI information.
+  creation date, GitHub repository, and DOI information, and the backend
+  that holds it.
+
+  The backend is found as 'nemar dataset clone' finds it. --json prints
+  'dataset_id', 'name' and 'backend' for every dataset. One of the NEMAR API
+  has its other fields beside them; one of another backend has that backend's
+  whole answer under 'answer'.
 
 Examples:
   $ nemar dataset status nm000104
   $ nemar dataset status nm000104 --json | jq '.concept_doi'`,
   )
   .action(async (datasetId, options) => {
-    const spinner = ora(`Fetching dataset info for ${datasetId}...`).start();
+    warnRejectedDataHosts();
+    const spinner = ora(`Fetching dataset info for ${clip(datasetId, 40)}...`).start();
 
+    let home: DatasetHome;
+    let item: unknown;
+    try {
+      home = await resolveDataset(datasetId, { backend: options.backend });
+      item = home.kind === "held" ? home.item : await askApi(datasetId, home);
+    } catch (error) {
+      if (!(error instanceof BackendError)) throw error;
+      spinner.fail(`Could not read ${clip(datasetId, 40)}`);
+      reportBackendError(error);
+      return;
+    }
+    if (home.kind === "held" && !home.backend.api) {
+      spinner.stop();
+      await showBackendDataset(home.backend, item, datasetId, options);
+      return;
+    }
+
+    const api = home.kind === "held" ? home.backend : home.api;
     let datasetInfo: Dataset;
     try {
-      datasetInfo = await getDataset(datasetId);
-      spinner.stop();
+      datasetInfo = validateDataset(resolveJsonPointer(item, "/dataset"));
     } catch (error) {
-      // Same shape, same rule as `dataset clone` above: only a real 404 may be
-      // called "not found".
-      spinner.fail(datasetLookupFailure(error));
-      if (error instanceof ApiError) {
-        console.log(chalk.red(`  ${error.message}`));
-      } else {
-        console.log(chalk.red(`  ${(error as Error).message}`));
-      }
+      spinner.fail("Failed to read the dataset");
+      console.error(chalk.red(`Error: ${shownText(errorDetail(error))}`));
       process.exit(1);
     }
+    spinner.stop();
 
     // JSON output
     if (options.json) {
-      await writeJson(datasetInfo, 2);
+      await writeUntrustedJson({ ...datasetInfo, backend: backendLabel(api) }, 2);
       return;
     }
 
@@ -2213,15 +2249,16 @@ Examples:
     console.log();
     console.log(chalk.bold(`Dataset: ${datasetInfo.dataset_id}`));
     console.log();
-    console.log(`  Name:        ${datasetInfo.name}`);
-    console.log(`  Owner:       ${datasetInfo.owner_username}`);
+    console.log(`  Name:        ${shownName(datasetInfo.name)}`);
+    console.log(`  Backend:     ${backendLabel(api)} (${api.origin})`);
+    console.log(`  Owner:       ${shownText(datasetInfo.owner_username) || "-"}`);
     console.log(`  Status:      ${colorizeStatus(datasetInfo.status)}`);
     // Withdrawal is a separate axis from `status`, which stays "active", so it
     // has to be printed or the dataset reads as live. Directly under Status,
     // because that is the line a reader takes their answer from (#1048).
     if (datasetInfo.withdrawn_at) {
       const reason = datasetInfo.withdrawn_reason
-        ? ` ${chalk.dim(`- ${datasetInfo.withdrawn_reason}`)}`
+        ? ` ${chalk.dim(`- ${shownText(datasetInfo.withdrawn_reason)}`)}`
         : "";
       console.log(
         `  Withdrawn:   ${chalk.red(new Date(datasetInfo.withdrawn_at).toLocaleDateString())}${reason}`,
@@ -2245,21 +2282,21 @@ Examples:
     console.log(`  Created:     ${new Date(datasetInfo.created_at).toLocaleDateString()}`);
 
     if (datasetInfo.description) {
-      console.log(`  Description: ${datasetInfo.description}`);
+      console.log(`  Description: ${shownText(datasetInfo.description)}`);
     }
 
     // An anonymous deposit's repository is private, so printing its URL offers
     // a link that 404s and discloses that a repo exists under a predictable
     // name. The Anonymous line above already explains the absence.
     if (datasetInfo.github_repo && datasetInfo.anonymous !== 1) {
-      console.log(`  GitHub:      https://github.com/${datasetInfo.github_repo}`);
+      console.log(`  GitHub:      https://github.com/${shownText(datasetInfo.github_repo)}`);
     }
 
     if (datasetInfo.concept_doi) {
       // A withdrawn dataset's DOI resolves to a registrar tombstone, not the
       // dataset. Printing it as a bare link invites the reader to follow it and
       // conclude the dataset is fine.
-      const doiUrl = `https://doi.org/${datasetInfo.concept_doi}`;
+      const doiUrl = `https://doi.org/${shownText(datasetInfo.concept_doi)}`;
       if (datasetInfo.anonymous === 1) {
         // An anonymous release's identifier is RESERVED: pre-registered, not
         // advertised, and it does not resolve. Printing it as a bare link is
@@ -2303,6 +2340,41 @@ Examples:
       console.log(chalk.dim(`  nemar dataset download ${datasetId}`));
     }
   });
+
+/** `dataset status` of a dataset that another backend than the NEMAR API holds. */
+async function showBackendDataset(
+  backend: UsableBackend,
+  item: unknown,
+  datasetId: string,
+  options: { backend?: string; json?: boolean },
+): Promise<void> {
+  // The item holds what an entry of the list does, in `dataset` (`resolveDataset` found the id there).
+  const pointer = backend.descriptor.datasets.list?.name ?? "";
+  const name = resolveJsonPointer(item, `/dataset${pointer}`);
+  if (options.json) {
+    await writeUntrustedJson(
+      {
+        dataset_id: datasetId,
+        name: typeof name === "string" ? name : "",
+        backend: backendLabel(backend),
+        answer: item,
+      },
+      2,
+    );
+    return;
+  }
+  console.log();
+  console.log(chalk.bold(`Dataset: ${datasetId}`));
+  console.log();
+  console.log(`  Name:        ${shownName(name)}`);
+  console.log(`  Backend:     ${backendLabel(backend)} (${backend.origin})`);
+  if (backend.descriptor.routes.git === undefined) return;
+  // Without --backend a clone reads the first backend that holds the id, as this command did.
+  const from = options.backend === undefined ? "" : ` --backend ${backend.origin}`;
+  console.log();
+  console.log(chalk.dim("To clone this dataset:"));
+  console.log(chalk.dim(`  nemar dataset clone ${datasetId}${from}`));
+}
 
 /**
  * If datasetId is an OpenNeuro ds ID, check whether NEMAR has a copy and
@@ -2364,23 +2436,80 @@ function colorizeStatus(status: string): string {
   }
 }
 
-// Shared logic for rendering dataset tables
+/**
+ * A row of `dataset list`: a dataset and the backend that lists it, which gives an id and a name
+ * when it is not the NEMAR API. Its text is a server's, cleaned before it is printed.
+ */
+type DatasetRow = Pick<Dataset, "dataset_id" | "name"> & Partial<Dataset> & { backend: string };
+
+/** A count of a server for a terminal, if it is a number at all. */
+const shownCount = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isFinite(value) ? value : undefined;
+
+/** A dataset of the NEMAR API as the list prints it. */
+function shownDatasetRow(dataset: Dataset, backend: string): DatasetRow {
+  const id = dataset.dataset_id || (dataset as unknown as { id?: string }).id;
+  return {
+    ...dataset,
+    dataset_id: shownText(id),
+    name: shownName(dataset.name),
+    modalities: shownText(dataset.modalities),
+    owner_username: shownText(dataset.owner_username),
+    participants: shownCount(dataset.participants),
+    backend,
+  };
+}
+
+/**
+ * `3 on host-b, at least 1 on host-c`: how many rows each of the other backends gave. One that was
+ * not read whole may have more, and is left out if it gave none.
+ */
+function countsByBackend(read: CatalogRead<unknown>, counts: readonly number[]): string[] {
+  return read.others.flatMap(({ backend, error }, at) => {
+    const count = `${counts[at]} on ${backendLabel(backend)}`;
+    if (error === null) return [count];
+    return counts[at] === 0 ? [] : [`at least ${count}`];
+  });
+}
+
+/**
+ * The table of `dataset list`. `page` says which part of the NEMAR API's list `datasets` begins
+ * with, or is null when the API is not part of the answer; `others` is {@link countsByBackend}.
+ */
 function renderDatasetTable(
-  datasets: Dataset[],
-  pagination: { limit: number; offset: number; totalCount: number },
+  datasets: readonly DatasetRow[],
+  page: {
+    rows: number;
+    limit: number;
+    offset: number;
+    totalCount: number | undefined;
+    backend: string;
+  } | null,
+  others: readonly string[],
 ) {
-  const { offset, totalCount } = pagination;
-  const pageStart = offset + 1;
-  const pageEnd = offset + datasets.length;
+  const pageEnd = page === null ? 0 : page.offset + page.rows;
   const pageInfo =
-    totalCount > datasets.length ? `${pageStart}-${pageEnd} of ${totalCount}` : `${totalCount}`;
+    page === null
+      ? []
+      : [
+          page.totalCount === undefined
+            ? `${page.offset + 1}-${pageEnd}`
+            : page.totalCount > page.rows
+              ? `${page.offset + 1}-${pageEnd} of ${page.totalCount}`
+              : `${page.totalCount}`,
+        ];
+  const counts = [
+    ...pageInfo.map((info) => (others.length === 0 ? info : `${info} on ${page?.backend}`)),
+    ...others,
+  ];
 
   console.log();
-  console.log(chalk.bold(`Datasets (${pageInfo}):`));
+  console.log(chalk.bold(`Datasets (${counts.join(", ")}):`));
   console.log();
 
-  const getId = (d: Dataset) => d.dataset_id || (d as unknown as { id?: string }).id || "";
+  const getId = (d: DatasetRow) => d.dataset_id;
   const idWidth = Math.max(10, ...datasets.map((d) => getId(d).length));
+  const backendWidth = Math.max(7, ...datasets.map((d) => d.backend.length));
   const nameWidth = Math.min(30, Math.max(10, ...datasets.map((d) => d.name.length)));
   const modWidth = 10;
   const subjWidth = 8;
@@ -2389,6 +2518,7 @@ function renderDatasetTable(
   const dataWidth = 10;
   const header = [
     "ID".padEnd(idWidth),
+    "Backend".padEnd(backendWidth),
     "Name".padEnd(nameWidth),
     "Modality".padEnd(modWidth),
     "Subj".padEnd(subjWidth),
@@ -2410,7 +2540,13 @@ function renderDatasetTable(
     const subjects = dataset.participants ? String(dataset.participants) : "-";
     const owner = dataset.owner_username || "-";
 
-    const visLabel = dataset.visibility === "public" ? chalk.green("pub") : chalk.yellow("prv");
+    // Only the NEMAR API says which of its datasets are public.
+    const visLabel =
+      dataset.visibility === undefined
+        ? "-"
+        : dataset.visibility === "public"
+          ? chalk.green("pub")
+          : chalk.yellow("prv");
 
     let idDisplay: string;
     if (dataset.source_type === "catalog") {
@@ -2424,6 +2560,7 @@ function renderDatasetTable(
 
     const row = [
       idDisplay,
+      dataset.backend.padEnd(backendWidth),
       nameDisplay.padEnd(
         nameWidth + (dataset.source_type === "catalog" ? chalk.dim("").length : 0),
       ),
@@ -2445,20 +2582,22 @@ function renderDatasetTable(
 
   console.log();
   // Pagination footer
-  if (totalCount > pageEnd) {
-    const currentPage = Math.floor(offset / pagination.limit) + 1;
-    const totalPages = Math.ceil(totalCount / pagination.limit);
+  if (page?.totalCount !== undefined && page.totalCount > pageEnd) {
+    const currentPage = Math.floor(page.offset / page.limit) + 1;
+    const totalPages = Math.ceil(page.totalCount / page.limit);
     console.log(
       chalk.dim(
         `Page ${currentPage}/${totalPages}. Next: nemar dataset list --page ${currentPage + 1}`,
       ),
     );
   }
-  console.log(
-    chalk.dim(
-      `  * = not synced to nemar.org    ${chalk.dim("dim")} = catalog-only (not on GitHub)`,
-    ),
-  );
+  if (page !== null) {
+    console.log(
+      chalk.dim(
+        `  * = not synced to nemar.org    ${chalk.dim("dim")} = catalog-only (not on GitHub)`,
+      ),
+    );
+  }
   console.log(chalk.dim("For details: nemar dataset status <dataset-id>"));
   console.log(chalk.dim("Search: nemar dataset search <query>"));
 }
@@ -2474,6 +2613,8 @@ function renderDatasetTable(
  */
 export interface SearchColumnPlan {
   idWidth: number;
+  /** 0 when no row names its backend, and there is no such column. */
+  backendWidth: number;
   nameWidth: number;
   modWidth: number;
   subjWidth: number;
@@ -2494,6 +2635,10 @@ const SEARCH_COLUMN_GAP = 2;
  *  scripted or redirected invocation. */
 export const SEARCH_DEFAULT_COLUMNS = 80;
 
+/** A row of `dataset search`: another backend than the NEMAR API gives an id and a name alone. */
+export type SearchRow = Pick<DatasetSearchResult, "id" | "name"> &
+  Partial<DatasetSearchResult> & { backend?: string };
+
 /**
  * Plan the search table's column widths for a given terminal width. Never
  * throws (#1150 D7): a non-finite or non-positive `columns` (a terminal
@@ -2501,12 +2646,16 @@ export const SEARCH_DEFAULT_COLUMNS = 80;
  * rather than producing a degenerate or negative-width layout.
  */
 export function planSearchColumns(
-  results: Pick<DatasetSearchResult, "id" | "name">[],
+  results: readonly Pick<SearchRow, "id" | "name" | "backend">[],
   columns: number,
 ): SearchColumnPlan {
   const safeColumns =
     Number.isFinite(columns) && columns > 0 ? Math.floor(columns) : SEARCH_DEFAULT_COLUMNS;
   const idWidth = Math.max(10, ...results.map((r) => r.id.length));
+  // Like the id, never cut or dropped: it says where the dataset is.
+  const backendWidth = results.some((r) => r.backend !== undefined)
+    ? Math.max(7, ...results.map((r) => r.backend?.length ?? 0))
+    : 0;
   let nameWidth = Math.min(
     SEARCH_MAX_NAME_WIDTH,
     Math.max(10, ...results.map((r) => r.name.length)),
@@ -2517,6 +2666,7 @@ export function planSearchColumns(
 
   const totalWidth = (): number => {
     let width = idWidth + SEARCH_COLUMN_GAP + nameWidth;
+    if (backendWidth > 0) width += SEARCH_COLUMN_GAP + backendWidth;
     if (showModality) width += SEARCH_COLUMN_GAP + SEARCH_MOD_WIDTH;
     if (showSubj) width += SEARCH_COLUMN_GAP + SEARCH_SUBJ_WIDTH;
     if (showHed) width += SEARCH_COLUMN_GAP + SEARCH_HED_WIDTH;
@@ -2534,6 +2684,7 @@ export function planSearchColumns(
 
   return {
     idWidth,
+    backendWidth,
     nameWidth,
     modWidth: SEARCH_MOD_WIDTH,
     subjWidth: SEARCH_SUBJ_WIDTH,
@@ -2576,7 +2727,7 @@ export function planSearchColumns(
  * its full rendering, not just the offending one.
  */
 export function renderSearchResultLines(
-  results: DatasetSearchResult[],
+  results: readonly SearchRow[],
   columns: number,
   options: { snippets?: boolean } = {},
 ): string[] {
@@ -2584,7 +2735,9 @@ export function renderSearchResultLines(
   const plan = planSearchColumns(results, columns);
   const lines: string[] = [];
 
-  const headerParts = ["ID".padEnd(plan.idWidth), "Name".padEnd(plan.nameWidth)];
+  const headerParts = ["ID".padEnd(plan.idWidth)];
+  if (plan.backendWidth > 0) headerParts.push("Backend".padEnd(plan.backendWidth));
+  headerParts.push("Name".padEnd(plan.nameWidth));
   if (plan.showModality) headerParts.push("Modality".padEnd(plan.modWidth));
   if (plan.showSubj) headerParts.push("Subj".padEnd(plan.subjWidth));
   if (plan.showHed) headerParts.push("HED".padEnd(SEARCH_HED_WIDTH));
@@ -2599,7 +2752,9 @@ export function renderSearchResultLines(
           ? `${result.name.substring(0, plan.nameWidth - 3)}...`
           : result.name;
 
-      const rowParts = [theme.id(result.id.padEnd(plan.idWidth)), name.padEnd(plan.nameWidth)];
+      const rowParts = [theme.id(result.id.padEnd(plan.idWidth))];
+      if (plan.backendWidth > 0) rowParts.push((result.backend ?? "-").padEnd(plan.backendWidth));
+      rowParts.push(name.padEnd(plan.nameWidth));
       if (plan.showModality) {
         rowParts.push(
           truncateTokenList(result.modalities || "-", plan.modWidth).padEnd(plan.modWidth),
@@ -2695,10 +2850,116 @@ function parseFacetOptionsOrExit(options: Record<string, unknown>): Record<strin
   }
 }
 
+/** The options of `list` and `search` that choose no datasets. Every other one is a filter. */
+const NOT_A_FILTER = new Set([
+  "backend",
+  "json",
+  "verbose",
+  "sort",
+  "limit",
+  "page",
+  "offset",
+  "all",
+]);
+
+/** The flags of the filters this run was given, all of which only the NEMAR API understands. */
+function filtersGiven(command: Command, options: Record<string, unknown>): string[] {
+  return command.options
+    .filter(
+      (option) => !NOT_A_FILTER.has(option.attributeName()) && options[option.attributeName()],
+    )
+    .map((option) => option.long ?? option.flags);
+}
+
+/** The catalogs `list` or `search` reads; a request that no backend can answer ends the run. */
+async function readCatalogsOrExit<Answer>(
+  request: CatalogRequest,
+  spinner: ReturnType<typeof ora>,
+  ask: (limits: CatalogReadLimits) => Promise<Answer>,
+): Promise<CatalogRead<Answer>> {
+  try {
+    return await readCatalogs(request, ask);
+  } catch (error) {
+    if (!(error instanceof BackendError)) throw error;
+    spinner.stop();
+    reportBackendError(error);
+    process.exit(1);
+  }
+}
+
+/** Ends the spinner of a catalog read: `failed` when nothing could be read. */
+function endCatalogSpinner(
+  spinner: ReturnType<typeof ora>,
+  read: CatalogRead<unknown>,
+  failed: string,
+): void {
+  if (read.errors.length === 0) {
+    spinner.stop();
+    return;
+  }
+  const some =
+    read.api?.answer != null || read.others.some(({ entries, error }) => !error || entries.length);
+  spinner.fail(some ? "Not every backend's datasets could be read" : failed);
+}
+
+/**
+ * Says on standard error what an answer leaves out, after the answer: what was not read on purpose,
+ * then each backend that could not be read whole, which makes the exit code 1.
+ */
+function reportCatalogRead({ api, notes, errors }: CatalogRead<unknown>, command: Command): void {
+  // Paging and sorting are the NEMAR API's, so they do nothing when `--backend` names another.
+  const unused = ["limit", "page", "offset", "all", "sort"].filter(
+    (name) => command.getOptionValueSource(name) === "cli",
+  );
+  if (api === null && unused.length > 0) {
+    const flags = unused.map((name) => `--${name}`).join(", ");
+    console.error(
+      chalk.dim(
+        `${flags} ${unused.length === 1 ? "applies" : "apply"} to the NEMAR API's datasets only, and changed nothing here.`,
+      ),
+    );
+  }
+  for (const note of notes) console.error(chalk.dim(note));
+  for (const error of errors) {
+    // It may be a fault of this CLI, so the invitation to attach a debug log stays.
+    if (error instanceof UnreadableAnswerError) unmarkReportedExit();
+    reportBackendError(error);
+  }
+}
+
+/** Refreshes the completion cache from an API that has just answered and may be sent the key. */
+function refreshAfter({ api }: CatalogRead<unknown>): void {
+  if (api !== null && api.error === null && apiTakesKey(api.backend)) triggerOpportunisticRefresh();
+}
+
+/** What each row of a `--json` answer says of its backend: the `label` and `origin` of `backends`. */
+const rowSource = (backend: Backend) => ({
+  backend: backendLabel(backend),
+  origin: backend.origin,
+});
+
+/** The rows of the NEMAR API with their backend, or none when it gave no answer. */
+function withSource<Row extends object>(api: CatalogRead<unknown>["api"], rows: readonly Row[]) {
+  return api === null ? [] : rows.map((row) => ({ ...row, ...rowSource(api.backend) }));
+}
+
+/** How many of each backend's datasets are in the answer, for `--json`. */
+function backendSummaries(
+  { api, others }: CatalogRead<unknown>,
+  apiCount: number,
+  counts: readonly number[],
+): BackendSummary[] {
+  return [
+    ...(api === null ? [] : [summarize(api, apiCount)]),
+    ...others.map((reading, at) => summarize(reading, counts[at] ?? 0)),
+  ];
+}
+
 // List command
 const listCommand = datasetCommand
   .command("list")
   .description("List datasets on NEMAR (full catalog)")
+  .option("--backend <name-or-origin>", "List this backend only (see 'nemar backend list')")
   .option("--mine", "List only your datasets (both private and public)")
   .option("--owner <username>", "List datasets owned by a specific user")
   .option("--search <query>", "Search by name, description, authors, or tasks")
@@ -2742,6 +3003,22 @@ listCommand
 Description:
   Lists the full NEMAR catalog, including legacy datasets from nemar.org
   and datasets managed via nemar-cli. Shows 20 results per page by default.
+  It leaves out pre-published datasets that you own or were added to:
+  --mine and 'nemar dataset search' show them.
+
+  Signed in, the first page also lists every dataset you may read on each
+  other backend (see 'nemar backend list'), in that backend's own order; the
+  Backend column says which one holds a dataset. --backend lists one only.
+  Paging, --sort and the filters apply to the NEMAR API's datasets alone: a
+  later page or a filter reads no other backend, and says so.
+
+  Exits 1 when a backend could not be read whole; the others still print.
+  In --json, 'total_count' is the NEMAR API's (null when it gave none), and
+  'backends' lists each backend read: 'count' is how many of its datasets are
+  in this answer, and one that failed has 'error' and no 'count', so a script
+  checks the exit code or .backends[].error. A row's 'origin' is that of its
+  entry in 'backends', and its 'backend' is that entry's 'label'.
+
   Run 'nemar dataset list --help' for the full list of facet filters
   (--subjects, --channels, --age, --source, ...).
 
@@ -2766,6 +3043,7 @@ Examples:
   $ nemar dataset list -n 50                   # 50 per page
   $ nemar dataset list --all                   # All results (up to 200)
   $ nemar dataset list --mine                  # Your datasets
+  $ nemar dataset list --backend nemar         # The NEMAR API's only
   $ nemar dataset list --owner yahya           # Datasets by 'yahya'
   $ nemar dataset list --modality eeg          # EEG datasets only
   $ nemar dataset list --license public,attribution  # Permissive licenses
@@ -2799,78 +3077,84 @@ Examples:
       offset = Math.max(Number.parseInt(options.offset, 10) || 0, 0);
     }
 
+    warnRejectedDataHosts();
+    const filters = filtersGiven(listCommand, options);
     const spinner = ora("Fetching datasets...").start();
+    const request = { backend: options.backend, filters, laterPage: offset > 0 };
+    const read = await readCatalogsOrExit(request, spinner, (limits) =>
+      listDatasets(
+        {
+          mine: !!options.mine,
+          search: options.search,
+          modality: options.modality,
+          author: options.author,
+          task: options.task,
+          license: options.license,
+          hasDoi: !!options.doi,
+          hasHed: !!options.hed,
+          hasZarr: !!options.hasZarr,
+          hasZarrVerified: !!options.hasZarrVerified,
+          dataComplete: !!options.complete,
+          recent: options.recent ? Number.parseInt(options.recent, 10) || 30 : undefined,
+          sort: options.sort,
+          limit,
+          offset,
+          owner: options.owner,
+          facets,
+          includeUnknown: !!options.includeUnknown,
+        },
+        limits,
+      ),
+    );
+    endCatalogSpinner(spinner, read, "Failed to fetch datasets");
 
-    let response: DatasetsListResponse;
-    try {
-      response = await listDatasets({
-        mine: !!options.mine,
-        search: options.search,
-        modality: options.modality,
-        author: options.author,
-        task: options.task,
-        license: options.license,
-        hasDoi: !!options.doi,
-        hasHed: !!options.hed,
-        hasZarr: !!options.hasZarr,
-        hasZarrVerified: !!options.hasZarrVerified,
-        dataComplete: !!options.complete,
-        recent: options.recent ? Number.parseInt(options.recent, 10) || 30 : undefined,
-        sort: options.sort,
-        limit,
-        offset,
-        owner: options.owner,
-        facets,
-        includeUnknown: !!options.includeUnknown,
-      });
-      spinner.stop();
-    } catch (error) {
-      spinner.fail("Failed to fetch datasets");
-      if (error instanceof ApiError) {
-        console.log(chalk.red(`  ${error.message}`));
-      } else {
-        console.log(chalk.red(`  ${(error as Error).message}`));
-      }
-      process.exit(1);
-    }
-
-    const datasets = response.datasets;
-    const totalCount = response.total_count ?? response.count;
+    const response = read.api?.answer ?? null;
+    const datasets = response?.datasets ?? [];
+    const totalCount = response === null ? null : (response.total_count ?? response.count);
+    const apiLabel = read.api === null ? "" : backendLabel(read.api.backend);
+    const counts = read.others.map(({ entries }) => entries.length);
 
     if (options.json) {
-      await writeJson(
+      await writeUntrustedJson(
         {
-          datasets,
+          datasets: [
+            ...withSource(read.api, datasets),
+            ...read.others.flatMap(({ backend, entries }) =>
+              entries.map(({ id, name }) => ({ dataset_id: id, name, ...rowSource(backend) })),
+            ),
+          ],
           total_count: totalCount,
           limit,
           offset,
-          fallback: response.fallback,
-          warning: response.warning,
-          excluded_unknown: response.excluded_unknown,
-          excluded_unknown_by_facet: response.excluded_unknown_by_facet,
+          fallback: response?.fallback,
+          warning: response?.warning,
+          excluded_unknown: response?.excluded_unknown,
+          excluded_unknown_by_facet: response?.excluded_unknown_by_facet,
+          backends: backendSummaries(read, datasets.length, counts),
         },
         2,
       );
+      reportCatalogRead(read, listCommand);
       // Epic #1144 phase 5b (#1149), D3: fire-and-forget, after output is
       // rendered, never awaited -- this list call just proved the API is
       // reachable, so refreshing the completion cache costs one extra
       // request on a path that already made one.
-      triggerOpportunisticRefresh();
+      refreshAfter(read);
       return;
     }
 
     // Surface backend degradation (catalog/FTS/consolidation column unavailable):
     // filters were NOT applied and catalog datasets are missing, so the result is
     // not what was asked for. Make it loud rather than a silent unfiltered list (#646).
-    if (response.warning) {
-      console.log(chalk.yellow(`\n⚠ ${response.warning}`));
+    if (response?.warning) {
+      console.log(chalk.yellow(`\n⚠ ${shownText(response.warning)}`));
     }
 
     // Epic #1144 phase 4 (#1148), D5: reported on stderr (not part of the
     // rendered table/JSON on stdout) and only when at least one facet
     // actually excluded something. Always attributed per facet -- the
     // backend computes excluded_unknown_by_facet in the same query.
-    if (response.excluded_unknown !== undefined && response.excluded_unknown > 0) {
+    if (response?.excluded_unknown !== undefined && response.excluded_unknown > 0) {
       console.error(
         chalk.dim(
           formatExcludedUnknownNote(
@@ -2881,7 +3165,33 @@ Examples:
       );
     }
 
-    if (datasets.length === 0) {
+    const rows = [
+      ...datasets.map((dataset) => shownDatasetRow(dataset, apiLabel)),
+      ...read.others.flatMap(({ backend, entries }) =>
+        entries.map(
+          ({ id, name }): DatasetRow => ({
+            dataset_id: id,
+            name: shownName(name),
+            backend: backendLabel(backend),
+          }),
+        ),
+      ),
+    ];
+    if (rows.length > 0) {
+      renderDatasetTable(
+        rows,
+        response === null
+          ? null
+          : {
+              rows: datasets.length,
+              limit,
+              offset,
+              totalCount: shownCount(totalCount),
+              backend: apiLabel,
+            },
+        countsByBackend(read, counts),
+      );
+    } else if (read.errors.length === 0) {
       console.log();
       if (options.mine) {
         console.log(chalk.yellow("You don't have any datasets yet."));
@@ -2905,18 +3215,16 @@ Examples:
       // #1744: a whole-token filter returns nothing for a partial name, which
       // looks the same as an empty catalog; say what the values are.
       if (options.modality) console.log(chalk.dim(MODALITY_VOCABULARY_NOTE));
-      triggerOpportunisticRefresh();
-      return;
     }
-
-    renderDatasetTable(datasets, { limit, offset, totalCount });
-    triggerOpportunisticRefresh();
+    reportCatalogRead(read, listCommand);
+    refreshAfter(read);
   });
 
 // Search command (semantic search via Vectorize)
 const searchCommand = datasetCommand
   .command("search <query>")
   .description("Search datasets using semantic matching")
+  .option("--backend <name-or-origin>", "Search this backend only (see 'nemar backend list')")
   .option("--modality <type>", MODALITY_FILTER_CLI_HELP)
   .option("--author <name>", "Filter by author name")
   .option("--task <name>", "Filter by task name")
@@ -2942,7 +3250,7 @@ const searchCommand = datasetCommand
   // hoistRootOptions in lib/argv-shadowing.ts), so `nemar dataset search foo -v` prints the version.
   .option("--verbose", "Show a README snippet under each result (off by default)")
   .option("--json", "Output as JSON for scripting")
-  .option("--limit <n>", "Limit results (default: 20)", "20");
+  .option("--limit <n>", "Limit the NEMAR API's results (default: 20)", "20");
 
 /**
  * Whether `--verbose` was passed to `nemar dataset search`, in either place it can be typed.
@@ -2983,6 +3291,20 @@ Description:
   For example, "brain signals during sleep" will match datasets about
   "EEG recordings in sleep studies" even if those exact words don't appear.
 
+  All of that is the NEMAR API's search. Signed in, the datasets you may
+  read on each other backend (see 'nemar backend list') are matched too, by
+  their id and name alone: a result is one that holds the query as you typed
+  it, in any case, and has no score. The Backend column says which backend
+  holds a dataset, and --backend searches one only. A filter is the NEMAR
+  API's, so with one no other backend is searched, and the command says so.
+
+  Exits 1 when a backend could not be read whole; the others still print.
+  In --json, 'backends' lists each backend read: 'count' is how many of its
+  datasets are in this answer, and one that failed has 'error' and no 'count',
+  so a script checks the exit code or .backends[].error. A row's 'origin' is
+  that of its entry in 'backends', and its 'backend' is that entry's 'label'.
+  The other fields beside 'results' are the NEMAR API's.
+
 Examples:
   $ nemar dataset search "motor imagery EEG"
   $ nemar dataset search "resting state" --modality eeg
@@ -2996,136 +3318,174 @@ Examples:
     // spinner (and therefore before any network call) starts below.
     const facets = parseFacetOptionsOrExit(options);
 
+    warnRejectedDataHosts();
+    const filters = filtersGiven(searchCommand, options);
     const spinner = ora("Searching datasets...").start();
+    const request = { backend: options.backend, filters };
+    const read = await readCatalogsOrExit(request, spinner, (limits) =>
+      searchDatasets(
+        query,
+        {
+          modality: options.modality,
+          hasHed: !!options.hed,
+          hasZarr: !!options.hasZarr,
+          hasZarrVerified: !!options.hasZarrVerified,
+          limit: Number.parseInt(options.limit, 10),
+          author: options.author,
+          task: options.task,
+          license: options.license,
+          hasDoi: !!options.doi,
+          dataComplete: !!options.complete,
+          recent: options.recent ? Number.parseInt(options.recent, 10) || 30 : undefined,
+          facets,
+          includeUnknown: !!options.includeUnknown,
+        },
+        limits,
+      ),
+    );
+    endCatalogSpinner(spinner, read, "Search failed");
 
-    try {
-      const response = await searchDatasets(query, {
-        modality: options.modality,
-        hasHed: !!options.hed,
-        hasZarr: !!options.hasZarr,
-        hasZarrVerified: !!options.hasZarrVerified,
-        limit: Number.parseInt(options.limit, 10),
-        author: options.author,
-        task: options.task,
-        license: options.license,
-        hasDoi: !!options.doi,
-        dataComplete: !!options.complete,
-        recent: options.recent ? Number.parseInt(options.recent, 10) || 30 : undefined,
-        facets,
-        includeUnknown: !!options.includeUnknown,
-      });
-      spinner.stop();
+    const response = read.api?.answer ?? null;
+    const results = response?.results ?? [];
+    const apiLabel = read.api === null ? "" : backendLabel(read.api.backend);
+    const matches = read.others.map(({ entries }) =>
+      entries.filter((entry) => matchesQuery(entry, query)),
+    );
+    const counts = matches.map(({ length }) => length);
+    const matched = read.others.flatMap(({ backend }, at) =>
+      (matches[at] ?? []).map(({ id, name }) => ({ id, name, ...rowSource(backend) })),
+    );
 
-      if (options.json) {
-        await writeJson(response, 2);
-        triggerOpportunisticRefresh();
-        return;
-      }
+    if (options.json) {
+      await writeUntrustedJson(
+        {
+          ...(response ?? { count: null }),
+          results: [...withSource(read.api, results), ...matched],
+          backends: backendSummaries(read, results.length, counts),
+        },
+        2,
+      );
+      reportCatalogRead(read, searchCommand);
+      refreshAfter(read);
+      return;
+    }
 
-      // Surface backend degradation (#1145 review I1: a count-query failure
-      // falls back to a page-derived lower bound rather than 500ing), same
-      // vocabulary and treatment as the list command's `response.warning`.
-      if (response.warning) {
-        console.log(theme.warn(`\n⚠ ${response.warning}`));
-      }
+    // Surface backend degradation (#1145 review I1: a count-query failure
+    // falls back to a page-derived lower bound rather than 500ing), same
+    // vocabulary and treatment as the list command's `response.warning`.
+    if (response?.warning) {
+      console.log(theme.warn(`\n⚠ ${shownText(response.warning)}`));
+    }
 
-      if (response.modality_boost?.length) {
-        console.log(theme.muted(`\nListing ${response.modality_boost.join(", ")} datasets first.`));
-      }
-
-      // A word no dataset contains was replaced by a catalog word one typo away
-      // (backend search-spelling.ts). Say what was searched, so a wrong guess
-      // is visible rather than a mystery.
-      if (response.corrected_query) {
-        console.log(
-          theme.muted(`\nShowing results for "${response.corrected_query}" instead of "${query}".`),
-        );
-      }
-
-      // Epic #1144 phase 4 (#1148), D5: same stderr-only, count-gated,
-      // always-attributed note as the list command.
-      if (response.excluded_unknown !== undefined && response.excluded_unknown > 0) {
-        console.error(
-          theme.muted(
-            formatExcludedUnknownNote(
-              response.excluded_unknown,
-              response.excluded_unknown_by_facet ?? {},
-            ),
-          ),
-        );
-      }
-
-      if (response.results.length === 0) {
-        console.log();
-        console.log(theme.warn("No datasets match your search."));
-        console.log(
-          theme.muted("Try different search terms or use 'nemar dataset list' for browsing."),
-        );
-        if (options.modality) console.log(theme.muted(MODALITY_VOCABULARY_NOTE));
-        triggerOpportunisticRefresh();
-        return;
-      }
-
-      console.log();
+    if (response?.modality_boost?.length) {
       console.log(
-        theme.label(
-          `Search results for "${query}" (${response.results.length} found, ${response.method}):`,
+        theme.muted(
+          `\nListing ${response.modality_boost.map(shownText).join(", ")} datasets first.`,
         ),
       );
+    }
+
+    // A word no dataset contains was replaced by a catalog word one typo away
+    // (backend search-spelling.ts). Say what was searched, so a wrong guess
+    // is visible rather than a mystery.
+    if (response?.corrected_query) {
+      console.log(
+        theme.muted(
+          `\nShowing results for "${shownText(response.corrected_query)}" instead of "${query}".`,
+        ),
+      );
+    }
+
+    // Epic #1144 phase 4 (#1148), D5: same stderr-only, count-gated,
+    // always-attributed note as the list command.
+    if (response?.excluded_unknown !== undefined && response.excluded_unknown > 0) {
+      console.error(
+        theme.muted(
+          formatExcludedUnknownNote(
+            response.excluded_unknown,
+            response.excluded_unknown_by_facet ?? {},
+          ),
+        ),
+      );
+    }
+
+    const rows: SearchRow[] = [
+      ...results.map((result) => ({
+        ...result,
+        id: shownText(result.id),
+        name: shownName(result.name),
+        participants: shownCount(result.participants),
+        modalities: shownText(result.modalities),
+        backend: apiLabel,
+      })),
+      ...matched.map((match) => ({ ...match, name: shownName(match.name) })),
+    ];
+    if (rows.length > 0) {
+      const others = countsByBackend(read, counts);
+      const found = [
+        ...(response === null
+          ? []
+          : [
+              others.length === 0
+                ? `${results.length} found, ${response.method}`
+                : `${results.length} on ${apiLabel}, ${response.method}`,
+            ]),
+        ...(others.length === 0 ? [] : [`${others.join(", ")}, by id and name`]),
+      ];
       console.log();
-
-      // Terminal-capability probe: never throws, never yields a degenerate
-      // width (#1150 D4/D7). `process.stdout.columns` is `undefined` for
-      // piped/non-TTY stdout -- the common case for a scripted invocation --
-      // in which case the table lays out for SEARCH_DEFAULT_COLUMNS (80).
-      let columns = SEARCH_DEFAULT_COLUMNS;
-      try {
-        const raw = process.stdout.columns;
-        if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
-          columns = Math.floor(raw);
-        }
-      } catch {
-        columns = SEARCH_DEFAULT_COLUMNS;
-      }
-
-      try {
-        for (const line of renderSearchResultLines(response.results, columns, {
-          snippets: searchVerboseRequested(),
-        })) {
-          console.log(line);
-        }
-      } catch (renderErr) {
-        // Presentation must never fail a command that already has its data
-        // (#1150 D7): the search succeeded and `response.results` is real:
-        // a bug in the table renderer degrades to the simplest possible
-        // listing, not to "Search failed".
-        if (process.env.VERBOSE) {
-          console.error(
-            theme.muted(
-              `[search] table rendering failed, falling back to a plain list: ${
-                renderErr instanceof Error ? renderErr.message : String(renderErr)
-              }`,
-            ),
-          );
-        }
-        for (const result of response.results) {
-          console.log(`${result.id}  ${result.name}`);
-        }
-      }
-
+      console.log(theme.label(`Search results for "${query}" (${found.join("; ")}):`));
+      console.log();
+      printSearchRows(rows);
       console.log();
       console.log(theme.muted("For details: nemar dataset status <dataset-id>"));
-      triggerOpportunisticRefresh();
-    } catch (error) {
-      spinner.fail("Search failed");
-      if (error instanceof ApiError) {
-        console.log(chalk.red(`  ${error.message}`));
-      } else {
-        console.log(chalk.red(`  ${(error as Error).message}`));
-      }
-      process.exit(1);
+    } else if (read.errors.length === 0) {
+      console.log();
+      console.log(theme.warn("No datasets match your search."));
+      console.log(
+        theme.muted("Try different search terms or use 'nemar dataset list' for browsing."),
+      );
+      if (options.modality) console.log(theme.muted(MODALITY_VOCABULARY_NOTE));
     }
+    reportCatalogRead(read, searchCommand);
+    refreshAfter(read);
   });
+
+/** Prints the search table for the terminal's width, or a plain listing if the table fails. */
+function printSearchRows(rows: readonly SearchRow[]): void {
+  // Terminal-capability probe: never throws, never yields a degenerate
+  // width (#1150 D4/D7). `process.stdout.columns` is `undefined` for
+  // piped/non-TTY stdout -- the common case for a scripted invocation --
+  // in which case the table lays out for SEARCH_DEFAULT_COLUMNS (80).
+  let columns = SEARCH_DEFAULT_COLUMNS;
+  try {
+    const raw = process.stdout.columns;
+    if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+      columns = Math.floor(raw);
+    }
+  } catch {
+    columns = SEARCH_DEFAULT_COLUMNS;
+  }
+
+  try {
+    const options = { snippets: searchVerboseRequested() };
+    for (const line of renderSearchResultLines(rows, columns, options)) console.log(line);
+  } catch (renderErr) {
+    // Presentation must never fail a command that already has its data
+    // (#1150 D7): the search succeeded and `rows` is real: a bug in the
+    // table renderer degrades to the simplest possible listing, not to
+    // "Search failed".
+    if (process.env.VERBOSE) {
+      console.error(
+        theme.muted(
+          `[search] table rendering failed, falling back to a plain list: ${
+            renderErr instanceof Error ? renderErr.message : String(renderErr)
+          }`,
+        ),
+      );
+    }
+    for (const { id, name, backend } of rows) console.log(`${id}  ${backend}  ${name}`);
+  }
+}
 
 // Release command - create a version bump PR
 datasetCommand
@@ -7356,9 +7716,10 @@ function renderAnonymityVerdict(info: {
     for (const finding of findings) {
       if (typeof finding !== "object" || finding === null) continue;
       const f = finding as { check?: unknown; file?: unknown; detail?: unknown };
-      const where = typeof f.file === "string" ? ` ${chalk.dim(f.file)}` : "";
-      console.log(`               - ${String(f.check ?? "unknown")}${where}`);
-      if (typeof f.detail === "string") console.log(chalk.dim(`                 ${f.detail}`));
+      const where = typeof f.file === "string" ? ` ${chalk.dim(shownText(f.file))}` : "";
+      console.log(`               - ${shownText(f.check) || "unknown"}${where}`);
+      if (typeof f.detail === "string")
+        console.log(chalk.dim(`                 ${shownText(f.detail)}`));
     }
   } else if (info.anonymity_status === "unverifiable") {
     console.log(`  Blind check: ${chalk.yellow("could not be completed")}${checked}`);
@@ -7367,7 +7728,7 @@ function renderAnonymityVerdict(info: {
   }
 
   if (unchecked.length > 0) {
-    console.log(chalk.dim(`               Not checked: ${unchecked.join(", ")}`));
+    console.log(chalk.dim(`               Not checked: ${unchecked.map(shownText).join(", ")}`));
   }
 }
 

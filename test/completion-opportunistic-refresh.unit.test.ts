@@ -120,7 +120,10 @@ describe("verification case 7: opportunistic refresh never blocks or breaks a co
 
         expect(withFailure.exitCode).toBe(baseline.exitCode);
         expect(withFailure.exitCode).toBe(0);
-        expect(withFailure.stdout).toBe(baseline.stdout);
+        // `backends` names the API's origin, and each stand-in has a port of its own.
+        expect(withFailure.stdout.replaceAll(failingServer.url, healthyServer.url)).toBe(
+          baseline.stdout,
+        );
       } finally {
         healthyServer.stop();
         failingServer.stop();
@@ -136,7 +139,10 @@ describe("verification case 7: opportunistic refresh never blocks or breaks a co
 
         expect(withFailure.exitCode).toBe(baseline.exitCode);
         expect(withFailure.exitCode).toBe(0);
-        expect(withFailure.stdout).toBe(baseline.stdout);
+        // `backends` names the API's origin, and each stand-in has a port of its own.
+        expect(withFailure.stdout.replaceAll(failingServer.url, healthyServer.url)).toBe(
+          baseline.stdout,
+        );
       } finally {
         healthyServer.stop();
         failingServer.stop();

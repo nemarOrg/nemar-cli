@@ -797,9 +797,10 @@ describe("CLI Dataset Status", () => {
     async () => {
       // See the download case above: an id that CANNOT be allocated, not one
       // that was unlikely to be.
-      const { stdout, exitCode } = await runCli(["dataset", "status", ABSENT_DATASET_ID]);
+      const { stderr, exitCode } = await runCli(["dataset", "status", ABSENT_DATASET_ID]);
 
-      expect(stdout).toContain("not found");
+      expect(exitCode).toBe(1);
+      expect(stderr).toContain(`${ABSENT_DATASET_ID}, or your account may not read it`);
     },
   );
 
@@ -851,9 +852,10 @@ describe("CLI Dataset Status", () => {
   test.skipIf(LIVE_TARGET_BLOCKED)(
     "nemar dataset view with non-existent dataset behaves like status",
     async () => {
-      const { stdout, exitCode } = await runCli(["dataset", "view", ABSENT_DATASET_ID]);
+      const { stderr, exitCode } = await runCli(["dataset", "view", ABSENT_DATASET_ID]);
 
-      expect(stdout).toContain("not found");
+      expect(exitCode).toBe(1);
+      expect(stderr).toContain(`${ABSENT_DATASET_ID}, or your account may not read it`);
     },
   );
 });
