@@ -310,7 +310,8 @@ describe("nemar dataset list", () => {
   test("another backend that pages by offset is asked from the entries read so far", async () => {
     const described = hostDescriptor() as { datasets: { list: object } };
     const paging = { style: "offset", param: "offset", limit: { param: "limit", max: 2 } };
-    const all = [...HOST_ROWS, { id: "hb000003", name: "Third" }, { id: "hb000004", name: "4" }];
+    const more = ["hb000003", "hb000004", "hb000005"].map((id) => ({ id, name: "More" }));
+    const all = [...HOST_ROWS, ...more];
     const asked: string[] = [];
     const host = dataHost({
       descriptor: hostDescriptor({
@@ -324,8 +325,10 @@ describe("nemar dataset list", () => {
     });
     const run = await dataset(["list"], [host]);
     expect(run.code).toBe(0);
-    expect(rows(run)).toEqual([...ALL_ROWS, "hb000003 host-b", "hb000004 host-b"]);
-    expect(asked).toEqual(["?limit=2", "?limit=2&offset=2", "?limit=2&offset=4"]);
+    expect(rows(run)).toEqual([...ALL_ROWS, ...more.map(({ id }) => `${id} host-b`)]);
+    expect(asked).toEqual(
+      ["", "&offset=2", "&offset=4", "&offset=5"].map((next) => `?limit=2${next}`),
+    );
   });
 
   test("the API's list does not wait for a data host's descriptor", async () => {
