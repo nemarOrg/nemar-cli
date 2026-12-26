@@ -303,6 +303,19 @@ describe.skipIf(!CAN_RUN)("dataset clone and dataset get around a data host", ()
         );
       });
 
+      test("an API that takes no key is no reason to sign in", async () => {
+        const own = await fetch(`${api.origin}${BACKEND_DESCRIPTOR_PATH}`);
+        const described = (await own.json()) as Record<string, unknown>;
+        api.descriptor = { ...described, auth: { methods: ["session"] } };
+        const result = await clone([API_ID], signedOut);
+        expect(result.code).toBe(1);
+        expect(result.out).toContain(
+          `No backend holds ${API_ID}, or your account may not read it. Asked: nemar (${api.origin}).`,
+        );
+        expect(result.out).not.toContain("sign in");
+        expect(result.out).not.toContain("auth login");
+      });
+
       test("a 401 says that no credential was sent", async () => {
         api.items.set(API_ID, () => Response.json({ error: "no" }, { status: 401 }));
         const result = await clone([API_ID], signedOut);
@@ -677,7 +690,7 @@ describe.skipIf(!CAN_RUN)("dataset clone and dataset get around a data host", ()
         const other = await clone([DATASET]);
         expect(other.code).toBe(1);
         expect(other.out).toContain(
-          `Error: The NEMAR API does not have ${DATASET}; other backends were not checked.`,
+          `Error: The NEMAR API does not have ${DATASET}, or your account may not read it; other backends were not checked.`,
         );
         expect(other.out).toContain(
           `The backend nemar at ${api.origin} is unavailable: it has no descriptor (status 404).`,
@@ -736,7 +749,12 @@ describe.skipIf(!CAN_RUN)("dataset clone and dataset get around a data host", ()
           target.items.set(API_ID, () => known({ github_repo: "someone/else" }));
           for (const [answer, words] of [
             [() => known({ padding: "x".repeat(17 * 1024 * 1024) }), "longer than 16777216 bytes"],
-            [() => new Promise<Response>(() => {}), "Could not connect"],
+            [() => new Promise<Response>(() => {}), "(it did not answer in time)"],
+            // The head of an answer comes, and its body never does.
+            [
+              () => new Response(new ReadableStream({ pull: () => {} })),
+              "(it did not answer in time)",
+            ],
             [
               () => Response.redirect(`${target.origin}/datasets/${API_ID}`),
               "answered status 302.",
@@ -821,18 +839,49 @@ describe.skipIf(!CAN_RUN)("dataset clone and dataset get around a data host", ()
         expect(answers).toBe(1);
       });
 
+      test("a 200 that is not JSON is said to be that, with a descriptor and without", async () => {
+        for (const [descriptor, first] of [
+          [null, undefined],
+          [undefined, undefined],
+          // Asked again through the API client, which reads the second answer.
+          [undefined, 429],
+        ] as const) {
+          let answers = 0;
+          api.descriptor = descriptor;
+          api.items.set(API_ID, () => {
+            answers += 1;
+            return first !== undefined && answers === 1
+              ? new Response("", { status: first, headers: { "Retry-After": "0" } })
+              : new Response("<html>");
+          });
+          const result = await clone([API_ID]);
+          expect(result.code).toBe(1);
+          expect(result.out).toContain(
+            `Error: The backend nemar at ${api.origin} gave no usable answer (it is not JSON).`,
+          );
+          expect(answers).toBe(first === undefined ? 1 : 2);
+        }
+      });
+
       test("an API in maintenance is reported as that, without a wait", async () => {
         const closed = () =>
           Response.json(
-            { mode: "full", message: "NEMAR is closed for repairs." },
+            {
+              mode: "full",
+              message: "NEMAR is \u001b[2Jclosed for\u202e repairs.",
+              eta: "at \u009b2Jnoon",
+            },
             { status: 503, headers: { "Retry-After": "3600" } },
           );
         api.descriptor = closed;
         api.items.set(API_ID, closed);
         const result = await clone([API_ID]);
         expect(result.code).toBe(1);
-        expect(result.out).toContain("[MAINTENANCE] NEMAR is closed for repairs.");
-        expect(result.out).toContain("answered status 503: NEMAR is closed for repairs.");
+        expect(result.out).toContain("[MAINTENANCE] NEMAR is [2Jclosed for repairs.");
+        expect(result.out).toContain("eta:  at 2Jnoon");
+        expect(result.out).toContain("answered status 503: NEMAR is [2Jclosed for repairs.");
+        expect(result.out).not.toMatch(/[\u009b\u202e]/);
+        expect(result.out).not.toContain("\u001b[2J");
         expect(api.paths).toEqual([BACKEND_DESCRIPTOR_PATH, `/datasets/${API_ID}`]);
       });
 

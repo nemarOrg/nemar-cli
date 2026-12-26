@@ -367,14 +367,26 @@ async function readBackend(base: BackendBase, options: DataHostOptions): Promise
   return backend;
 }
 
-/** The stop for a name that more than one backend goes by: a person who gives it could mean each. */
+/**
+ * The stop for a name that more than one backend goes by. A person who gives it could mean each of
+ * two data hosts, so it means neither; the NEMAR API keeps its own name, whoever else takes it
+ * ({@link selectBackend}).
+ */
 function sharedName(name: string, backends: readonly Backend[]): BackendError {
   const two = backends.length === 2;
   const origins = backends.map(({ origin }) => origin).join(two ? " and " : ", ");
-  return new BackendError(
-    `${two ? "Two" : backends.length} backends are called ${name}, ${origins}, so this CLI uses ${two ? "neither" : "none"} by that name.`,
-    ["Give --backend one of the origins instead."],
-  );
+  const clash = `${two ? "Two" : backends.length} backends are called ${name}, ${origins}`;
+  const api = backends.find((backend) => backend.api);
+  if (api === undefined) {
+    return new BackendError(
+      `${clash}, so this CLI uses ${two ? "neither" : "none"} by that name.`,
+      ["Give --backend one of the origins instead."],
+    );
+  }
+  const others = backends.filter((backend) => backend !== api).map(({ origin }) => origin);
+  return new BackendError(`${clash}; the name means the NEMAR API at ${api.origin}.`, [
+    `Give --backend the origin to reach the other: ${others.join(", ")}.`,
+  ]);
 }
 
 /** One stop for each name that several of `backends` go by, for a command that shows them all. */
@@ -625,13 +637,23 @@ function apiRefusal(
     const signIn = `If your account may read it,${others ? " or it is on a data host," : ""} sign in: run 'nemar auth login'.`;
     return new BackendError(
       others
-        ? `The NEMAR API does not have ${id}; other backends were not checked.`
+        ? `The NEMAR API does not have ${id}, or your account may not read it; other backends were not checked.`
         : `${labelAndOrigin(api)} does not have ${id}, or your account may not read it.`,
       [...why, ...askAnother, ...(isAuthenticated() || !apiTakesKey(api) ? [] : [signIn])],
     );
   }
-  if (status === 0) {
-    return new BackendError(noUsableAnswer(api, plain(message)), [...why, ...askAnother]);
+  // No answer, or one that says nothing: the API client words a 2xx that is not JSON as a refusal.
+  const silent = error.cause instanceof Error && error.cause.name === "TimeoutError";
+  const unusable =
+    status === 0
+      ? silent
+        ? "it did not answer in time"
+        : plain(message)
+      : status >= 200 && status < 300
+        ? "it is not JSON"
+        : null;
+  if (unusable !== null) {
+    return new BackendError(noUsableAnswer(api, unusable), [...why, ...askAnother]);
   }
   const body = error instanceof MaintenanceError ? { message } : (error.rawBody ?? null);
   const refusal = refusedAnswer(

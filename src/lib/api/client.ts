@@ -299,9 +299,12 @@ export async function request<T>(
           attempt,
         });
       }
-      throw new ApiError(0, `Network error: Could not connect to ${getApiUrl()}`, {
+      const unreachable = new ApiError(0, `Network error: Could not connect to ${getApiUrl()}`, {
         originalError: fetchError instanceof Error ? fetchError.message : String(fetchError),
       });
+      // For a caller that tells its own `timeoutMs` from a network that failed.
+      unreachable.cause = fetchError;
+      throw unreachable;
     }
 
     // Read the body as text once (a Response body can only be consumed once)
@@ -342,10 +345,12 @@ export async function request<T>(
       // reading the error, not lost.
       const message =
         readError instanceof BodyTooLongError ? readError.message : "Failed to read response body";
-      throw new ApiError(0, message, {
+      const unread = new ApiError(0, message, {
         httpStatus: response.status,
         originalError: readError instanceof Error ? readError.message : String(readError),
       });
+      unread.cause = readError;
+      throw unread;
     }
     const retryWaitSeconds =
       retryTransient && attempt <= TRANSIENT_RETRY_AFTER_MAX_RETRIES

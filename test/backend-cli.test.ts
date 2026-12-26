@@ -358,16 +358,24 @@ describe("nemar backend list", () => {
     expect(run.out).not.toContain("s3cret");
   });
 
-  test("a data host cannot take the API's name, even while the API gives none", async () => {
+  test("a data host cannot take the API's name, which goes on meaning the API", async () => {
     const host = dataHost(hostDescriptor({ name: "nemar" }));
     for (const answer of [undefined, null]) {
       api.descriptor = answer;
       const run = await backend(["list"], [host]);
       expect(run.code).toBe(1);
       expect(run.stderr).toContain(
-        `Two backends are called nemar, ${api.origin} and ${host.origin}`,
+        `Two backends are called nemar, ${api.origin} and ${host.origin}; the name means the NEMAR API at ${api.origin}.`,
       );
+      expect(run.stderr).toContain(`Give --backend the origin to reach the other: ${host.origin}.`);
+      expect(run.stderr).not.toContain("neither");
     }
+    // What the message says is what the name does.
+    api.descriptor = undefined;
+    const shown = await backend(["show", "nemar"], [host]);
+    expect(shown.stdout).toMatch(new RegExp(`^Origin +${api.origin}$`, "m"));
+    const other = await backend(["show", host.origin], [host]);
+    expect(other.stdout).toMatch(new RegExp(`^Origin +${host.origin}$`, "m"));
   });
 
   test("a refused NEMAR_DATA_HOSTS entry is reported, and standard output stays JSON", async () => {
