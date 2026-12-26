@@ -24,6 +24,7 @@ import {
   derivativeRecordsPrefixOf,
   jobProductOf,
   productListRef,
+  readStoreObject,
 } from "./compute-product-location.js";
 import { OUTPUTS_BODY_CEILING_BYTES } from "./compute-records.js";
 
@@ -71,23 +72,22 @@ export async function writeProductList(
 
 /**
  * The list kept for a row, or null when there is none whose bytes have the digest D1 holds for the row and its job
- * (`sha256`): missing, cut or changed. A bucket that cannot be read throws.
+ * (`sha256`): missing, cut, changed or over 64 MiB. A bucket that cannot be read throws.
  */
 export async function readProductList(
   records: R2Bucket,
   row: LocatedDerivative,
   sha256: string,
 ): Promise<KeptProduct | null> {
-  const object = await records.get(productListRef(row).key);
-  if (object === null) return null;
-  if (object.size > OUTPUTS_BODY_CEILING_BYTES) {
-    await object.body?.cancel().catch(() => undefined);
-    return null;
-  }
-  const bytes = new Uint8Array(await object.arrayBuffer());
-  if (createHash("sha256").update(bytes).digest("hex") !== sha256) return null;
+  const read = await readStoreObject(
+    { COMPUTE_RECORDS: records },
+    productListRef(row),
+    OUTPUTS_BODY_CEILING_BYTES,
+  );
+  if (read.kind !== "ok") return null;
+  if (createHash("sha256").update(read.bytes).digest("hex") !== sha256) return null;
   // From here on these are the very bytes `productListText` made for this job.
-  const list = JSON.parse(new TextDecoder().decode(bytes)) as {
+  const list = JSON.parse(new TextDecoder().decode(read.bytes)) as {
     files: { path: string; size: number; sha256: string }[];
   };
   return {
