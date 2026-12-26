@@ -1,5 +1,5 @@
 /**
- * The conformance suite of the backend contract, `nemar-backend` 1.0.0 (ADR 0197): does a backend do
+ * The conformance suite of the backend contract, `nemar-backend` 1.1.0 (ADR 0197): does a backend do
  * what its descriptor says? {@link runBackendConformance} asks the backend through the `fetch` it is
  * given and answers one {@link CaseResult} for each case, so the same suite runs in a backend's own
  * tests, in process, and against a live origin. README.md beside this file lists the cases.
@@ -28,14 +28,20 @@
  */
 
 import {
+  BACKEND_ACCESS_ID_MAX,
   BACKEND_API_VERSION_HEADER,
   BACKEND_CONTRACT_VERSION,
   BACKEND_DESCRIPTOR_MAX_BYTES,
   BACKEND_DESCRIPTOR_PATH,
+  BACKEND_GRANT_KINDS,
+  BACKEND_GRANT_PERMISSIONS,
+  BACKEND_GROUP_ROLES,
   BACKEND_LIST_PAGES_MAX,
   type BackendCapability,
   type BackendCatalogPage,
   type BackendDescriptor,
+  type BackendGroup,
+  type BackendGroupSummary,
   type BackendPath,
   type BackendRouteName,
   type BackendRouteValues,
@@ -44,7 +50,13 @@ import {
   expandBackendRoute,
   matchesDatasetId,
   parseBackendDescriptor,
+  readCatalogItem,
   readCatalogListPage,
+  readErrorCode,
+  readGrantList,
+  readGroup,
+  readGroupList,
+  readTeam,
   resolveJsonPointer,
 } from "../backend";
 
@@ -219,6 +231,10 @@ interface Run {
   entries?: readonly ManifestEntry[];
   /** The manifest of `target.restricted`, when it is another dataset, as its reader is given it. */
   restrictedEntries?: Promise<readonly ManifestEntry[]>;
+  /** The groups of `target.credential`'s account, at least one. */
+  groups?: readonly BackendGroupSummary[];
+  /** The first of them, as its own route answers it. */
+  group?: BackendGroup;
 }
 
 /** `value`, or the end of a case that cannot go on because the case `id` did not pass. */
@@ -739,12 +755,12 @@ type ReadPage = Extract<BackendCatalogPage, { readonly ok: true }>;
 /** One page of the list as the contract's own function reads it, or the end of the case. */
 function pageOf(
   descriptor: BackendDescriptor,
-  answer: Answer,
+  document: unknown,
   what: string,
   readBefore: number,
   limit?: number,
 ): ReadPage {
-  const page = readCatalogListPage(descriptor, documentOf(answer, what), readBefore, limit);
+  const page = readCatalogListPage(descriptor, document, readBefore, limit);
   return page.ok ? page : fail(`datasets.list does not read the answer at ${what}: ${page.reason}`);
 }
 
@@ -753,7 +769,7 @@ async function catalogList(run: Run, descriptor: BackendDescriptor): Promise<str
   const url = addressOf(run, catalogListPath(descriptor), "catalog_list");
   const read = wholeDocument(ANSWER_MAX_BYTES);
   const answer = await askAsReader(run, "catalog_list", url, { read });
-  const page = pageOf(descriptor, answer, "catalog_list", 0);
+  const page = pageOf(descriptor, documentOf(answer, "catalog_list"), "catalog_list", 0);
   if (page.dropped > 0) {
     return fail(`datasets.ids does not match ${page.dropped} of ${page.read} entries`);
   }
@@ -765,9 +781,10 @@ async function catalogPaging(run: Run, descriptor: BackendDescriptor): Promise<s
   const paging = descriptor.datasets.list?.paging;
   const read = wholeDocument(ANSWER_MAX_BYTES);
   const firstUrl = addressOf(run, catalogListPath(descriptor, 1), "catalog_list");
+  const firstAnswer = await askAsReader(run, "the first page", firstUrl, { read });
   const first = pageOf(
     descriptor,
-    await askAsReader(run, "the first page", firstUrl, { read }),
+    documentOf(firstAnswer, "the first page"),
     "the first page",
     0,
     1,
@@ -777,9 +794,10 @@ async function catalogPaging(run: Run, descriptor: BackendDescriptor): Promise<s
   }
   if (first.next === null || first.read === 0) return skip("the list has one page");
   const nextUrl = addressOf(run, first.next, "catalog_list");
+  const nextAnswer = await askAsReader(run, "the next page", nextUrl, { read });
   const second = pageOf(
     descriptor,
-    await askAsReader(run, "the next page", nextUrl, { read }),
+    documentOf(nextAnswer, "the next page"),
     "the next page",
     first.read,
     1,
@@ -799,7 +817,13 @@ async function catalogItem(run: Run, descriptor: BackendDescriptor): Promise<str
   const url = routeAddress(run, descriptor, "catalog_item", { id: run.target.dataset });
   const read = wholeDocument(ANSWER_MAX_BYTES);
   const answer = await askAsReader(run, "catalog_item", url, { read });
-  run.item = { document: documentOf(answer, "catalog_item") };
+  const document = documentOf(answer, "catalog_item");
+  const dataset = readCatalogItem(descriptor, document);
+  if (dataset === null) {
+    return fail("200 at catalog_item, but no id and name of a list's entry are in its dataset");
+  }
+  if (dataset.id !== run.target.dataset) return fail("200 at catalog_item, about another dataset");
+  run.item = { document };
   return "200";
 }
 
@@ -1247,6 +1271,131 @@ async function objectUnknown(run: Run, descriptor: BackendDescriptor): Promise<s
 }
 
 // ---------------------------------------------------------------------------------------------------
+// groups and grants
+// ---------------------------------------------------------------------------------------------------
+
+/** What a client reads of a 200 of a group or grant route, or the end of the case. */
+function readAccess<T>(answer: Answer, what: string, read: (document: unknown) => T | null): T {
+  const document = documentOf(answer, what);
+  return read(document) ?? fail(`200 at ${what}, but a client cannot read the answer`);
+}
+
+/** Ends the case for a word that the contract does not name, which a client would show as it came. */
+function expectWords(given: readonly string[], known: readonly string[], what: string): void {
+  const unknown = new Set(given.filter((word) => !known.includes(word)).map(printable));
+  if (unknown.size === 0) return;
+  fail(`not in contract version ${BACKEND_CONTRACT_VERSION}: ${what} ${listOfNames([...unknown])}`);
+}
+
+/** One request as the reader, who must be given: these routes show nothing to a caller with no account. */
+async function askForAccess(run: Run, what: string, url: URL): Promise<Answer> {
+  const { credential } = run.target;
+  if (credential === undefined) return skip("needs a credential");
+  return ask(run, what, url, { credential, read: anyBody });
+}
+
+/** An error of these routes: its status, and the code that a client prints. */
+function expectCode(answer: Answer, status: number, what: string): string {
+  expectStatus(answer, status, what);
+  let code: string | null = null;
+  try {
+    code = readErrorCode(JSON.parse(textOf(answer.bytes) ?? ""));
+  } catch {
+    // No JSON holds no code, which is said below.
+  }
+  return code === null ? fail(`${status} at ${what} without an error code`) : String(status);
+}
+
+async function groupsList(run: Run, descriptor: BackendDescriptor): Promise<string> {
+  const url = routeAddress(run, descriptor, "group_list", {});
+  const { groups } = readAccess(
+    await askForAccess(run, "group_list", url),
+    "group_list",
+    readGroupList,
+  );
+  expectWords(
+    groups.map(({ role }) => role),
+    BACKEND_GROUP_ROLES,
+    "role",
+  );
+  if (groups.length === 0) return skip("the reader is in no group");
+  run.groups = groups;
+  return `200, ${groups.length} groups`;
+}
+
+async function groupsItem(run: Run, descriptor: BackendDescriptor): Promise<string> {
+  const [first] = needs(run.groups, "groups.list");
+  if (first === undefined) return skip("needs groups.list");
+  const url = routeAddress(run, descriptor, "group_item", { group: first.id });
+  const group = readAccess(await askForAccess(run, "group_item", url), "group_item", readGroup);
+  if (group.id !== first.id) return fail("200 at group_item, about another group");
+  expectWords(
+    group.members.map(({ role }) => role),
+    BACKEND_GROUP_ROLES,
+    "role",
+  );
+  // The reader is one of its members, and the list says what they are in it.
+  if (!group.members.some(({ role }) => role === first.role)) {
+    return fail("200 at group_item, and no member has the role that group_list gives the reader");
+  }
+  run.group = group;
+  return `200, ${group.members.length} members and ${group.teams.length} teams`;
+}
+
+async function groupsTeam(run: Run, descriptor: BackendDescriptor): Promise<string> {
+  const group = needs(run.group, "groups.item");
+  const [first] = group.teams;
+  if (first === undefined) return skip("the reader's first group has no team");
+  const url = routeAddress(run, descriptor, "team_item", { group: group.id, team: first.id });
+  const team = readAccess(await askForAccess(run, "team_item", url), "team_item", readTeam);
+  return team.id === first.id
+    ? `200, ${team.memberIds.length} people`
+    : fail("200 at team_item, about another team");
+}
+
+async function groupsUnknown(run: Run, descriptor: BackendDescriptor): Promise<string> {
+  const url = routeAddress(run, descriptor, "group_item", { group: BACKEND_ACCESS_ID_MAX });
+  const what = "group_item of a group that is not there";
+  return expectCode(await askForAccess(run, what, url), 404, what);
+}
+
+async function groupsNoCredential(run: Run, descriptor: BackendDescriptor): Promise<string> {
+  // A route that refuses everybody would do it too.
+  needs(run.groups, "groups.list");
+  const what = "group_list without a credential";
+  const url = routeAddress(run, descriptor, "group_list", {});
+  return expectCode(await ask(run, what, url, { read: anyBody }), 401, what);
+}
+
+async function grantsList(run: Run, descriptor: BackendDescriptor): Promise<string> {
+  const url = routeAddress(run, descriptor, "grant_list", { id: run.target.dataset });
+  const answer = await askForAccess(run, "grant_list", url);
+  if (answer.status === 403) {
+    return skip("403 at grant_list: needs the credential of an account that may read the grants");
+  }
+  const { grants } = readAccess(answer, "grant_list", readGrantList);
+  expectWords(
+    grants.map(({ kind }) => kind),
+    BACKEND_GRANT_KINDS,
+    "kind",
+  );
+  expectWords(
+    grants.map(({ permission }) => permission),
+    BACKEND_GRANT_PERMISSIONS,
+    "permission",
+  );
+  return grants.length === 0
+    ? skip("the list has no entry to read")
+    : `200, ${grants.length} entries`;
+}
+
+async function grantsUnknown(run: Run, descriptor: BackendDescriptor): Promise<string> {
+  const url = routeAddress(run, descriptor, "grant_list", { id: run.target.unknown });
+  const what = "grant_list of unknown";
+  return expectCode(await askForAccess(run, what, url), 404, what);
+}
+
+// ---------------------------------------------------------------------------------------------------
 // errors: "not here" and "not yours" are one answer
 // ---------------------------------------------------------------------------------------------------
 
@@ -1384,19 +1533,40 @@ const doorOf = (run: Run, what: string, addressFor: (id: string) => URL): Door =
   unknown: addressFor(run.target.unknown),
 });
 
+/** What the pages of one walk through a list said beside their entries, and how many entries it read. */
+interface Counted {
+  /** The largest number under each key that names a count. */
+  readonly counts: Map<string, number>;
+  read: number;
+}
+
+/** Notes the numbers at the top of a list answer whose key says that they count. */
+function noteCounts({ counts }: Counted, document: unknown): void {
+  if (!isObject(document)) return;
+  for (const [key, value] of Object.entries(document)) {
+    if (typeof value !== "number" || !/count|total/i.test(key)) continue;
+    counts.set(key, Math.max(value, counts.get(key) ?? value));
+  }
+}
+
+/** The first key whose number is above the entries that were read. */
+const overcount = ({ counts, read }: Counted): string | undefined =>
+  [...counts].find(([, count]) => count > read)?.[0];
+
 /**
  * Whether a caller's list holds `restricted`, page by page; or the status that refused them the list.
- * An outsider's pages may not hold it anywhere, in an entry or beside them.
+ * An outsider's pages may not hold it anywhere, in an entry or beside them. What the pages count is
+ * noted in `counted`.
  */
 async function listHolds(
   run: Run,
   descriptor: BackendDescriptor,
   { who, credential, refusals }: Outsider,
   isOutsider: boolean,
+  counted: Counted = { counts: new Map(), read: 0 },
 ): Promise<boolean | number> {
   const what = `catalog_list with ${who}`;
   const asked = new Set<BackendPath>();
-  let readBefore = 0;
   for (let path = catalogListPath(descriptor); path !== null; ) {
     if (asked.has(path)) return fail(`${what} leads back to a page it has shown`);
     if (asked.size === BACKEND_LIST_PAGES_MAX) {
@@ -1407,15 +1577,39 @@ async function listHolds(
     const answer = await ask(run, what, url, { credential, read: anyBody });
     if (isOutsider) expectSilence(run, what, answer);
     if (refusals.includes(answer.status)) return answer.status;
-    const page = pageOf(descriptor, answer, what, readBefore);
+    const document = documentOf(answer, what);
+    noteCounts(counted, document);
+    const page = pageOf(descriptor, document, what, counted.read);
     if (page.entries.some(({ id }) => id === restrictedId(run))) return true;
     if (isOutsider && page.dropped > 0) {
       return fail(`datasets.ids does not match ${page.dropped} entries of ${what}`);
     }
-    readBefore += page.read;
+    counted.read += page.read;
     path = page.next;
   }
   return false;
+}
+
+/**
+ * One walk through an outsider's list, as {@link listHolds} answers it, and the key of a number that
+ * counts more than the walk read. The shortest page there is comes first, which a server may make in
+ * another way than the longest.
+ */
+async function walkAsOutsider(
+  run: Run,
+  descriptor: BackendDescriptor,
+  outsider: Outsider,
+): Promise<{ readonly holds: boolean | number; readonly over: string | undefined }> {
+  const { who, credential } = outsider;
+  const what = `catalog_list with ${who}`;
+  const counted: Counted = { counts: new Map(), read: 0 };
+  const shortest = addressOf(run, catalogListPath(descriptor, 1), "catalog_list");
+  const answer = await ask(run, what, shortest, { credential, read: anyBody });
+  expectSilence(run, what, answer);
+  if (answer.status === 200) noteCounts(counted, documentOf(answer, what));
+  const holds = await listHolds(run, descriptor, outsider, true, counted);
+  // Only a walk that reached the end of the list knows how many entries there are.
+  return { holds, over: holds === false ? overcount(counted) : undefined };
 }
 
 async function errorsList(run: Run, descriptor: BackendDescriptor): Promise<string> {
@@ -1424,13 +1618,15 @@ async function errorsList(run: Run, descriptor: BackendDescriptor): Promise<stri
   const readerHolds = await listHolds(run, descriptor, reader, false);
   const said: string[] = [];
   for (const outsider of outsiders(known)) {
-    const { who, credential } = outsider;
-    // The shortest page there is too, which a server may make in another way than the longest.
-    const shortest = addressOf(run, catalogListPath(descriptor, 1), "catalog_list");
+    const { who } = outsider;
     const what = `catalog_list with ${who}`;
-    expectSilence(run, what, await ask(run, what, shortest, { credential, read: anyBody }));
-    const holds = await listHolds(run, descriptor, outsider, true);
+    let { holds, over } = await walkAsOutsider(run, descriptor, outsider);
+    // A list can change while it is read, so what counts too much is asked about once more.
+    if (over !== undefined) ({ holds, over } = await walkAsOutsider(run, descriptor, outsider));
     if (holds === true) return fail(`${what} holds restricted`);
+    if (over !== undefined) {
+      return fail(`${printable(over)} at ${what} is more than the entries of the whole list`);
+    }
     said.push(`${holds === false ? "not in the list of" : `${holds} to`} ${who}`);
   }
   return readerHolds === true
@@ -1580,6 +1776,36 @@ async function errorsGit(run: Run, descriptor: BackendDescriptor): Promise<strin
   return expectRefusals(run, known, [GET], smart, { ...older, isUnlisted: true });
 }
 
+async function errorsGrants(run: Run, descriptor: BackendDescriptor): Promise<string> {
+  const known = accounts(run, "api");
+  const door = doorOf(run, "grant_list", (id) =>
+    routeAddress(run, descriptor, "grant_list", { id }),
+  );
+  return expectRefusals(run, known, [GET, HEAD], door);
+}
+
+/**
+ * A group of the reader's that the other account is not in, by the other account's own list, asked as
+ * someone who may not read it. One that both are in would be everybody's here, and show nothing.
+ */
+async function errorsGroup(run: Run, descriptor: BackendDescriptor): Promise<string> {
+  const known = accounts(run, "api");
+  const groups = needs(run.groups, "groups.list");
+  const what = "group_list with another account";
+  const url = routeAddress(run, descriptor, "group_list", {});
+  const answer = await ask(run, what, url, { credential: known.stranger, read: anyBody });
+  // An account that is refused its own list is in no group that the list could say.
+  const theirs =
+    answer.status === 200 ? readAccess(answer, what, readGroupList).groups.map(({ id }) => id) : [];
+  const group = groups.find(({ id }) => !theirs.includes(id));
+  if (group === undefined) return skip("the other account is in every group of the reader's");
+  return expectRefusals(run, known, [GET, HEAD], {
+    what: "group_item",
+    here: routeAddress(run, descriptor, "group_item", { group: group.id }),
+    unknown: routeAddress(run, descriptor, "group_item", { group: BACKEND_ACCESS_ID_MAX }),
+  });
+}
+
 // ---------------------------------------------------------------------------------------------------
 // The suite
 // ---------------------------------------------------------------------------------------------------
@@ -1631,6 +1857,13 @@ const CASES: readonly Case[] = [
   { id: "git.no-push-anonymous", capability: "git", check: gitPush("anyone") },
   { id: "objects.range", capability: "objects", check: objectRange },
   { id: "objects.unknown", capability: "objects", check: objectUnknown },
+  { id: "groups.list", capability: "groups", check: groupsList },
+  { id: "groups.item", capability: "groups", check: groupsItem },
+  { id: "groups.team", capability: "groups", check: groupsTeam },
+  { id: "groups.unknown", capability: "groups", check: groupsUnknown },
+  { id: "groups.no-credential", capability: "groups", check: groupsNoCredential },
+  { id: "grants.list", capability: "grants", check: grantsList },
+  { id: "grants.unknown", capability: "grants", check: grantsUnknown },
   { id: "errors.list", capability: "catalog", check: errorsList },
   { id: "errors.item", capability: "catalog", check: errorsItem },
   { id: "errors.manifest", capability: "manifest", check: errorsManifest },
@@ -1639,6 +1872,8 @@ const CASES: readonly Case[] = [
   { id: "errors.object", capability: "objects", check: errorsObject },
   { id: "errors.file", capability: "manifest", when: hasFiles, check: errorsFile },
   { id: "errors.git", capability: "git", check: errorsGit },
+  { id: "errors.group", capability: "groups", check: errorsGroup },
+  { id: "errors.grants", capability: "grants", check: errorsGrants },
 ];
 
 /** Runs one case, or answers null when the descriptor does not declare what it asks about. */

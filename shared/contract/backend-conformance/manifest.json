@@ -1,9 +1,9 @@
 {
   "contract": "nemar-backend",
-  "contract_version": "1.0.0",
+  "contract_version": "1.1.0",
   "files": {
-    "README.md": "542b85c9ff8704f12df10a00dcdc1bbd799acb9a9db174bfd316e652f85d2c43",
-    "run.ts": "cb30b74020284ff6843ccd00a0afada14393ddf8f29a84bc58ba173c543173ce",
-    "../backend.ts": "44f4a4ac9044361c383a1af8b61056acaa6f56f9776f48b16a8730988c7a7d37"
+    "README.md": "287863816482615ad4e9790e9693a415c9a33501210b2b1c0492d4644311f162",
+    "run.ts": "6bb0b911943f2ffbf171fd2fe1bedcbe6ad92bc1423e6dd873315f677df048b7",
+    "../backend.ts": "bd8e2537899289c62cd46636e086c1af171489697adb16cb5ff677df83a36627"
   }
 }

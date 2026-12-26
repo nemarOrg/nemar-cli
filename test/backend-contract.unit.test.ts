@@ -1,12 +1,12 @@
 /**
- * The backend contract, `nemar-backend` 1.0.0 (ADR 0197), read as a client reads it.
+ * The backend contract, `nemar-backend` 1.1.0 (ADR 0197), read as a client reads it.
  *
  * ONE TABLE judges the parser and the JSON Schema together: each row is a descriptor that passes with
  * one change, what `parseBackendDescriptor` says of it, and what Ajv says of it by the schema a third
  * party validates with. The two agree on every row but those marked `schema:`, which are the three
  * differences the contract states (an unknown top-level key, an unknown word, and two query parameters
  * of one name). Then the functions that decide which backend to ask for an id, build a dataset's
- * current manifest address and follow the catalog list.
+ * current manifest address and follow the catalog list, and those that read a group and a grant.
  *
  * nemar-api's own descriptor, served by the real Worker, is `backend/test/backend-descriptor.test.ts`;
  * `host-b` here is a descriptor of the authenticated data host's shape (ADR 0114), under a neutral name.
@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020";
 import ts from "typescript";
 import {
+  BACKEND_ACCESS_ID_MAX,
   BACKEND_AUTH_METHODS,
   BACKEND_CAPABILITIES,
   BACKEND_CONTRACT_MAJOR,
@@ -34,7 +35,14 @@ import {
   expandBackendRoute,
   matchesDatasetId,
   parseBackendDescriptor,
+  readCatalogItem,
   readCatalogListPage,
+  readErrorCode,
+  readGrant,
+  readGrantList,
+  readGroup,
+  readGroupList,
+  readTeam,
   resolveJsonPointer,
   unsupportedContractSentence,
 } from "../shared/contract/backend";
@@ -45,10 +53,10 @@ const MODULE = join(import.meta.dir, "../shared/contract/backend.ts");
 /** A JSON object a test changes one part of. */
 type Json = Record<string, unknown>;
 
-/** A backend that serves everything on its own origin behind sign-in, its list paged by a cursor. */
-const HOST_B: Json = {
+/** The descriptor a backend of 1.0.0 gives: no groups and no grants, whose routes 1.1.0 brought. */
+const HOST_B_1_0: Json = {
   contract: BACKEND_CONTRACT_NAME,
-  contract_version: BACKEND_CONTRACT_VERSION,
+  contract_version: "1.0.0",
   name: "host-b",
   api_version: "2.4.0",
   openapi: { path: "/api/openapi.json", auth: "required" },
@@ -77,6 +85,28 @@ const HOST_B: Json = {
     files: "/f/{id}/{ref}/{path}",
   },
   agreements: [],
+};
+
+const GROUP_ROUTES: Json = {
+  group_list: "/api/groups",
+  group_item: "/api/groups/{group}",
+  group_invitations: "/api/groups/{group}/invitations",
+  group_teams: "/api/groups/{group}/teams",
+  team_item: "/api/groups/{group}/teams/{team}",
+  team_member: "/api/groups/{group}/teams/{team}/members/{user}",
+};
+const GRANT_ROUTES: Json = {
+  grant_list: "/api/datasets/{id}/grants",
+  grant_item: "/api/datasets/{id}/grants/{kind}/{principal}",
+};
+const CAPABILITIES = ["catalog", "git", "objects", "manifest", "groups", "grants"];
+
+/** A backend that serves everything on its own origin behind sign-in, its list paged by a cursor. */
+const HOST_B: Json = {
+  ...HOST_B_1_0,
+  contract_version: BACKEND_CONTRACT_VERSION,
+  capabilities: CAPABILITIES,
+  routes: { ...(HOST_B_1_0.routes as Json), ...GROUP_ROUTES, ...GRANT_ROUTES },
 };
 
 /** A backend whose catalog item names the ref its manifest is asked at, its list paged by an offset. */
@@ -171,6 +201,7 @@ const only = (capability: string, routes: Json): Json =>
 
 const TABLE: readonly Row[] = [
   { what: "the authenticated data host's shape", document: HOST_B, parser: "ok" },
+  { what: "the same of contract 1.0.0, with no group route", document: HOST_B_1_0, parser: "ok" },
   { what: "a backend whose item names the manifest's ref", document: HOST_C, parser: "ok" },
   { what: "null", document: null, parser: "not_object" },
   { what: "an array", document: [HOST_B], parser: "not_object" },
@@ -386,12 +417,12 @@ const TABLE: readonly Row[] = [
   // Capabilities.
   ...rows("capabilities", "invalid_capabilities", {
     "an object": {},
-    "a word twice": ["catalog", "git", "objects", "manifest", "git"],
-    "an unknown word twice": ["catalog", "git", "objects", "manifest", "teleport", "teleport"],
-    "a number": ["catalog", "git", "objects", "manifest", 1],
+    "a word twice": [...CAPABILITIES, "git"],
+    "an unknown word twice": [...CAPABILITIES, "teleport", "teleport"],
+    "a number": [...CAPABILITIES, 1],
   }),
   ...rows("capabilities", "ok", {
-    "one that has no route in this version": ["catalog", "git", "objects", "manifest", "groups"],
+    "one that has no route in this version": [...CAPABILITIES, "zarr"],
   }),
   {
     what: "a backend that declares nothing",
@@ -401,19 +432,23 @@ const TABLE: readonly Row[] = [
 
   // Every route of every capability, missing and undeclared.
   ...rows("routes", "invalid_routes", { "a list": [], null: null }),
-  ...["catalog_list", "catalog_item", "manifest", "git", "objects"].flatMap((route) =>
-    rows(`routes.${route}`, "missing_route", { "absent, its capability declared": ABSENT }),
-  ),
-  ...(["catalog_list", "catalog_item", "manifest", "git", "objects"] as const).map(
-    (route): Row => ({
-      what: `routes.${route}: given, its capability not declared`,
-      document: withParts({
-        capabilities: [],
-        routes: { [route]: at(HOST_B, "routes")[route] },
+  ...Object.keys(at(HOST_B, "routes"))
+    .filter((route) => route !== "files")
+    .flatMap((route) =>
+      rows(`routes.${route}`, "missing_route", { "absent, its capability declared": ABSENT }),
+    ),
+  ...Object.keys(at(HOST_B, "routes"))
+    .filter((route) => route !== "files")
+    .map(
+      (route): Row => ({
+        what: `routes.${route}: given, its capability not declared`,
+        document: withParts({
+          capabilities: [],
+          routes: { [route]: at(HOST_B, "routes")[route] },
+        }),
+        parser: "undeclared_route",
       }),
-      parser: "undeclared_route",
-    }),
-  ),
+    ),
   {
     what: "routes.files: given, with neither objects nor manifest",
     document: only("git", { git: "/git/{id}.git", files: "/f/{id}/{ref}/{path}" }),
@@ -466,7 +501,7 @@ const TABLE: readonly Row[] = [
     "a query": "/api/datasets?all=1",
   }),
   ...rows("routes.catalog_item", "invalid_route", {
-    "a placeholder outside the four": "/api/datasets/{id}/{user}",
+    "a placeholder nobody takes": "/api/datasets/{id}/{owner}",
     "a placeholder another route takes": "/api/datasets/{id}/{key}",
     "no {id}": "/api/datasets/1",
     "a brace alone": "/api/datasets/{id}/{",
@@ -504,6 +539,38 @@ const TABLE: readonly Row[] = [
     "its ref in the query": "/f/{id}/{path}?ref={ref}",
   }),
 
+  // The group and grant routes, each with exactly its own placeholders.
+  ...["group_item", "group_invitations", "group_teams"].flatMap((route) =>
+    rows(`routes.${route}`, "invalid_route", {
+      "no {group}": "/api/groups/1",
+      "a {team}": "/api/groups/{group}/{team}",
+      "an {id}": "/api/{id}/{group}",
+    }),
+  ),
+  ...rows("routes.group_list", "invalid_route", { "a {group}": "/api/groups/{group}" }),
+  ...rows("routes.team_item", "invalid_route", {
+    "no {group}": "/api/teams/{team}",
+    "no {team}": "/api/groups/{group}/team",
+    "a {user}": "/api/groups/{group}/{team}/{user}",
+    "{team} twice": "/api/groups/{group}/{team}/{team}",
+  }),
+  ...rows("routes.team_member", "invalid_route", {
+    "no {user}": "/api/groups/{group}/{team}/members",
+    "no {team}": "/api/groups/{group}/{user}",
+    "no {group}": "/api/teams/{team}/{user}",
+    "a {principal}": "/api/groups/{group}/{team}/{user}/{principal}",
+  }),
+  ...rows("routes.grant_list", "invalid_route", {
+    "no {id}": "/api/grants",
+    "a {principal}": "/api/grants/{id}/{principal}",
+  }),
+  ...rows("routes.grant_item", "invalid_route", {
+    "no {id}": "/api/grants/{kind}/{principal}",
+    "no {kind}": "/api/grants/{id}/{principal}",
+    "no {principal}": "/api/grants/{id}/{kind}",
+    "a {group}": "/api/grants/{id}/{group}/{kind}/{principal}",
+  }),
+
   // Agreements.
   ...rows("agreements", "ok", {
     "one of 128 characters": ["d".repeat(128)],
@@ -530,7 +597,7 @@ const TABLE: readonly Row[] = [
   {
     what: "an unknown capability with a route of its own",
     document: withParts({
-      capabilities: ["catalog", "git", "objects", "manifest", "teleport"],
+      capabilities: [...CAPABILITIES, "teleport"],
       "routes.teleport_pad": "https://not.checked.example/{pad}",
     }),
     parser: "ok",
@@ -550,7 +617,9 @@ const TABLE: readonly Row[] = [
   },
   {
     what: "a known route whose capability is missing, beside an unknown capability",
-    document: withParts({ capabilities: ["catalog", "objects", "manifest", "teleport"] }),
+    document: withParts({
+      capabilities: [...CAPABILITIES.filter((word) => word !== "git"), "teleport"],
+    }),
     parser: "undeclared_route",
   },
   {
@@ -561,7 +630,7 @@ const TABLE: readonly Row[] = [
       "datasets.list.sort": "id",
       "openapi.format": "yaml",
       "auth.audience": "host-b",
-      "routes.group_list": "https://not.checked.example/{group}",
+      "routes.teleport_list": "https://not.checked.example/{pad}",
     }),
     parser: "ok",
   },
@@ -595,13 +664,35 @@ describe("what the parser returns", () => {
   test("a descriptor of this version, whole", () => {
     expect(parsed(HOST_B) as unknown).toEqual(HOST_B);
     expect(parsed(HOST_C) as unknown).toEqual(HOST_C);
+    expect(parsed(HOST_B_1_0) as unknown).toEqual(HOST_B_1_0);
+  });
+
+  test("of a minor whose route names it does not know, the routes it knows", () => {
+    // What this version's group and grant routes are to a client of 1.0.0: names and placeholders that
+    // its parser has never heard of, under capabilities that it may know by name.
+    const renamed = Object.entries({ ...GROUP_ROUTES, ...GRANT_ROUTES }).map(([name, path]) => [
+      `later_${name}`,
+      String(path).replaceAll("{", "{later-"),
+    ]);
+    const routes = { ...(HOST_B_1_0.routes as Json), ...Object.fromEntries(renamed) };
+    const later = {
+      ...HOST_B_1_0,
+      contract_version: "1.2.0",
+      capabilities: [...(HOST_B_1_0.capabilities as string[]), "zarr", "teleport"],
+      routes,
+    };
+    expect(parsed(later) as unknown).toEqual({
+      ...HOST_B_1_0,
+      contract_version: "1.2.0",
+      capabilities: [...(HOST_B_1_0.capabilities as string[]), "zarr"],
+    });
   });
 
   test("of a newer minor's, what this version knows and nothing else", () => {
     const newer = withParts({
       contract_version: "1.7.0",
       quotas: { bytes: 1 },
-      capabilities: ["teleport", "catalog", "git", "objects", "manifest"],
+      capabilities: ["teleport", ...CAPABILITIES],
       "auth.methods": ["passkey", "session"],
       "datasets.reserved": 7,
       "datasets.ids.checksum": "luhn",
@@ -765,6 +856,21 @@ describe("a route's placeholders are filled as data, never as path", () => {
     expect(expandBackendRoute("/", {})).toBe("/");
   });
 
+  test("an id of a group, a team or a person is written in decimal digits, and is nothing else", () => {
+    const [team, grant] = [route("team_member"), route("grant_item")];
+    expect(expandBackendRoute(team, { group: 12, team: 7, user: BACKEND_ACCESS_ID_MAX })).toBe(
+      "/api/groups/12/teams/7/members/999999999999999",
+    );
+    expect(expandBackendRoute(grant, { id: "hb000001", kind: "team", principal: 7 })).toBe(
+      "/api/datasets/hb000001/grants/team/7",
+    );
+    for (const user of [0, -1, 1.5, Number.NaN, 1e21, BACKEND_ACCESS_ID_MAX + 1]) {
+      expect(expandBackendRoute(team, { group: 12, team: 7, user }), String(user)).toBeNull();
+    }
+    expect(expandBackendRoute(team, { group: 12, team: 7 })).toBeNull();
+    expect(expandBackendRoute(grant, { id: "hb000001", kind: "..", principal: 7 })).toBeNull();
+  });
+
   test("a value that is missing, or that would move the path, gives no address", () => {
     expect(expandBackendRoute(route("objects"), { id: "hb000001" })).toBeNull();
     expect(expandBackendRoute(route("git"), { id: ".." })).toBeNull();
@@ -922,6 +1028,154 @@ describe("a client reads the catalog list as the descriptor says", () => {
       ok: false,
       reason: "no_catalog",
     });
+  });
+});
+
+describe("a catalog item answer is read as an entry of the list", () => {
+  const item = { dataset: { id: "hb000001", name: "Oddball", ref: "main" }, permission: "read" };
+
+  test("its id and name are where the list's pointers say, under `dataset`", () => {
+    expect(readCatalogItem(parsed(HOST_B), item)).toEqual({ id: "hb000001", name: "Oddball" });
+    const byOther = { dataset: { dataset_id: "hc000001", name: "" } };
+    expect(readCatalogItem(parsed(HOST_C), byOther)).toEqual({ id: "hc000001", name: "" });
+  });
+
+  test("an answer with no id or no name there is none, and nor is that of a backend with no catalog", () => {
+    const bare = { id: "hb000001", name: "Oddball" };
+    for (const answer of [null, bare, { dataset: { id: "hb000001" } }, { dataset: { name: "" } }]) {
+      expect(readCatalogItem(parsed(HOST_B), answer), JSON.stringify(answer)).toBeNull();
+    }
+    expect(readCatalogItem(parsed(only("git", { git: "/git/{id}.git" })), item)).toBeNull();
+  });
+});
+
+describe("a client reads groups and grants, and only what the contract names of them", () => {
+  const team = { id: 7, name: "Analysts", description: "", memberIds: [3, 42] };
+  const group = {
+    ok: true,
+    group: { id: 12, name: "Test lab", since: "2026-12-01T00:00:00Z" },
+    role: "owner",
+    members: [
+      { userId: 3, role: "owner", account: { name: "Ana", since: null } },
+      { userId: 42, role: "member", account: { since: null } },
+      { userId: 43, role: "guest" },
+      { userId: 44, role: "admin", account: { name: null } },
+    ],
+    teams: [team],
+  };
+  const grant = {
+    principal: { kind: "user", id: 42 },
+    permission: "read",
+    expiresAt: "2027-01-31T23:59:59Z",
+    by: 3,
+  };
+
+  /** Copies of `valid`, each with one member put in place of its own, that `read` must refuse. */
+  function refuses(read: (answer: unknown) => unknown, valid: Json, parts: [string, unknown][]) {
+    expect(read(valid)).not.toBeNull();
+    for (const [path, value] of parts) {
+      expect(
+        read(withParts({ [path]: value }, valid)),
+        `${path}: ${JSON.stringify(value)}`,
+      ).toBeNull();
+    }
+    for (const none of [null, undefined, "text", [], {}]) expect(read(none)).toBeNull();
+  }
+
+  test("the groups a caller is in, whole or said to be cut short", () => {
+    const groups = [{ id: 12, name: "Test lab", role: "owner", since: "2026" }];
+    const read = [{ id: 12, name: "Test lab", role: "owner" }];
+    expect(readGroupList({ groups })).toEqual({ groups: read, truncated: false });
+    expect(readGroupList({ groups, truncated: true })).toEqual({ groups: read, truncated: true });
+    expect(readGroupList({ groups: [] })).toEqual({ groups: [], truncated: false });
+    refuses(readGroupList, { groups, truncated: false }, [
+      ["truncated", 1],
+      ["groups", {}],
+      ["groups", [...groups, null]],
+      ["groups", [{ id: 12, name: "Test lab" }]],
+      ["groups", [{ id: 12, role: "owner" }]],
+      ...[0, -1, 1.5, "12", BACKEND_ACCESS_ID_MAX + 1].map((id): [string, unknown] => [
+        "groups.0.id",
+        id,
+      ]),
+      ...["", "Owner", "an owner", "\u001b[2J", 1, "a".repeat(33)].map(
+        (role): [string, unknown] => ["groups.0.role", role],
+      ),
+    ]);
+  });
+
+  test("a group, its members by role and its teams, with a role it does not know as it came", () => {
+    expect(readGroup(group)).toEqual({
+      id: 12,
+      name: "Test lab",
+      members: [
+        { userId: 3, role: "owner", name: "Ana" },
+        { userId: 42, role: "member", name: null },
+        { userId: 43, role: "guest", name: null },
+        { userId: 44, role: "admin", name: null },
+      ],
+      teams: [{ id: 7, name: "Analysts", memberIds: [3, 42] }],
+    });
+    refuses(readGroup, group, [
+      ["group.id", "12"],
+      ["group.name", null],
+      ["members", ABSENT],
+      ["teams", ABSENT],
+      ["members.1.role", ABSENT],
+      ["members.1.userId", ABSENT],
+      ["members.0.account.name", 7],
+      ["teams.0.memberIds", ABSENT],
+      ["teams.0.memberIds", [3, "42"]],
+      ["teams.0.id", 0],
+      ["teams.0.name", ABSENT],
+    ]);
+  });
+
+  test("a team, and a grant, of the answer to a write", () => {
+    expect(readTeam({ team })).toEqual({ id: 7, name: "Analysts", memberIds: [3, 42] });
+    refuses(readTeam, { team }, [["team.memberIds", null]]);
+    expect(readGrant({ grant })).toEqual({
+      kind: "user",
+      id: 42,
+      permission: "read",
+      expiresAt: "2027-01-31T23:59:59Z",
+    });
+    refuses(readGrant, { grant }, [["grant.principal", ABSENT]]);
+  });
+
+  test("a dataset's grants, one of a kind it does not know as it came", () => {
+    const entries = [
+      { principal: { kind: "group", id: 12 }, permission: "admin" },
+      grant,
+      { principal: { kind: "robot", id: 9 }, permission: "audit", expiresAt: null },
+    ];
+    expect(readGrantList({ entries, truncated: true })).toEqual({
+      grants: [
+        { kind: "group", id: 12, permission: "admin", expiresAt: null },
+        { kind: "user", id: 42, permission: "read", expiresAt: "2027-01-31T23:59:59Z" },
+        { kind: "robot", id: 9, permission: "audit", expiresAt: null },
+      ],
+      truncated: true,
+    });
+    refuses(readGrantList, { entries, truncated: false }, [
+      ["entries", null],
+      ["truncated", "no"],
+      ["entries.1.permission", ABSENT],
+      ["entries.1.permission", "Read"],
+      ["entries.1.principal.kind", "a user"],
+      ["entries.1.principal.id", "42"],
+      ["entries.1.expiresAt", "2027-01-31"],
+      ["entries.1.expiresAt", "2027-01-31T23:59:59Z\n"],
+      ["entries.1.expiresAt", 1_800_000_000],
+    ]);
+  });
+
+  test("an error's short code, and never its text", () => {
+    expect(readErrorCode({ ok: false, error: "not_found" })).toBe("not_found");
+    for (const error of ["Not found", "", 404, null, "\u001b[2J", "a".repeat(65)]) {
+      expect(readErrorCode({ error }), String(error)).toBeNull();
+    }
+    expect(readErrorCode("not_found")).toBeNull();
   });
 });
 
