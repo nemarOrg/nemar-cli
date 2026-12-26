@@ -706,6 +706,11 @@ describe("a client builds the manifest address of a dataset's current state", ()
       ok: true,
       path: "/data/hc000104/release%2F2%20b/manifest.json",
     });
+    const longest = "r".repeat(1024);
+    expect(manifest(longest)).toEqual({
+      ok: true,
+      path: `/data/hc000104/${longest}/manifest.json`,
+    });
     const inQuery = parsed(withParts({ "datasets.current_ref": "/dataset/ref" }));
     expect(currentManifestPath(inQuery, "hb000001", item)).toEqual({
       ok: true,
@@ -713,9 +718,9 @@ describe("a client builds the manifest address of a dataset's current state", ()
     });
   });
 
-  test("an item that names no ref, or one that would move the path, has no current state", () => {
+  test("an item that names no ref, one too long, or one that would move the path has no current state", () => {
     const descriptor = parsed(HOST_C);
-    for (const none of [null, undefined, "", ".", "..", 3, "\ud800"]) {
+    for (const none of [null, undefined, "", ".", "..", 3, "\ud800", "r".repeat(1025)]) {
       expect(
         currentManifestPath(descriptor, "hc000104", { dataset: { latest_version: none } }),
         JSON.stringify(none),

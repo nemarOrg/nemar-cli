@@ -33,6 +33,8 @@ A third backend, or a new capability of one of the two, would be another special
    Without it, the manifest route's `?ref={ref}` query is left out, and the route itself is the current state: the data host's is its default branch.
    `datasets.list` says in the same way where the catalog list holds its entries, their ids and their names, and how its pages are asked for and followed.
    A client never takes part of a list for the whole: an entry that cannot be the backend's is counted, and stopping before the last page is reported.
+   The contract caps the size of the descriptor alone, so a client bounds the bytes it reads of every answer, the list, the item and the manifest included, and stops with an error, never with a partial answer, when it reaches its bound.
+   That bound is the client's own, because the manifest of a large dataset is rightly large.
    Both backends fit with the routes they already had.
 4. **The CLI routes a dataset id by the descriptors' `datasets.ids`, and then by asking.**
    `ids` is data, not a regular expression: a count of digits after either a list of prefixes, or the lengths a prefix may have and the prefixes that are never used.

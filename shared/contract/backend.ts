@@ -70,10 +70,11 @@
  * THE CURRENT STATE. A client builds the manifest address of a dataset's current state from the
  * descriptor and the catalog item answer alone ({@link currentManifestPath}): when
  * `datasets.current_ref` is given, it is a JSON Pointer (RFC 6901) into the catalog item answer, and
- * the string there fills `{ref}`; a dataset whose item has no string there has no current state to
- * list. Without `current_ref`, `{ref}` may appear only in the optional `?ref={ref}` query, which the
- * client drops, so the route with no query names the current state itself. So a manifest route with
- * `{ref}` in its path needs `current_ref`, and one with no `{ref}` at all may not have it.
+ * the string there fills `{ref}`; a dataset whose item has no string there, or one of more than 1,024
+ * characters, has no current state to list. Without `current_ref`, `{ref}` may appear only in the
+ * optional `?ref={ref}` query, which the client drops, so the route with no query names the current
+ * state itself. So a manifest route with `{ref}` in its path needs `current_ref`, and one with no
+ * `{ref}` at all may not have it.
  *
  * THE CATALOG LIST. `datasets.list` (required with `catalog`) says how to read the list answer
  * ({@link readCatalogListPage}): `items` is a JSON Pointer into the answer to the array of entries,
@@ -97,7 +98,8 @@
  * A list can change while its pages are read: an entry may come twice, so a client keeps the first of
  * each id, and with offset paging one may be missed when another leaves the list. A client stops after
  * BACKEND_LIST_PAGES_MAX pages, and when `next` is an address it has asked for already. What it holds
- * then is an INCOMPLETE list, which it reports as one, never as the catalog.
+ * then is an INCOMPLETE list, which it reports as one, never as the catalog. That bounds the pages, not
+ * their size, which is the client's own to bound (READING, below).
  *
  * READING. {@link parseBackendDescriptor} is the client's rule, and BACKEND_DESCRIPTOR_REFUSALS says
  * what it refuses. What a newer minor adds is ignored, so that its descriptor reads in an older client:
@@ -107,6 +109,11 @@
  * An unknown `paging.style` or `openapi.auth` is refused. A client left with no auth method it knows
  * sends that backend no credential, ever. Another major is `unsupported_contract`, which a client
  * reports with {@link unsupportedContractSentence}.
+ *
+ * The functions here take answers that have been read already, and this contract caps the size of the
+ * descriptor alone. So the caller bounds the bytes it reads of every answer, the list, the item and the
+ * manifest included, and when it reaches its bound it stops with an error, never with a partial answer.
+ * No number is given, because the manifest of a large dataset is rightly large: the bound is the client's.
  *
  * THE SCHEMA beside this file, `backend-descriptor.schema.json`, judges a descriptor against its own
  * version, for a third party's validator. It gives the parser's verdict except in three places. It
@@ -319,8 +326,11 @@ const PREFIX_LENGTHS_MAX = 8;
 const DIGITS_MAX = 12;
 const PAGE_LIMIT_MAX = 1_000;
 
-/** The longest cursor a list answer may give; it is no part of the descriptor. */
-const CURSOR_MAX_LENGTH = 1_024;
+/**
+ * The longest text of an answer that goes into the next address: a list's cursor, or the ref of a
+ * dataset's current state. No part of the descriptor.
+ */
+const ADDRESS_TEXT_MAX_LENGTH = 1_024;
 
 const SEMVER = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
 const SEMVER_WITH_PRERELEASE =
@@ -787,7 +797,9 @@ export function currentManifestPath(
     path = expandBackendRoute(template, { id: datasetId });
   } else {
     const ref = resolveJsonPointer(catalogItem, pointer);
-    if (typeof ref === "string") path = expandBackendRoute(template, { id: datasetId, ref });
+    if (typeof ref === "string" && ref.length <= ADDRESS_TEXT_MAX_LENGTH) {
+      path = expandBackendRoute(template, { id: datasetId, ref });
+    }
   }
   return path === null ? { ok: false, reason: "no_current_ref" } : { ok: true, path };
 }
@@ -872,7 +884,7 @@ export function readCatalogListPage(
   }
   const cursor = resolveJsonPointer(answer, paging.next);
   if (cursor === null || cursor === undefined) return { ...page, next: null };
-  if (typeof cursor !== "string" || cursor === "" || cursor.length > CURSOR_MAX_LENGTH) {
+  if (typeof cursor !== "string" || cursor === "" || cursor.length > ADDRESS_TEXT_MAX_LENGTH) {
     return { ok: false, reason: "invalid_list_answer" };
   }
   const encoded = percentEncode(cursor);
