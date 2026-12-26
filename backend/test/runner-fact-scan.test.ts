@@ -20,6 +20,7 @@ import {
   RUNNER_FACT_KEYS,
   RUNNER_FACT_PARENTED,
 } from "../../shared/contract/derivative-public-view.js";
+import { OpenNames } from "../src/lib/open-names";
 import {
   RUNNER_FACT_OVER_LIMIT,
   RUNNER_FACT_WHOLE_MAX_BYTES,
@@ -289,6 +290,27 @@ describe("a JSON file", () => {
     }
     // the same names again in the next object, and in the next, are no repeats
     expect(streamed("x.json", encode(`[${`{${some(500)}},`.repeat(20)}{}]`), 977)).toEqual(CLEAN);
+  });
+
+  test("every name of thousands is found again, at each depth and after an inner object has closed (MUTATION: place a name over another when the table widens)", () => {
+    const names = new OpenNames();
+    const add = (name: string): boolean => {
+      const bytes = encode(name);
+      names.startName();
+      names.read(bytes, 0, bytes.length);
+      return names.add(false);
+    };
+    const all = Array.from({ length: 20_000 }, (_, i) => `name ${i}`);
+    const added = () => all.filter(add).length;
+    names.open();
+    expect([added(), added()]).toEqual([20_000, 0]);
+    names.open();
+    expect([added(), added()]).toEqual([20_000, 0]);
+    names.close();
+    expect(added()).toBe(0);
+    names.close();
+    names.open();
+    expect(added()).toBe(20_000);
   });
 
   test("names are compared by their bytes: among 600,000 some share a hash, and none is repeated (MUTATION: compare the hashes alone)", () => {
