@@ -47,6 +47,7 @@ A third backend, or a new capability of one of the two, would be another special
    The suite of a contract version lives beside the contract and is copied with it, as the Zarr suite is (ADR 0124, decision 3).
    nemar-api declares `catalog` and `manifest` and nothing else: it serves no git and no object by its key on its own origin.
    The `git`, `objects` and `files` cases are therefore defined by the authenticated data host's conformance, and nemar-api passes them by not declaring them.
+   The contract states every rule the suite enforces: a case asks for nothing that `backend.ts` does not say, so a rule changes there first.
 6. **`agreements` is a slot, empty on every backend until an agreement exists.**
    It will list the agreements a read requires, for data use agreements, which open data may carry too.
 7. **What a minor version adds, an older client ignores; what it would misread is a major version.**
@@ -81,3 +82,4 @@ A third backend, or a new capability of one of the two, would be another special
 
 - `shared/contract/backend.ts`, `shared/contract/backend-descriptor.schema.json`, `backend/src/routes/backend-descriptor.ts`.
 - `test/backend-contract.unit.test.ts` (one table that judges the parser and the schema, and a descriptor of the data host's shape) and `backend/test/backend-descriptor.test.ts` (nemar-api's own, through the Worker, down to its manifest).
+- `shared/contract/backend-conformance/`, `test/backend-conformance.unit.test.ts` and `backend/test/backend-conformance.test.ts` (the suite, each of its cases made to fail, and nemar-api's own run of it).

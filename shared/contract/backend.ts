@@ -62,6 +62,38 @@
  * commit id as the `{ref}` of `files`. The descriptor says nothing of where a backend keeps its bytes
  * (ADR 0194: a storage place is told by the server when it is needed, never inferred).
  *
+ * ANSWERS. What these routes answer, beyond the table above:
+ *
+ *   Descriptor. The answer has a `Cache-Control`. `HEAD` has the same one, and the same
+ *   BACKEND_API_VERSION_HEADER.
+ *
+ *   OpenAPI. With `openapi.auth` "required", a caller with no credential gets a 401 or a 403.
+ *
+ *   Pages. A page asked for with `paging.limit` holds no more entries than were asked for.
+ *
+ *   Refs. A manifest at a ref the dataset does not have is a 404; a text that can be no ref may be a
+ *   400. The ref in an address of the `files` route is one that `?ref={ref}` takes.
+ *
+ *   Bytes. `bytes_url` of a file the backend can serve answers `HEAD` with a 200 and the entry's
+ *   `size` as `Content-Length`, and `GET` with a 200 of that many bytes. A file that is listed and
+ *   cannot be served is an error to `GET`, and may be one to `HEAD`. `objects` answers a range of
+ *   bytes with a 206 and its `Content-Range`, or with a 200 of the whole object, and a key the dataset
+ *   does not have with a 404. Each may redirect first. An address on another origin must answer without
+ *   the credential, because a client never sends it there.
+ *
+ *   Git. The `git` route takes HTTP Basic with a NEMAR API key as the password and any user name. With
+ *   no credential, `git-upload-pack` is a 401 whose `WWW-Authenticate` offers Basic, so that git asks
+ *   its credential helper, for a dataset that not everyone may read and for an id the backend does not
+ *   hold alike. Unless `upload` is declared, `git-receive-pack` is a 403, or a 401 to a caller with no
+ *   credential, the same for every id.
+ *
+ *   Refusals. A dataset the caller may not read is a 404 or a 403, or a 401 when no credential was
+ *   sent; a route that takes no `HEAD` may answer one with a 405. The answer is exactly the one for an
+ *   id the backend could hold and does not: the same status, body, and headers with their values, but
+ *   for what also differs between two identical requests: a header's value, or whether it is there at
+ *   all. The catalog list leaves the dataset out. One exception: a credential that the backend refuses
+ *   may get a 401 for a dataset that is here and a 404 for an id that is not.
+ *
  * A declared capability with a route above must give its routes, and a route above must have its
  * capability declared. A capability with no route here (zarr, groups, grants, upload, mcp,
  * job-grants) gets its routes and its conformance cases in the minor that builds it, and a backend
