@@ -23,6 +23,7 @@ import { spawn } from "bun";
 import { Command, type Option } from "commander";
 import { adminCommand } from "../src/commands/admin";
 import { authCommand } from "../src/commands/auth";
+import { backendCommand } from "../src/commands/backend";
 import { completionCommand } from "../src/commands/completion";
 import { computeCommand } from "../src/commands/compute";
 import {
@@ -53,6 +54,7 @@ import { version } from "../src/lib/version";
 const SHARED_GROUPS = [
   adminCommand,
   authCommand,
+  backendCommand,
   completionCommand,
   computeCommand,
   datasetCommand,

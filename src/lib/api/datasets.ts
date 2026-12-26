@@ -487,6 +487,25 @@ export async function getDataset(datasetId: string): Promise<Dataset> {
   return validateDataset(response.dataset);
 }
 
+/**
+ * The answer of the same route as it was received, for the backend resolver (`lib/backends.ts`),
+ * which judges it itself. It is read within `maxBodyBytes` and `timeoutMs`, a redirect is an error
+ * and never followed, and `sendKey: false` leaves a stored key out of the request.
+ */
+export async function getDatasetAnswer(
+  datasetId: string,
+  limits: { sendKey: boolean; maxBodyBytes: number; timeoutMs: number },
+): Promise<unknown> {
+  return request<unknown>(
+    `/datasets/${encodeURIComponent(datasetId)}`,
+    { redirect: "manual", maxBodyBytes: limits.maxBodyBytes },
+    limits.sendKey ? "optional" : false,
+    undefined,
+    "json",
+    limits.timeoutMs,
+  );
+}
+
 // ============================================================================
 // Version History
 // ============================================================================

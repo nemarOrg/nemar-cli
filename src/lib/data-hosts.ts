@@ -7,7 +7,10 @@
  *
  *   - `git-annex-remote-nemar` (the special remote) checks the `host` it is configured with;
  *   - `nemar auth git-credential` answers a git request only for a host on the list;
- *   - `nemar dataset clone` / `dataset get` ask only listed hosts about a dataset.
+ *   - the backend resolver (`src/lib/backends.ts`), which every command that reads a dataset from a
+ *     data host goes through, lists these hosts as backends after the API. Its `apiKeyFor` checks
+ *     this list again, and gives a listed host the key only if the host's own descriptor says that
+ *     it takes one: a descriptor can narrow where the key goes, and never widen it.
  *
  * The list is built from the API URL in use and the process environment and from nothing else. A
  * repository's remote configuration, its `.git/config` and its `git-annex` branch are
@@ -51,9 +54,16 @@ export const DATA_HOSTS_ONLY_ENV = "NEMAR_DATA_HOSTS_ONLY";
 export const PRODUCTION_DATA_HOST = "https://private.nemar.org";
 export const DEV_DATA_HOST = "https://private-test.nemar.org";
 
-/** A dataset id on a data host: two or three lower-case letters and six digits. */
+/** Two or three lower-case letters and six digits. */
 export const DATA_HOST_DATASET_ID = /^[a-z]{2,3}[0-9]{6}$/;
 
+/**
+ * A check of syntax alone, for the special remote's `dataset` setting: that setting is written in
+ * the repository, by anyone who can push, and becomes a segment of an address the API key is sent
+ * to, and git-annex starts the remote too often for it to fetch a descriptor each time. Passing it
+ * says nothing about which backend holds the id: that is the resolver's to find out, from what the
+ * backends say of themselves (`resolveDataset`, src/lib/backends.ts).
+ */
 export function isDataHostDatasetId(value: string): boolean {
   return DATA_HOST_DATASET_ID.test(value);
 }
@@ -126,12 +136,10 @@ export function isLoopbackHostname(hostname: string): boolean {
 }
 
 /**
- * The normalized origin of `value` when it is a bare origin a data host may have, else null.
- *
- * `https` always; `http` only for a loopback host. A path other than `/`, a query, a
- * fragment and embedded credentials make it null.
+ * `value` as a URL when it is a bare origin of any scheme, else null: a path other than `/`, a
+ * query, a fragment and embedded credentials make it null.
  */
-export function parseDataHostOrigin(value: string): string | null {
+export function parseBareOrigin(value: string): URL | null {
   const text = value.trim();
   if (text === "" || /[?#@]/.test(text)) return null;
   let url: URL;
@@ -140,8 +148,25 @@ export function parseDataHostOrigin(value: string): string | null {
   } catch {
     return null;
   }
-  if (url.username !== "" || url.password !== "") return null;
-  if (url.pathname !== "/") return null;
+  return url.username === "" && url.password === "" && url.pathname === "/" ? url : null;
+}
+
+/**
+ * `text` with any user name and password of the address it may be replaced by `***`, for a message
+ * that repeats what a person typed. Everything up to the last `@` goes, so that a password that
+ * holds a `/` or an `@` goes too.
+ */
+export function maskUserinfo(text: string): string {
+  return text.replace(/^(.*?:\/\/)?.*@/s, "$1***@");
+}
+
+/**
+ * The normalized origin of `value` when it is a bare origin a data host may have, else null:
+ * `https` always; `http` only for a loopback host.
+ */
+export function parseDataHostOrigin(value: string): string | null {
+  const url = parseBareOrigin(value);
+  if (url === null) return null;
   if (url.protocol === "https:") return url.origin;
   if (url.protocol === "http:" && isLoopbackHostname(url.hostname)) return url.origin;
   return null;

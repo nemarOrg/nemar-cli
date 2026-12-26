@@ -28,8 +28,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "bun";
+import { BACKEND_DESCRIPTOR_PATH } from "../shared/contract/backend";
 import { API_URL_OVERRIDE_ENV } from "../src/lib/api/client";
+import { DataHostStandin } from "./helpers/data-host-standin";
 import { gitAnnexGate } from "./helpers/git-annex-gate";
+import { fakeApiKey } from "./helpers/nemar-account";
 
 setDefaultTimeout(60_000);
 
@@ -41,12 +44,13 @@ const NOTICES_READ = "GET /notices";
 const DATASET = "nm099900";
 /** The stand-in's dataset read, answered with a private dataset for the rows that need one. */
 const PRIVATE_READ = `GET /datasets/${DATASET}`;
-/** Another unheld id, which the stand-in refuses: 403 from the main service, 401 as a data host. */
+/** Another unheld id, which the stand-in refuses with a 403. */
 const REFUSED = "nm099901";
 const REFUSED_READ = `GET /datasets/${REFUSED}`;
-const REFUSED_LOOKUP = `GET /api/datasets/${REFUSED}`;
-/** A third unheld id, whose data host lookup the stand-in answers with a 500. */
-const UNANSWERED_LOOKUP = "GET /api/datasets/nm099902";
+/** An id of the data host's shape, for the rows that a data host answers. */
+const HOSTED = "hb000001";
+/** How a run asks the API which ids are its own: this stand-in has no descriptor to answer with. */
+const DESCRIPTOR_READ = `GET ${BACKEND_DESCRIPTOR_PATH}`;
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: matching the escape byte is the point
 const stripAnsi = (text: string): string => text.replace(/\u001B\[[0-9;]*m/g, "");
@@ -67,6 +71,7 @@ beforeAll(() => {
       if (path === PRIVATE_READ.slice("GET ".length)) {
         return Response.json({
           dataset: {
+            dataset_id: DATASET,
             name: "A private stand-in",
             github_repo: `nemarDatasets/${DATASET}`,
             visibility: "private",
@@ -78,12 +83,6 @@ beforeAll(() => {
       }
       if (path === REFUSED_READ.slice("GET ".length)) {
         return Response.json({ error: "Forbidden" }, { status: 403 });
-      }
-      if (path === UNANSWERED_LOOKUP.slice("GET ".length)) {
-        return Response.json({ error: "boom" }, { status: 500 });
-      }
-      if (path === REFUSED_LOOKUP.slice("GET ".length)) {
-        return Response.json({ error: "Unauthorized" }, { status: 401 });
       }
       return Response.json({ error: "nobody is signed in: no request expected" }, { status: 500 });
     },
@@ -230,18 +229,27 @@ describe.skipIf(!gitAnnexGate("test/not-signed-in-dataset-cli.test.ts"))(
       expectOwnSentence(r, "Not authenticated. Run 'nemar auth login' first.");
       expect(r.stdout).not.toContain("Private datasets require authentication");
       expect(r.stderr).toContain("Private datasets require authentication");
-      expect(requests).toEqual([NOTICES_READ, PRIVATE_READ]);
+      expect(requests).toEqual([NOTICES_READ, DESCRIPTOR_READ, PRIVATE_READ]);
     });
 
-    test("dataset clone --host", async () => {
+    /** `dataset clone` of {@link HOSTED} from `host`, the only data host listed. */
+    async function cloneFromHost(host: DataHostStandin) {
+      const env = { ...GIT_ENV, NEMAR_DATA_HOSTS: host.origin, NEMAR_DATA_HOSTS_ONLY: "1" };
       const out = join(scratch, "host-out");
-      const r = await run(
-        ["dataset", "clone", DATASET, "--host", standIn(), "-o", out],
-        dataHostEnv(),
-        scratch,
-      );
-      expectOwnSentence(r, "Reading from a data host needs your NEMAR API key.");
-      expect(requests).toEqual([NOTICES_READ]);
+      const args = ["dataset", "clone", HOSTED, "--backend", host.origin, "-o", out];
+      return run(args, env, scratch);
+    }
+
+    test("dataset clone --backend with a data host", async () => {
+      const host = new DataHostStandin({ apiKey: fakeApiKey(), datasetId: HOSTED });
+      try {
+        const r = await cloneFromHost(host);
+        expectOwnSentence(r, "needs your NEMAR API key, and you are not signed in.");
+        expect(host.dataSeen).toEqual([]);
+        expect(requests).toEqual([NOTICES_READ]);
+      } finally {
+        host.stop();
+      }
     });
 
     // The server's refusals: reached signed out (no key sent, 403) or with a stored key the
@@ -261,8 +269,8 @@ describe.skipIf(!gitAnnexGate("test/not-signed-in-dataset-cli.test.ts"))(
     test("dataset clone of a dataset the service refuses", async () => {
       const out = join(scratch, "refused-out");
       const r = await run(["dataset", "clone", REFUSED, "-o", out], GIT_ENV, scratch);
-      expectOwnSentence(r, `Not authorized to access dataset ${REFUSED}`);
-      expect(requests).toEqual([NOTICES_READ, REFUSED_READ]);
+      expectOwnSentence(r, "does not let you read this dataset (status 403).");
+      expect(requests).toEqual([NOTICES_READ, DESCRIPTOR_READ, REFUSED_READ]);
     });
 
     test("dataset get on a private dataset when the credentials request fails", async () => {
@@ -278,37 +286,25 @@ describe.skipIf(!gitAnnexGate("test/not-signed-in-dataset-cli.test.ts"))(
       expect(requests).toContain(`POST /datasets/${DATASET}/download-credentials`);
     });
 
-    test("dataset clone --host when the data host refuses the key", async () => {
+    test("dataset clone --backend when the data host refuses the key, or fails", async () => {
       signIn();
-      const out = join(scratch, "host-refused-out");
-      const r = await run(
-        ["dataset", "clone", REFUSED, "--host", standIn(), "-o", out],
-        dataHostEnv(),
-        scratch,
-      );
-      expect(r.exitCode).toBe(1);
-      expect(r.stdout).not.toContain("did not accept your API key");
-      expect(r.stderr).toContain("did not accept your API key");
-      // The rest of the same stop goes with it.
-      expect(r.stdout).not.toContain(`not found on ${standIn()}`);
-      expect(r.stderr).toContain(`Error: Dataset ${REFUSED} not found on ${standIn()}`);
-      expect(requests).toContain(REFUSED_LOOKUP);
-    });
-
-    test("dataset clone --host when the data host does not answer", async () => {
-      signIn();
-      const out = join(scratch, "host-unanswered-out");
-      const r = await run(
-        ["dataset", "clone", "nm099902", "--host", standIn(), "-o", out],
-        dataHostEnv(),
-        scratch,
-      );
-      expect(r.exitCode).toBe(1);
-      expect(r.stdout).not.toContain("Could not get an answer");
-      expect(r.stdout).not.toContain("not found on");
-      expect(r.stderr).toContain(`Could not get an answer from ${standIn()} (status 500).`);
-      expect(r.stderr).toContain(`Error: Dataset nm099902 not found on ${standIn()}`);
-      expect(requests).toContain(UNANSWERED_LOOKUP);
+      for (const [item, sentence] of [
+        [undefined, "did not accept your API key (status 401)."],
+        [() => Response.json({ error: "boom" }, { status: 500 }), "answered status 500: boom."],
+      ] as const) {
+        // The first one takes another key than the stored one.
+        const apiKey = item === undefined ? fakeApiKey() : "not-a-real-key";
+        const host = new DataHostStandin({ apiKey, datasetId: HOSTED, item });
+        try {
+          const r = await cloneFromHost(host);
+          expect(r.exitCode).toBe(1);
+          expect(r.stdout).not.toContain(sentence);
+          expect(r.stderr).toContain(`Error: The backend host-b at ${host.origin} ${sentence}`);
+          expect(host.dataRequests("/api/")).toHaveLength(1);
+        } finally {
+          host.stop();
+        }
+      }
     });
   },
 );

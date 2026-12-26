@@ -9,6 +9,8 @@ Issue #1977.
 
 Partially superseded by [ADR 0162](0162-the-default-data-host-derives-from-the-api-host.md) (issue #2822):
 the default of the data host list is the API host's data host, no longer the build's, and `NEMAR_DATA_HOSTS` cannot add a production host under a non-production API.
+Partially superseded by [ADR 0197](0197-a-backend-describes-itself-and-every-backend-passes-one-conformance-suite.md) (issue #2739): which backend `nemar dataset clone` asks comes from the backends' descriptors, and `--backend` replaces `--host`.
+Where the key may go is unchanged.
 The rest of this ADR stands.
 
 ## Context
@@ -58,7 +60,11 @@ The command skips the update check, the notices and the dev-build banner, becaus
 For an id it does not know (a 404, or a 400 for an id shape it does not accept) and that has the shape of a data host id, and with `--host <origin>` for a host on the list, it asks each listed host, but only for a signed-in account: a signed-out run never asks a data host, and `--host` signed out stops with a request to sign in.
 If the main service itself fails (a 5xx, or no answer), no data host is asked, because the fallback is for an id the service says it lacks, not for an id it could not answer about.
 The question is `GET /api/datasets/<id>` with the key, never following a redirect; the clone is from the first host that answers 200.
+_Superseded by [ADR 0197](0197-a-backend-describes-itself-and-every-backend-passes-one-conformance-suite.md), decision 4: an id that fits the API's `datasets.ids` is asked there alone; any other is asked, signed in only, at the listed data hosts it fits, in order; if the API gives no descriptor, only the API is asked.
+`--backend <name or origin>` asks one backend.
+The clause above is kept as the record._
 **`nemar dataset get`** in a clone whose `origin` is such a repository skips the download credentials the main service issues and runs `git annex get` through the special remote.
+_Since ADR 0197 it first reads that host's descriptor: it stops when the host speaks another major version of the contract or takes no credential this CLI has, and when the descriptor cannot be read it says so on standard error and goes on._
 
 ## Consequences
 

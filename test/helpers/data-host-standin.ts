@@ -4,7 +4,8 @@
  *
  * Two servers, so a redirect crosses a real origin boundary:
  *
- *   - the data host: `GET /api/datasets/<id>`, `GET|HEAD /o/<id>/<key>` with a Bearer key, and
+ *   - the data host: its descriptor at `/.well-known/nemar-backend` (ADR 0197), which it answers
+ *     with no credential asked for, `GET /api/datasets/<id>`, `GET|HEAD /o/<id>/<key>` with a Bearer key, and
  *     smart HTTP git at `/git/<id>.git/...` with Basic (any user name, the key as password),
  *     served by `git http-backend` from a directory of bare repositories. A small object is
  *     answered with its bytes; one over `redirectAbove` bytes is a 302 to the storage server.
@@ -17,17 +18,30 @@
  */
 
 import type { Server } from "bun";
+import { BACKEND_DESCRIPTOR_PATH } from "../../shared/contract/backend";
+import {
+  type DescriptorAnswer,
+  answerDescriptor,
+  hostDescriptor,
+  seenRequest,
+} from "./backend-standins";
 
 export interface SeenRequest {
   method: string;
   path: string;
   /** The raw `Authorization` header, or null when there was none. */
   authorization: string | null;
+  /** The raw `Cookie` header, or null when there was none. */
+  cookie: string | null;
 }
 
 export interface StandinOptions {
   apiKey: string;
   datasetId: string;
+  /** What the data host says of itself; by default {@link hostDescriptor}, `host-b`. */
+  descriptor?: DescriptorAnswer;
+  /** Answer a lookup of a dataset that carries the key instead of the default. */
+  item?: (datasetId: string) => Response | Promise<Response>;
   /** Objects by git-annex key. */
   objects?: Map<string, Uint8Array>;
   /** An object longer than this is redirected to the storage server; default 1 KiB. */
@@ -56,8 +70,11 @@ export class DataHostStandin {
   private readonly storage: Server;
   /** The secret in each redirect's query string, so tests can search output for it. */
   readonly redirectTokens: string[] = [];
+  /** What the data host says of itself, which a test may change while it runs. */
+  descriptor: DescriptorAnswer;
 
   constructor(private readonly options: StandinOptions) {
+    this.descriptor = options.descriptor === undefined ? hostDescriptor() : options.descriptor;
     this.storage = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
@@ -83,11 +100,7 @@ export class DataHostStandin {
   }
 
   private record(into: SeenRequest[], req: Request): void {
-    into.push({
-      method: req.method,
-      path: new URL(req.url).pathname,
-      authorization: req.headers.get("authorization"),
-    });
+    into.push(seenRequest(req));
   }
 
   private handleStorage(req: Request): Response {
@@ -118,6 +131,9 @@ export class DataHostStandin {
     const url = new URL(req.url);
     const auth = req.headers.get("authorization") ?? "";
 
+    if (url.pathname === BACKEND_DESCRIPTOR_PATH) {
+      return answerDescriptor(this.descriptor);
+    }
     if (url.pathname.startsWith("/git/")) return this.handleGit(req, url, auth);
 
     if (auth !== `Bearer ${this.options.apiKey}`) {
@@ -129,6 +145,7 @@ export class DataHostStandin {
 
     const lookup = url.pathname.match(/^\/api\/datasets\/([^/]+)$/);
     if (lookup) {
+      if (this.options.item) return this.options.item(lookup[1]);
       if (lookup[1] !== this.options.datasetId) {
         return new Response('{"ok":false,"error":"not_found"}', { status: 404 });
       }
