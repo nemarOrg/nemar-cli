@@ -14,8 +14,8 @@
  * strict JSON document (or a UTF-8 table) is `unreadable`, never `clean`. A caller must still compare the size and
  * the digest of the bytes it pushed: a document can be cut where the part left is a whole one.
  *
- * WHAT IT HOLDS. The member names of the objects that are open, because a repeated name is `unreadable`; never a
- * value, and nothing for an open array. Those names are bounded by `RUNNER_FACT_HELD_MAX_BYTES`: a file that needs
+ * WHAT IT HOLDS. The member names of the objects that are open (`open-names.ts`), because a repeated name is
+ * `unreadable`; never a value, and nothing for an open array. Those names are bounded by `RUNNER_FACT_HELD_MAX_BYTES`: a file that needs
  * more is `unreadable` with the reason `over the limit`, the one answer the contract would not give (it would
  * answer after it had parsed the file, in more memory than an isolate has).
  */
@@ -25,6 +25,7 @@ import {
   RUNNER_FACT_PARENTED,
   runnerFactProblems,
 } from "../../../shared/contract/derivative-public-view.js";
+import { OpenNames } from "./open-names.js";
 
 /** What a file's check says: no runner fact, how many (`runnerFactProblems`' members or columns), or unreadable. */
 export type RunnerFactVerdict =
@@ -54,7 +55,10 @@ export const RUNNER_FACT_WHOLE_MAX_BYTES = 64 * 1024;
  */
 export const RUNNER_FACT_HELD_MAX_BYTES = 4 * 1024 * 1024;
 
-/** What one held name costs beside its bytes (a string and its place in a set), and one open object. */
+/**
+ * What one held name counts beside two for each of its characters, and one open object: more than either takes here.
+ * They decide which files are `over the limit`, so they stay what they are.
+ */
 const NAME_COST = 64;
 const OBJECT_COST = 256;
 
@@ -121,10 +125,6 @@ class ByteBuffer {
   view(): Uint8Array {
     return this.bytes.subarray(0, this.length);
   }
-
-  clear(): void {
-    this.length = 0;
-  }
 }
 
 /**
@@ -179,18 +179,6 @@ class Utf8Check {
   }
 }
 
-/** An object that is open, and the arrays open inside it (`arrays`, a count: an array holds nothing). */
-interface OpenObject {
-  readonly names: Set<string>;
-  /** The member whose value is being read. */
-  name: string;
-  /** The member whose value this object is, or null for the root's and an array's object. */
-  readonly parent: string | null;
-  arrays: number;
-  /** What its names cost of `RUNNER_FACT_HELD_MAX_BYTES`. */
-  cost: number;
-}
-
 /** What the JSON reader expects next. */
 type Expect =
   | "value"
@@ -216,7 +204,23 @@ type Expect =
   | "sign"
   | "exponent";
 
-const FACT_NAMES: ReadonlySet<string> = new Set(RUNNER_FACT_KEYS);
+const encode = (name: string): Uint8Array => new TextEncoder().encode(name);
+/** The names that are a fact anywhere, by their length in bytes, and those that are one under a parent. */
+const FACT_NAMES: readonly (readonly Uint8Array[])[] = byLength(RUNNER_FACT_KEYS.map(encode));
+const PARENTED_NAMES = RUNNER_FACT_PARENTED.map(({ parent, member }) => ({
+  parent: encode(parent),
+  member: encode(member),
+}));
+
+function byLength(names: readonly Uint8Array[]): Uint8Array[][] {
+  const out: Uint8Array[][] = [];
+  for (const name of names) {
+    while (out.length <= name.length) out.push([]);
+    (out[name.length] as Uint8Array[]).push(name);
+  }
+  return out;
+}
+
 const WORDS: Readonly<Record<number, Uint8Array>> = Object.fromEntries(
   ["true", "false", "null"].map((word) => [word.charCodeAt(0), new TextEncoder().encode(word)]),
 );
@@ -240,20 +244,21 @@ export class RunnerFactScan implements RunnerFactCheck {
   private count = 0;
   private held = 0;
 
-  // The JSON reader's place. `arrays` counts the arrays open outside every object.
+  // The JSON reader's place: how many objects are open, their names, and for each of them, after the document itself
+  // at 0, the arrays open directly inside it (a count: an array holds nothing) and what was held before it opened.
   private expect: Expect = "value";
-  private readonly open: OpenObject[] = [];
-  private arrays = 0;
-  /** The string being read is a member's name; the name's bytes so far, and whether it holds an escape. */
+  private depth = 0;
+  private readonly names = new OpenNames();
+  private arrays = new Int32Array(16);
+  private heldBefore = new Int32Array(16);
+  /** The string being read is a member's name, and whether it holds an escape. */
   private inName = false;
-  private readonly name: ByteBuffer;
   /** Where in the piece being read the part of the name not yet kept starts; -1 before the name's first byte. */
   private nameFrom = -1;
   private escaped = false;
   private hexLeft = 0;
   private word: Uint8Array = new Uint8Array(0);
   private wordAt = 0;
-  private readonly decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
   /** A table's header line, and whether its end has come. */
   private readonly header: ByteBuffer;
@@ -264,7 +269,6 @@ export class RunnerFactScan implements RunnerFactCheck {
     private readonly heldMax: number = RUNNER_FACT_HELD_MAX_BYTES,
   ) {
     this.format = path.endsWith(".json") ? "json" : path.endsWith(".tsv") ? "tsv" : "other";
-    this.name = new ByteBuffer(heldMax);
     this.header = new ByteBuffer(heldMax);
   }
 
@@ -301,7 +305,7 @@ export class RunnerFactScan implements RunnerFactCheck {
 
   /** Whether the document is whole: its one value ended, or it is a number that may end here. */
   private documentEnded(): boolean {
-    if (this.open.length > 0 || this.arrays > 0) return false;
+    if (this.depth > 0 || this.inArray()) return false;
     return this.expect === "end of file" || this.numberMayEnd();
   }
 
@@ -359,13 +363,11 @@ export class RunnerFactScan implements RunnerFactCheck {
    * each name and piece, whatever the name holds: a copy for each escape would cost many times the contract's CPU.
    */
   private keepName(bytes: Uint8Array, start: number, end: number): boolean {
-    if (
-      this.held + this.name.length + (end - start) > this.heldMax ||
-      !this.name.append(bytes, start, end)
-    ) {
+    if (this.held + this.names.readingLength + (end - start) > this.heldMax) {
       this.refused = RUNNER_FACT_OVER_LIMIT;
       return false;
     }
+    this.names.read(bytes, start, end);
     return true;
   }
 
@@ -451,13 +453,9 @@ export class RunnerFactScan implements RunnerFactCheck {
     }
   }
 
-  private top(): OpenObject | undefined {
-    return this.open[this.open.length - 1];
-  }
-
   /** Whether the innermost open container is an array. */
   private inArray(): boolean {
-    return (this.top()?.arrays ?? this.arrays) > 0;
+    return (this.arrays[this.depth] as number) > 0;
   }
 
   private startValue(c: number): boolean {
@@ -466,9 +464,7 @@ export class RunnerFactScan implements RunnerFactCheck {
     } else if (c === 0x7b) {
       this.openObject();
     } else if (c === 0x5b) {
-      const top = this.top();
-      if (top === undefined) this.arrays++;
-      else top.arrays++;
+      this.arrays[this.depth]++;
       this.expect = "value or ]";
     } else if (c === 0x2d) {
       this.expect = "minus";
@@ -485,10 +481,17 @@ export class RunnerFactScan implements RunnerFactCheck {
   }
 
   private openObject(): void {
-    const top = this.top();
-    // An object in an array is no member's value, as the contract has it.
-    const parent = top === undefined || top.arrays > 0 ? null : top.name;
-    this.open.push({ names: new Set(), name: "", parent, arrays: 0, cost: OBJECT_COST });
+    // Its count of arrays is 0 already: an object closes only when no array is open in it.
+    this.depth++;
+    if (this.depth === this.arrays.length) {
+      const { arrays, heldBefore } = this;
+      this.arrays = new Int32Array(arrays.length * 2);
+      this.arrays.set(arrays);
+      this.heldBefore = new Int32Array(arrays.length * 2);
+      this.heldBefore.set(heldBefore);
+    }
+    this.heldBefore[this.depth] = this.held;
+    this.names.open();
     this.expect = "name or }";
     this.hold(OBJECT_COST);
   }
@@ -500,59 +503,56 @@ export class RunnerFactScan implements RunnerFactCheck {
   }
 
   private closeObject(): boolean {
-    const top = this.top();
-    if (top === undefined || top.arrays > 0) return false;
-    this.open.pop();
-    this.held -= top.cost;
+    if (this.depth === 0 || this.inArray()) return false;
+    this.held = this.heldBefore[this.depth--] as number;
+    this.names.close();
     this.valueEnded();
     return true;
   }
 
   private closeArray(): boolean {
     if (!this.inArray()) return false;
-    const top = this.top();
-    if (top === undefined) this.arrays--;
-    else top.arrays--;
+    this.arrays[this.depth]--;
     this.valueEnded();
     return true;
   }
 
   private valueEnded(): void {
-    const outside = this.open.length === 0 && this.arrays === 0;
-    this.expect = outside ? "end of file" : "comma or end";
+    this.expect = this.depth === 0 && !this.inArray() ? "end of file" : "comma or end";
   }
 
   private startName(c: number): boolean {
     if (c !== 0x22) return false;
     this.inName = true;
     this.escaped = false;
-    this.name.clear();
+    this.names.startName();
     this.nameFrom = -1;
     this.expect = "text";
     return true;
   }
 
   private nameEnded(): void {
-    const text = this.decoder.decode(this.name.view());
-    const name = this.escaped ? (JSON.parse(`"${text}"`) as string) : text;
-    const object = this.top() as OpenObject;
     this.inName = false;
     this.expect = "colon";
-    object.name = name;
-    if (object.names.has(name)) {
+    if (!this.names.add(this.escaped)) {
       // The file is unreadable now; reading on tells a repeated name from a document that is not JSON at all.
       this.repeated = true;
       return;
     }
-    object.names.add(name);
-    const cost = NAME_COST + 2 * name.length;
-    object.cost += cost;
-    this.hold(cost);
-    if (
-      FACT_NAMES.has(name) ||
-      RUNNER_FACT_PARENTED.some((p) => p.parent === object.parent && p.member === name)
-    ) {
-      this.count++;
+    this.hold(NAME_COST + 2 * this.names.length);
+    if (this.isFact()) this.count++;
+  }
+
+  /** Whether the member whose name has just been read states a runner fact. */
+  private isFact(): boolean {
+    for (const name of FACT_NAMES[this.names.memberBytes] ?? []) {
+      if (this.names.memberIs(0, name)) return true;
     }
+    // An object in an array is no member's value, as the contract has it.
+    if (this.depth < 2 || (this.arrays[this.depth - 1] as number) > 0) return false;
+    for (const { parent, member } of PARENTED_NAMES) {
+      if (this.names.memberIs(0, member) && this.names.memberIs(1, parent)) return true;
+    }
+    return false;
   }
 }
