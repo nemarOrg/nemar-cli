@@ -17,10 +17,17 @@
  *
  * A FILE THAT CANNOT BE READ is tried again at once, at most `DIRECT_TRIES` times in all and while the pass has
  * retries left, for what may pass (a broken connection, 429 or 5xx). One that still fails is left to a later turn, and
- * `reached` says whether the store answered for another file of the product: only then is the failure this file's own,
- * and only those turns count toward the row's end, so an outage ends no row. A group in which `DIRECT_UNREAD_STOP`
- * files failed starts no other file: a store that hangs would cost a time limit for each. Such a group is not decided
- * `mismatch`, because a file it never asked for may hold a fact.
+ * `reached` says whether the store answered a request of the same method for another file of the product: only then is
+ * the failure this file's own, and only those turns count toward the row's end, so an outage ends no row, not even one
+ * of GETs alone. A group in which `DIRECT_UNREAD_STOP` files failed starts no other file: a store that hangs would
+ * cost a time limit for each. Such a group is not decided `mismatch`, because a file it never asked for may hold a
+ * fact.
+ *
+ * WHAT IS NOT COVERED. A row that ends for a file nobody could read is looked over once for a runner fact in its other
+ * files (`findDirectFacts`), as far as that pass's budget goes. A fact in the unread file itself, in a file past the
+ * budget, or in one that also could not be read then is not found: the row ends `upload_mismatch`, not
+ * `runner_facts_public`, and the public files stay readable by their address until the orphan sweep deletes them, at
+ * least 7 days after the job ended. So does a row that ends for a wrong file: only its own group was looked at.
  */
 
 import { isSignalFile } from "../../../shared/compute-recipes.js";
@@ -35,6 +42,7 @@ import {
   derivativeFileRef,
   hashStoreObject,
   headPublicChecksum,
+  publicObjectAnswers,
 } from "./compute-product-location.js";
 import { DerivativeHeadError } from "./s3.js";
 
@@ -124,17 +132,39 @@ function mayPass(err: unknown): boolean {
   return !(err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError"));
 }
 
-/** `request`, sent again after a short random pause while it may pass, there are tries and the pass has retries. */
+/** How a file is asked for: a request to S3 by its method, or a read from the records bucket. */
+type Method = "GET" | "HEAD" | "records";
+
+/** A request for a file that stayed unanswered, and how it was asked. */
+class UnansweredError extends Error {
+  constructor(
+    readonly method: Method,
+    cause: unknown,
+  ) {
+    super("a file could not be read", { cause });
+    this.name = "UnansweredError";
+  }
+}
+
+/**
+ * `request`, sent again after a short random pause while it may pass, there are tries and the pass has retries, each
+ * as many requests as a read of that method takes. Notes the method in `answered` when it is answered.
+ */
 async function withTries<T>(
-  retries: { left: number },
-  cost: number,
+  { retries, answered }: { retries: { left: number }; answered: Set<Method> },
+  method: Method,
   request: () => Promise<T>,
 ): Promise<T> {
+  const cost = method === "records" ? 2 : 1;
   for (let attempt = 1; ; attempt++) {
     try {
-      return await request();
+      const answer = await request();
+      answered.add(method);
+      return answer;
     } catch (err) {
-      if (attempt >= DIRECT_TRIES || retries.left < cost || !mayPass(err)) throw err;
+      if (attempt >= DIRECT_TRIES || retries.left < cost || !mayPass(err)) {
+        throw new UnansweredError(method, err);
+      }
       retries.left -= cost;
       await new Promise((resolve) => setTimeout(resolve, Math.random() * RETRY_PAUSE_MS * attempt));
     }
@@ -149,24 +179,25 @@ const MISMATCH: Finding = { kind: "mismatch" };
 const sameFile = (file: DirectFile, found: { size: number; sha256: string }): Finding =>
   found.size === file.size && found.sha256 === file.sha256 ? { kind: "verified" } : MISMATCH;
 
-const notConfigured = (): Error => new Error("the store is not configured");
+const notConfigured = (method: Method): Error =>
+  new UnansweredError(method, new Error("the store is not configured"));
 
 async function verifyFile(
-  { env, checked, retries }: DirectProduct,
+  { env, checked, ...tries }: DirectProduct & { answered: Set<Method> },
   file: DirectFile,
   ref: StoreRef,
 ): Promise<Finding> {
   if (ref.store === "public") {
     if (checked && isCheckedText(file.path)) {
       if (file.size > DIRECT_CHECK_MAX_BYTES) return MISMATCH;
-      const read = await withTries(retries, 1, () => checkPublicText(env, ref, file));
-      if (read.kind === "later") throw notConfigured();
+      const read = await withTries(tries, "GET", () => checkPublicText(env, ref, file));
+      if (read.kind === "later") throw notConfigured("GET");
       if (read.kind !== "checked") return MISMATCH;
       if (read.verdict.kind === "clean") return { kind: "verified" };
       return { kind: "facts", count: read.verdict.kind === "fact" ? read.verdict.count : 1 };
     }
-    const head = await withTries(retries, 1, () => headPublicChecksum(env, ref.key));
-    if (head.kind === "later") throw notConfigured();
+    const head = await withTries(tries, "HEAD", () => headPublicChecksum(env, ref.key));
+    if (head.kind === "later") throw notConfigured("HEAD");
     if (head.kind === "absent" || head.encoded) return MISMATCH;
     // S3 verified this digest when the object was uploaded with a signed checksum: it is not read back.
     if (head.sha256 !== null) return sameFile(file, { size: head.size, sha256: head.sha256 });
@@ -174,26 +205,27 @@ async function verifyFile(
   // A signal goes direct only with a signed checksum, into the public store: without one it is never read back to
   // make up for it (ADR 0176 decision 8).
   if (isSignalFile(file.path)) return MISMATCH;
-  const read = await withTries(retries, ref.store === "public" ? 1 : 2, () =>
-    hashStoreObject(env, ref),
-  );
-  if (read.kind === "later") throw notConfigured();
+  const method = ref.store === "public" ? "GET" : "records";
+  const read = await withTries(tries, method, () => hashStoreObject(env, ref));
+  if (read.kind === "later") throw notConfigured(method);
   return read.kind === "absent" ? MISMATCH : sameFile(file, read);
 }
 
 /**
- * Whether the store answers for a file of the product outside `[start, end)`: one HEAD, of the first one there is.
- * False when there is none, so a product whose every file is unread is never blamed for it.
+ * Whether S3 answers a request of `method` for a file of the product outside `[start, end)`: one request, for the
+ * first one there is. False when there is none, so a product whose every file is unread is never blamed for it.
  */
-async function storeAnswers(product: DirectProduct, start: number, end: number): Promise<boolean> {
+async function storeAnswers(
+  product: DirectProduct,
+  start: number,
+  end: number,
+  method: "GET" | "HEAD",
+): Promise<boolean> {
   for (const [index, file] of product.files.entries()) {
     if (index >= start && index < end) continue;
     const ref = derivativeFileRef(product.row, file.path, isPrivate);
     if (ref.store !== "public") continue;
-    return headPublicChecksum(product.env, ref.key).then(
-      (head) => head.kind !== "later",
-      () => false,
-    );
+    return publicObjectAnswers(product.env, ref.key, method);
   }
   return false;
 }
@@ -220,6 +252,7 @@ export async function verifyDirectGroup(
   }
   const findings = new Map<number, Finding>();
   const failures = new Map<number, unknown>();
+  const asking = { ...product, answered: new Set<Method>() };
   let facts = 0;
   // The first lane alone takes the streamed files, before any other.
   const lane = async (takesStreamed: boolean): Promise<void> => {
@@ -227,7 +260,7 @@ export async function verifyDirectGroup(
       const index = (takesStreamed ? streamed.shift() : undefined) ?? others.shift();
       if (index === undefined) return;
       try {
-        const finding = await verifyFile(product, product.files[index] as DirectFile, refOf(index));
+        const finding = await verifyFile(asking, product.files[index] as DirectFile, refOf(index));
         findings.set(index, finding);
         if (finding.kind === "facts") facts += finding.count;
       } catch (err) {
@@ -243,14 +276,45 @@ export async function verifyDirectGroup(
   let index = start;
   while (index < end && findings.get(index)?.kind === "verified") index++;
   if (index === end) return { kind: "verified", files: end - start, unread: null };
-  const [failed, error] = [...failures].sort(([a], [b]) => a - b)[0] as [number, unknown];
+  const [, failure] = [...failures].sort(([a], [b]) => a - b)[0] as [number, unknown];
+  const method = failure instanceof UnansweredError ? failure.method : null;
   // The declaration and the manifest of this turn came from R2, so a file of the records bucket fails by itself. S3 is
-  // known to answer when it answered for another file, in this group or else in one more request.
+  // known to answer when it answered so for another file, in this group or else in one more request.
   const reached =
-    refOf(failed).store !== "public" ||
-    [...findings.keys()].some((i) => refOf(i).store === "public") ||
-    (await storeAnswers(product, start, end));
+    method === "records" ||
+    (method !== null &&
+      (asking.answered.has(method) || (await storeAnswers(product, start, end, method))));
+  const error = failure instanceof UnansweredError ? failure.cause : failure;
   return { kind: "verified", files: index - start, unread: { error, reached } };
+}
+
+/**
+ * How many runner facts the public text files from `start` on hold, as the first group that holds one says: each file
+ * looked at is one of `budget`, and at most `readMax` bytes are read. 0 when none was found, which is not that there
+ * is none (see the header).
+ */
+export async function findDirectFacts(
+  product: DirectProduct,
+  start: number,
+  budget: { left: number },
+  readMax: number,
+): Promise<number> {
+  if (!product.checked) return 0;
+  const files = product.files
+    .slice(start)
+    .filter((file) => isCheckedText(file.path) && !isPrivate(file.path));
+  const rest = { ...product, files };
+  let read = 0;
+  for (let at = 0; at < files.length && budget.left > 0; ) {
+    const end = directGroupEnd(files, at, budget.left, read, readMax);
+    if (end === at) return 0;
+    budget.left -= end - at;
+    const verdict = await verifyDirectGroup(rest, at, end);
+    if (verdict.kind === "facts") return verdict.count;
+    read += directReadBytes(files.slice(at, end));
+    at = end;
+  }
+  return 0;
 }
 
 const MISMATCH_GROUP: GroupVerdict = { kind: "mismatch" };

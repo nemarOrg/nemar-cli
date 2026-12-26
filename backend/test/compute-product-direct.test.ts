@@ -41,6 +41,7 @@ import {
   DIRECT_UNREAD_SPACING_MINUTES,
   DIRECT_UNREAD_TURNS,
   ORPHAN_DAYS,
+  TOUCH_ROW_SQL,
   derivativeTickWorstCase,
   derivativeTickWorstCaseD1,
   syncDerivatives,
@@ -2002,7 +2003,7 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
     expect((await stateOf(env, job)).state).toBe("stored");
   }, 30_000);
 
-  test("five requests are in flight at most, and one of them at most is a text over 512 KiB (MUTATION: a sixth lane; let every lane take a large text)", async () => {
+  test("five requests are in flight at most, and one of them at most is a text over 64 KiB (MUTATION: a sixth lane; let every lane take a large text)", async () => {
     const env = envOf();
     const { files } = await checkedJob(env, [
       ...texts(20),
@@ -2162,18 +2163,19 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
     const { job, files } = await checkedJob(env, texts(60));
     // past the runner file, which is not in S3 (the listing takes one unit)
     expect((await sync(env, { max_objects: 4 })).verified).toBe(3);
-    const nearlyOver = () =>
+    const withTurns = (attempts: number) =>
       sql(
         env,
         "UPDATE compute_derivatives SET attempts = ?1, last_attempt_at = datetime('now', '-1 days') WHERE stamp_id = ?2",
-        DIRECT_UNREAD_TURNS - 1,
+        attempts,
         job.stampId,
       );
     for (const op of ["GetObject", "HeadObject"] as const) {
       standin.failWith({ op, bucket: PUBLIC_BUCKET, status: 503, times: 10_000 });
     }
-    for (let turn = 0; turn < 3; turn++) {
-      await nearlyOver();
+    // a row with no such turn behind it, which starts a whole group, and one a turn from its end
+    for (const attempts of [0, DIRECT_UNREAD_TURNS - 1, DIRECT_UNREAD_TURNS - 1]) {
+      await withTurns(attempts);
       standin.log.length = 0;
       const r = await sync(env);
       expect([r.errored, r.failed, r.verified]).toEqual([1, 0, 0]);
@@ -2182,7 +2184,7 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
       expect(await stateOf(env, job)).toMatchObject({
         state: "copying",
         copied: 3,
-        attempts: DIRECT_UNREAD_TURNS - 1,
+        attempts,
       });
     }
     standin.clearFailures();
@@ -2238,7 +2240,7 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
     expect(await keysOf(pub(), publicPrefix(job))).toEqual([]);
   }, 30_000);
 
-  test("whether the store answers is read from the group's other files, or asked with one HEAD of a file outside it (MUTATION: always ask; ask for the unread file)", async () => {
+  test("whether the store answers is read from the group's other files, or asked with one request of the same method for a file outside it (MUTATION: always ask; ask for the unread file)", async () => {
     const env = envOf();
     const { job, paths } = await checkedJob(env, texts(3));
     const name = (e: { key: string | null }) => e.key?.slice(publicPrefix(job).length);
@@ -2258,7 +2260,7 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
     await sync(env, { max_objects: 2 });
     expect(asked().map((e) => [e.op, name(e)])).toEqual([
       ["GetObject", first],
-      ["HeadObject", second],
+      ["GetObject", second],
     ]);
     expect((await stateOf(env, job)).attempts).toBe(1);
     // Now one in the middle: the file after it was read in the same group, so nothing else is asked.
@@ -2304,15 +2306,8 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
     ]);
   });
 
-  test("a pass at the storing tick's bounds stays inside its counts on direct rows, with every request it may repeat repeated (MUTATION: retries without a budget)", async () => {
-    const env = envOf();
-    // No checksum is signed, so the .bin files take two requests each: the dearest a public file can be.
-    const extra = Array.from(
-      { length: 60 },
-      (_, i) => [`b${String(i).padStart(3, "0")}.bin`, enc(`${i}`)] as [string, Uint8Array],
-    );
-    const { job } = await runJob(env, { extra });
-    standin.log.length = 0;
+  /** One pass at the storing tick's bounds, and what it cost: every subrequest, and the D1 queries of them. */
+  async function measuredTick(env: Bindings) {
     const counts = { all: 0, d1: 0 };
     const counting = <T extends object>(real: T, names: string[], d1 = false): T =>
       new Proxy(real, {
@@ -2329,35 +2324,289 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
         },
       });
     const buckets = ["head", "get", "put", "list", "delete"];
+    const before = standin.log.length;
     // a statement is prepared once for each time it runs here, so preparing one counts it
-    const counted: Bindings = {
-      ...env,
-      DB: counting(env.DB, ["prepare"], true),
-      COMPUTE_RESULTS: counting(env.COMPUTE_RESULTS as R2Bucket, buckets),
-      COMPUTE_RECORDS: counting(env.COMPUTE_RECORDS as R2Bucket, buckets),
-      COMPUTE_DERIVATIVES: counting(env.COMPUTE_DERIVATIVES as R2Bucket, buckets),
-    };
-    // Every second request for a public file fails once: its first GET, after its HEAD.
+    const r = await syncDerivatives(
+      {
+        ...env,
+        DB: counting(env.DB, ["prepare"], true),
+        COMPUTE_RESULTS: counting(env.COMPUTE_RESULTS as R2Bucket, buckets),
+        COMPUTE_RECORDS: counting(env.COMPUTE_RECORDS as R2Bucket, buckets),
+        COMPUTE_DERIVATIVES: counting(env.COMPUTE_DERIVATIVES as R2Bucket, buckets),
+      },
+      {
+        maxObjects: DERIVATIVE_TICK_MAX_OBJECTS,
+        maxStamps: DERIVATIVE_TICK_STAMPS,
+        maxRows: DERIVATIVE_TICK_ROWS,
+        retention: false,
+      },
+    );
+    if (!r.available) throw new Error("the store is dark");
+    const all = counts.all + standin.log.length - before;
+    expect(all).toBeLessThanOrEqual(derivativeTickWorstCase());
+    expect(counts.d1).toBeLessThanOrEqual(derivativeTickWorstCaseD1());
+    return { ...r, all, d1: counts.d1 };
+  }
+
+  test("a pass at the storing tick's bounds stays inside its counts on direct rows, with every request it may repeat repeated (MUTATION: retries without a budget)", async () => {
+    const env = envOf();
+    // No checksum is signed, so the .bin files take two requests each: the dearest a public file can be.
+    const extra = Array.from(
+      { length: 60 },
+      (_, i) => [`b${String(i).padStart(3, "0")}.bin`, enc(`${i}`)] as [string, Uint8Array],
+    );
+    const { job } = await runJob(env, { extra });
+    standin.log.length = 0;
+    // Every request for one of them fails once, its HEAD and its GET.
     for (let i = 0; i < 60; i++) {
       const name = `b${String(i).padStart(3, "0")}.bin`;
       standin.failWith({ op: "GetObject", keyIncludes: name, status: 503 });
       standin.failWith({ op: "HeadObject", keyIncludes: name, status: 503 });
     }
-    const r = await syncDerivatives(counted, {
-      maxObjects: DERIVATIVE_TICK_MAX_OBJECTS,
-      maxStamps: DERIVATIVE_TICK_STAMPS,
-      maxRows: DERIVATIVE_TICK_ROWS,
-      retention: false,
-    });
-    if (!r.available) throw new Error("the store is dark");
+    const r = await measuredTick(env);
     expect(r.verified).toBeGreaterThan(0);
     expect(r.verified).toBeLessThan(DERIVATIVE_TICK_MAX_OBJECTS);
     // two requests a file at most, and one more for each object of the budget
     expect(asked().length).toBeGreaterThan(DERIVATIVE_TICK_MAX_OBJECTS * 2);
     expect(asked().length).toBeLessThanOrEqual(DERIVATIVE_TICK_MAX_OBJECTS * 3 + 1);
-    expect(counts.all + standin.log.length).toBeLessThanOrEqual(derivativeTickWorstCase());
-    expect(counts.d1).toBeLessThanOrEqual(derivativeTickWorstCaseD1());
     expect((await rowOf(env, job.stampId))?.state).toBe("copying");
+  }, 30_000);
+
+  test("so does a checked product with a file that cannot be read, on every turn to its end, and one with a runner fact (MUTATION: look for facts outside the budget)", async () => {
+    const env = envOf();
+    const unread = await checkedJob(env, texts(120));
+    const fact = await checkedJob(env, texts(60, { 30: enc('{"threads":1}') }));
+    // Both rows made, and the first one brought to its unread file.
+    standin.failWith({
+      op: "GetObject",
+      keyIncludes: `${folderOf(unread.job)}/t001.json`,
+      status: 503,
+      times: 100_000,
+    });
+    let turns = 0;
+    let failed = 0;
+    const spaced = "UPDATE compute_derivatives SET last_attempt_at = datetime('now', '-1 days')";
+    for (; turns < 8 && failed < 2; turns++) {
+      const r = await measuredTick(env);
+      failed += r.failed;
+      await sql(env, `${spaced} WHERE state = 'copying'`);
+      if (turns === 4) {
+        await sql(
+          env,
+          "UPDATE compute_derivatives SET attempts = ?1 WHERE stamp_id = ?2 AND attempts > 0",
+          DIRECT_UNREAD_TURNS - 1,
+          unread.job.stampId,
+        );
+        standin.log.length = 0;
+      }
+    }
+    // the last turn: the unread file three times, another file once, and the rest of the budget looked over
+    expect(turns).toBe(6);
+    const last = asked().filter((e) => e.key?.includes(folderOf(unread.job)) === true);
+    expect(last).toHaveLength(3 + 1 + DERIVATIVE_TICK_MAX_OBJECTS - 1);
+    expect((await stateOf(env, unread.job)).failure).toBe("upload_mismatch");
+    expect((await stateOf(env, fact.job)).failure).toBe("runner_facts_public");
+  }, 60_000);
+
+  /** Put another job on the row, from 0, as a restore of its key by a later run does. */
+  const LATER = `job_${"d".repeat(24)}`;
+  const swap = (env: Bindings, job: Job) =>
+    sql(
+      env,
+      "UPDATE compute_derivatives SET job_id = ?1, copied = 0, attempts = 0, last_attempt_at = NULL WHERE stamp_id = ?2",
+      LATER,
+      job.stampId,
+    );
+
+  test("what a slow pass found of one run never ends, notes or touches a later run's row (MUTATION: drop the job from any of these writes)", async () => {
+    for (const kind of ["mismatch", "fact", "unread", "turn"] as const) {
+      const env = envOf();
+      const wrong = (path: string, bytes: Uint8Array) =>
+        kind === "mismatch" && path.endsWith("t002.json") ? enc('{"i":3}') : bytes;
+      const over = kind === "fact" ? { 2: enc('{"threads":1}') } : {};
+      const { job } = await checkedJob(env, texts(6, over), wrong);
+      expect((await sync(env, { max_objects: 7 })).verified).toBe(6);
+      if (kind === "unread") {
+        standin.failWith({ op: "GetObject", keyIncludes: "t000.json", status: 403 });
+      }
+      await sql(
+        env,
+        "UPDATE compute_derivatives SET last_attempt_at = datetime('now', '-1 days') WHERE stamp_id = ?1",
+        job.stampId,
+      );
+      let begun = false;
+      if (kind !== "turn") {
+        watchingRequests(0, async (key) => {
+          if (begun || !key.endsWith("t000.json")) return;
+          begun = true;
+          await swap(env, job);
+        });
+      }
+      const real = env.DB;
+      const DB = {
+        prepare: (text: string) => {
+          const statement = real.prepare(text);
+          if (kind !== "turn" || text !== TOUCH_ROW_SQL) return statement;
+          return {
+            bind: (...binds: unknown[]) => ({
+              run: async () => {
+                await swap(env, job);
+                return statement.bind(...binds).run();
+              },
+            }),
+          };
+        },
+        batch: (statements: D1PreparedStatement[]) => real.batch(statements),
+      } as unknown as D1Database;
+      const r = await sync({ ...env, DB });
+      globalThis.fetch = ORIGINAL_FETCH;
+      standin.clearFailures();
+      const row = await env.DB.prepare(
+        "SELECT job_id, state, copied, attempts, last_attempt_at FROM compute_derivatives WHERE stamp_id = ?1",
+      )
+        .bind(job.stampId)
+        .first();
+      expect([kind, r.failed, row]).toEqual([
+        kind,
+        0,
+        { job_id: LATER, state: "copying", copied: 0, attempts: 0, last_attempt_at: null },
+      ]);
+      await sql(
+        env,
+        "UPDATE compute_derivatives SET expires_at = datetime('now') WHERE stamp_id = ?1",
+        job.stampId,
+      );
+    }
+  }, 30_000);
+
+  test("nor does it store the later run's row, or count down its cleanup (MUTATION: drop the job from the store; from either count of the cleanup)", async () => {
+    const env = envOf();
+    const { job } = await checkedJob(env, texts(4));
+    let begun = false;
+    const records = new Proxy(env.COMPUTE_RECORDS as R2Bucket, {
+      get(target, name) {
+        const value = Reflect.get(target, name, target);
+        if (typeof value !== "function") return value;
+        return async (...args: unknown[]) => {
+          // The description is written: the later run is as far as this one was.
+          if (name === "put" && !begun) {
+            begun = true;
+            await sql(
+              env,
+              "UPDATE compute_derivatives SET job_id = ?1 WHERE stamp_id = ?2",
+              LATER,
+              job.stampId,
+            );
+          }
+          return value.apply(target, args);
+        };
+      },
+    });
+    const r = await sync({ ...env, COMPUTE_RECORDS: records });
+    expect([begun, r.stored, r.later]).toEqual([true, 0, 1]);
+    expect(await rowOf(env, job.stampId)).toMatchObject({ state: "copying", job_id: LATER });
+
+    // A failed row's folder is emptied in two passes: one deletes the versions, one finds none.
+    for (const [op, ended] of [
+      ["DeleteObjects", "-1 hours"],
+      ["ListObjectVersions", "-3 days"],
+    ] as const) {
+      await sql(
+        env,
+        `UPDATE compute_derivatives SET job_id = ?1, state = 'failed', failure = 'runner_facts_public', copied = 9,
+                ended_at = datetime('now', '${ended}') WHERE stamp_id = ?2`,
+        job.jobId,
+        job.stampId,
+      );
+      let swapped = false;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = input instanceof Request ? input : new Request(input, init);
+        const query = new URL(request.url).searchParams;
+        if (!swapped && query.has(op === "DeleteObjects" ? "delete" : "versions")) {
+          swapped = true;
+          await sql(
+            env,
+            "UPDATE compute_derivatives SET job_id = ?1 WHERE stamp_id = ?2",
+            LATER,
+            job.stampId,
+          );
+        }
+        return ORIGINAL_FETCH(request);
+      }) as typeof fetch;
+      await sync(env);
+      globalThis.fetch = ORIGINAL_FETCH;
+      expect([op, swapped, (await rowOf(env, job.stampId))?.copied]).toEqual([op, true, 9]);
+    }
+  }, 30_000);
+
+  test("a fault of GETs alone ends no row, though HEADs are answered (MUTATION: take a HEAD as proof)", async () => {
+    const env = envOf();
+    const { job } = await checkedJob(env, texts(20));
+    expect((await sync(env, { max_objects: 4 })).verified).toBe(3);
+    standin.failWith({ op: "GetObject", bucket: PUBLIC_BUCKET, status: 503, times: 100_000 });
+    for (const attempts of [0, DIRECT_UNREAD_TURNS - 1]) {
+      await sql(
+        env,
+        "UPDATE compute_derivatives SET attempts = ?1, last_attempt_at = datetime('now', '-1 days') WHERE stamp_id = ?2",
+        attempts,
+        job.stampId,
+      );
+      standin.log.length = 0;
+      expect((await sync(env)).errored).toBe(1);
+      expect(await stateOf(env, job)).toMatchObject({ state: "copying", attempts });
+    }
+    standin.clearFailures();
+    expect((await sync(env)).stored).toBe(1);
+  }, 30_000);
+
+  test("a stuck row asks for its unread file and one other, leaving the pass to other rows, and goes on in the turn that reads it (MUTATION: a whole group each turn)", async () => {
+    const env = envOf();
+    const { job, paths, files } = await checkedJob(env, texts(40));
+    const name = (e: { key: string | null }) => e.key?.slice(publicPrefix(job).length);
+    const later = () =>
+      sql(
+        env,
+        "UPDATE compute_derivatives SET last_attempt_at = datetime('now', '-1 days') WHERE stamp_id = ?1",
+        job.stampId,
+      );
+    standin.failWith({ op: "GetObject", keyIncludes: "t001.json", status: 403, times: 4 });
+    await sync(env);
+    for (const attempts of [1, 2, 3]) {
+      await later();
+      standin.log.length = 0;
+      await sync(env);
+      expect((await stateOf(env, job)).attempts).toBe(attempts);
+    }
+    expect(asked().map(name)).toEqual(["t001.json", paths[0] as string]);
+    await later();
+    // read at last: it is counted alone, and the rest of the row in one group
+    const counted = countingAdvances(env);
+    expect((await sync(counted.env)).stored).toBe(1);
+    expect(counted.seen.advances).toBe(2);
+    expect(await stateOf(env, job)).toMatchObject({ copied: files.size, attempts: 0 });
+  }, 30_000);
+
+  test("a row that ends for an unread file is looked over once for a runner fact in the files after it, as far as the budget goes (MUTATION: end it unlooked)", async () => {
+    for (const [budget, failure, left] of [
+      [100, "runner_facts_public", 0],
+      [10, "upload_mismatch", 1],
+    ] as const) {
+      const env = envOf();
+      const { job, paths } = await checkedJob(env, texts(30, { 25: enc('{"gpu_name":"x"}') }));
+      const at = paths.indexOf("t001.json");
+      standin.failWith({ op: "GetObject", keyIncludes: "t001.json", status: 403, times: 100 });
+      expect((await sync(env, { max_objects: at + 3 })).verified).toBe(at);
+      await sql(
+        env,
+        "UPDATE compute_derivatives SET attempts = ?1, last_attempt_at = datetime('now', '-1 days') WHERE stamp_id = ?2",
+        DIRECT_UNREAD_TURNS - 1,
+        job.stampId,
+      );
+      await sync(env, { max_objects: budget });
+      expect((await stateOf(env, job)).failure).toBe(failure);
+      expect(Math.min((await keysOf(pub(), publicPrefix(job))).length, 1)).toBe(left);
+      standin.clearFailures();
+    }
   }, 30_000);
 
   test("where a group ends: 250 files, 16 MiB to read, a larger file alone, signals free (MUTATION: any bound)", () => {
