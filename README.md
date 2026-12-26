@@ -298,9 +298,9 @@ nemar dataset download <id>    # Download dataset (with data)
 nemar dataset clone <id>       # Clone metadata only (--backend <name or origin> to read from one backend, see 'nemar backend list')
 nemar dataset get [files]      # Download annexed data files (--all includes historical versions)
 nemar dataset drop [files]     # Free local copies of data
-nemar dataset list             # List all datasets (--mine for own)
-nemar dataset search <query>   # Search every dataset you can see: public ones, plus your own and collaborated private datasets when signed in, and all datasets for administrators
-nemar dataset status <id>      # Check dataset status
+nemar dataset list             # List the datasets of every backend you can read (--mine for your own, --backend <name or origin> for one)
+nemar dataset search <query>   # Search them: NEMAR's by meaning, including your own and shared pre-published datasets when signed in (all, for administrators); other backends by id and name
+nemar dataset status <id>      # Show a dataset and the backend that holds it (--backend to ask one)
 nemar dataset release <id>     # Create version bump PR
 nemar dataset update [path]    # Push local changes via PR (needs -m title and --description)
 nemar dataset save             # Stage and commit changes
