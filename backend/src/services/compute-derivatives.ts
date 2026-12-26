@@ -154,6 +154,7 @@ import {
   RECORD_READ_MAX_BYTES,
   TABLE_READ_MAX_BYTES,
 } from "./compute-derivative-constants.js";
+import { directGroupEnd, directReadBytes, verifyDirectGroup } from "./compute-direct-verify.js";
 import { readInputStores } from "./compute-input-stores.js";
 import { OPEN_LICENSE_TIERS, directRuleOf } from "./compute-outputs.js";
 import {
@@ -300,14 +301,15 @@ export const DERIVATIVE_TICK_SUBREQUEST_CEILING = 300;
  *     version 1, the put 1), the store 1 and a late object dropped (2): 10 (a failure is 4: the statement, and a
  *     listing, a delete and a count of its own key). A row stored direct (card D2 decision 19) costs no more: its
  *     turn, its declaration and its manifest (4), and at its end the description (the record 1, the version 1,
- *     the two puts 2) and the store 1: 9; a runner-fact failure instead ends the row and deletes one batch
+ *     the two puts 2) and the store 1: 9 (a turn that ends at an unread file instead asks the store for another
+ *     file and counts itself: 2); a runner-fact failure instead ends the row and deletes one batch
  *     of its public versions (the statement, a version listing, a delete and the count: 4), the rest left to the
  *     daily cleanup; its two listings (two calls per 1,000 objects) are charged to the object budget
  *     (`directListingUnits`), and so is each file it verifies;
  *   an object: the source's head, the copy, the target's head and the count, 4 (a direct row's file: a checked
- *     rule's public `.json` or `.tsv` file is one read, hashed and checked from the same bytes, and the count, 2;
- *     another public file its checksum HEAD, its read and the count, 3; a records file, the runner file, its
- *     head, one ranged read and the count, 3);
+ *     rule's public `.json` or `.tsv` file is one read, hashed and checked from the same bytes; another public file
+ *     its checksum HEAD and its read, 2; a records file, the runner file, its head and one ranged read, 2; the count,
+ *     one for each group, so at most 1 a file; and the pass's retries, `Budgets.retries`, 1 a file: 4);
  *   a run's stored checkpoint resolved, up to the stamps and rows of the pass, 5 each;
  *   with `orphans`, the orphan sweep of a pass with retention over that many stamps (`orphanWorstCase`, card D4);
  *   with `purges`, the purge of a pass with retention over that many deleted datasets (`purgeWorstCase`, card D8).
@@ -1336,6 +1338,15 @@ export const ADVANCE_COPIED_SQL = `UPDATE compute_derivatives SET copied = copie
  WHERE key = ?1 AND state = 'copying' AND copied = ?2 AND expires_at IS NULL`;
 
 /**
+ * Count the files of a direct row's group, all verified: only the caller that holds the count, as above, and only
+ * while the row is still that job's, because a later run can start the same key again from 0. `?1` key, `?2` the
+ * count it holds, `?3` the files verified, `?4` the job.
+ */
+export const ADVANCE_VERIFIED_SQL = `UPDATE compute_derivatives SET copied = copied + ?3, attempts = 0
+ WHERE key = ?1 AND state = 'copying' AND copied = ?2 AND job_id = ?4 AND expires_at IS NULL
+   AND location IS NULL`;
+
+/**
  * End a row stored direct `failed` with a word (card D2 decision 7), its count set to 0: `CLEAN_ROWS_SQL` never
  * selects it (its objects are left to the orphan sweep, card D4) and its key may be stored again by a later run.
  * `?1` key, `?2` word.
@@ -1575,6 +1586,12 @@ interface Budgets {
   copies: Budget;
   /** What the copy budget was at the start of the pass. */
   copiesFull: number;
+  /**
+   * The requests for a direct row's files the pass may send again after a failure. As many as the objects: a file
+   * takes at most two requests and its share of a group's count, so with one more each stays inside the four
+   * subrequests an object is counted at (`derivativeTickWorstCase`).
+   */
+  retries: Budget;
   /** The bytes a pass reads to hash a direct row's files (`DIRECT_HASH_BYTES_PER_PASS` unless a caller says). */
   hashBytes: number;
   deletes: Budget;
@@ -2224,9 +2241,6 @@ async function copyRow(
 /** The bytes one pass hashes at most (card D2 decision 7); a larger file is hashed alone, in a pass of its own. */
 export const DIRECT_HASH_BYTES_PER_PASS = 256 * 1024 * 1024;
 
-/** The most a checked row's public `.json` and `.tsv` files are read for the runner-fact check, each and all. */
-export const DIRECT_CHECK_MAX_BYTES = 64 * 1024 * 1024;
-
 /**
  * The copy budget's units a direct row's first turn takes for its two listings: two list calls per 1,000
  * objects (card D2 decision 19), counted as object units of four subrequests each, so the listing of even the
@@ -2237,6 +2251,14 @@ export function directListingUnits(objects: number): number {
 }
 
 const isCheckedText = (path: string): boolean => path.endsWith(".json") || path.endsWith(".tsv");
+
+/**
+ * The turns in a row that end a direct row for a file that cannot be read while the store answers for the others, and
+ * the minutes that must lie between two turns for the later one to count: at least 15 hours in all, so a fault of the
+ * store that spares some of its objects does not end a good row, and passes started by hand add nothing.
+ */
+export const DIRECT_UNREAD_TURNS = 96;
+export const DIRECT_UNREAD_SPACING_MINUTES = 10;
 
 /** End a row stored direct `failed` (its objects left to the orphan sweep), and say so. */
 async function failDirectRow(
@@ -2255,24 +2277,47 @@ async function failDirectRow(
 }
 
 /**
+ * A direct row's turn that ended at a file it could not read (`verifyDirectGroup`), after what was verified before it
+ * was counted: `errored`, and the row waits for its next turn. The turn counts toward the row's end only when it
+ * verified nothing, the store answered for another file, and it is `DIRECT_UNREAD_SPACING_MINUTES` after the turn
+ * before it. `DIRECT_UNREAD_TURNS` of those in a row end the row `upload_mismatch`, so that a file nobody can read
+ * does not keep its product public and unchecked for ever: the orphan sweep then deletes the folder.
+ */
+async function unreadTurn(
+  db: D1Database,
+  row: DerivativeRow,
+  unread: { error: unknown; reached: boolean },
+  progressed: boolean,
+  counts: DerivativeSyncCounts,
+): Promise<void> {
+  counts.errored++;
+  const last = row.last_attempt_at === null ? 0 : Date.parse(`${row.last_attempt_at.replace(" ", "T")}Z`);
+  const spaced = Date.now() - last >= DIRECT_UNREAD_SPACING_MINUTES * 60_000;
+  const counted = unread.reached && !progressed && spaced;
+  const turns = progressed ? 0 : row.attempts + (counted ? 1 : 0);
+  console.error(
+    `[compute-derivatives] direct_unread key=${row.key.slice(0, 12)} error=${errorName(unread.error)} store_answers=${unread.reached} turns=${turns}`,
+  );
+  if (!counted) return;
+  if (turns >= DIRECT_UNREAD_TURNS) return failDirectRow(db, row, "upload_mismatch", counts);
+  await db.prepare(NOTE_FAILED_TURN_SQL).bind(row.key).run();
+}
+
+/**
  * Verify and publish a row whose product went direct (card D2 decision 7), within the budget: no byte is copied.
  * At its first turn (`copied = 0`) its public folder and records prefix together must list exactly the manifest's
- * product files at their sizes; then each file, in manifest order from `copied`, has its size and SHA-256 checked,
- * one object unit of the budget each and at most `Budgets.hashBytes` a pass: a public file uploaded with a signed
- * checksum by a HEAD in checksum mode, any other file read and hashed (streamed from S3, read in ranges from R2).
- * A derivative signal (`.bzx`) is verified by that HEAD alone, whatever its size, and never read: a HEAD that names
- * no digest fails the row, and its bytes never count against `Budgets.hashBytes` (ADR 0176 decision 8).
- * For a `checked` rule each public `.json` and `.tsv` file is read once, in that same step: its bytes are hashed
- * and checked for a runner fact (`runnerFactProblems`), so the check is bounded by the same budget. When every file
- * holds, the full `derivative.json` goes to the records prefix and the public one to the folder, and the row is
- * stored. A difference fails the row `upload_mismatch` with `copied = 0` (the cleanup never selects it; its objects
+ * product files at their sizes; then the files, in manifest order from `copied`, are verified in groups
+ * (`verifyDirectGroup` in `compute-direct-verify.ts`, which says how each kind of file is checked), one object unit of
+ * the budget a file and at most `Budgets.hashBytes` a turn, and each group's verified files are counted in one
+ * statement. When every file holds, the full `derivative.json` goes to the records prefix and the public one to the
+ * folder, and the row is stored. A difference fails the row `upload_mismatch` with `copied = 0` (the cleanup never selects it; its objects
  * are the orphan sweep's, card D4). A runner fact fails it `runner_facts_public` with its count of objects left
  * (`FAIL_ROW_SQL`), so the cleanup selects it until its public folder holds no version and its public objects go
  * in this pass as far as the delete budget reaches, durably after it (`cleanRow` keeps its records prefix). A store
- * that cannot be reached is `later`.
+ * that is not configured is `later`; a file that cannot be read is `unreadTurn`'s.
  *
- * KNOWN LIMIT: a turn left `later` here counts no attempt (`attempts`, `DERIVATIVE_MAX_ATTEMPTS`), unlike a refused
- * copy's (`failedTurn`), so an outage of S3 never ends a direct row, and the row takes its turn again on every pass.
+ * KNOWN LIMIT: `attempts` counts only the turns `unreadTurn` says, unlike a refused copy's (`failedTurn`), so an
+ * outage of S3 never ends a direct row, and the row takes its turn again on every pass.
  * Direct rows are served first (`SERVED_FIRST_SQL`), so as many of them as a pass has row slots (three on the tick)
  * can hold every slot while the outage lasts: rows of superseded versions then get none, and the current release's
  * copying rows only their share of the turns, though the results bucket they copy from can be reached.
@@ -2334,74 +2379,34 @@ async function storeDirectRow(
     }
   }
 
-  let hashed = 0;
+  let read = 0;
+  let progressed = false;
+  const verifying = { env: stores.env, row, files, checked, retries: budgets.retries };
   while (copied < files.length && budgets.copies.left > 0) {
-    const file = files[copied] as ProductFile;
-    // A derivative signal is verified by one HEAD and never read (ADR 0176 decision 8): no byte of it counts against
-    // the pass's read budget, whatever its size.
-    const signal = isSignalFile(file.path);
-    // A file over the pass's read budget is hashed alone, in a pass of its own.
-    if (!signal && hashed > 0 && hashed + file.size > budgets.hashBytes) break;
-    const ref = derivativeFileRef(row, file.path, isPrivate);
-    let found: { size: number; sha256: string } | null = null;
-    let problems = 0;
-    if (signal) {
-      // Uploaded only with a signed checksum (the outputs route sends no other `.bzx` direct): S3 answers the digest
-      // it verified. A signal it answers none for, or one outside the public store, is never read back to make up
-      // for it: the row fails.
-      if (ref.store !== "public") return failDirectRow(db, row, "upload_mismatch", counts);
-      const head = await headPublicChecksum(stores.env, ref.key);
-      if (head.kind === "later") {
-        counts.later++;
-        return;
-      }
-      if (head.kind === "absent" || head.sha256 === null) {
-        return failDirectRow(db, row, "upload_mismatch", counts);
-      }
-      found = { size: head.size, sha256: head.sha256 };
-    } else if (ref.store === "public" && checked && isCheckedText(file.path)) {
-      // Read once: these bytes are hashed and checked for a runner fact (decision 21 bounds them at 64 MiB).
-      const read = await readStoreObject(stores.env, ref, DIRECT_CHECK_MAX_BYTES);
-      if (read.kind === "later") {
-        counts.later++;
-        return;
-      }
-      if (read.kind !== "ok") return failDirectRow(db, row, "upload_mismatch", counts);
-      found = {
-        size: read.bytes.byteLength,
-        sha256: createHash("sha256").update(read.bytes).digest("hex"),
-      };
-      problems = runnerFactProblems(file.path, read.bytes).length;
-    } else if (ref.store === "public") {
-      const head = await headPublicChecksum(stores.env, ref.key);
-      if (head.kind === "later") {
-        counts.later++;
-        return;
-      }
-      if (head.kind === "absent") return failDirectRow(db, row, "upload_mismatch", counts);
-      // S3 verified this digest when the object was uploaded with a signed checksum: it is not read back.
-      if (head.sha256 !== null) found = { size: head.size, sha256: head.sha256 };
+    // A file over the pass's read budget is read alone, in a pass of its own.
+    const end = directGroupEnd(files, copied, budgets.copies.left, read, budgets.hashBytes);
+    if (end === copied) break;
+    budgets.copies.left -= end - copied;
+    read += directReadBytes(files.slice(copied, end));
+    const verdict = await verifyDirectGroup(verifying, copied, end);
+    if (verdict.kind === "facts") {
+      return failRunnerFacts(stores, db, row, verdict.count, budgets, counts);
     }
-    if (found === null) {
-      const read = await hashStoreObject(stores.env, ref);
-      if (read.kind === "later") {
-        counts.later++;
-        return;
-      }
-      if (read.kind === "absent") return failDirectRow(db, row, "upload_mismatch", counts);
-      found = read;
+    if (verdict.kind === "mismatch") return failDirectRow(db, row, "upload_mismatch", counts);
+    if (verdict.files > 0) {
+      const advanced = await db
+        .prepare(ADVANCE_VERIFIED_SQL)
+        .bind(row.key, copied, verdict.files, row.job_id)
+        .run();
+      // Another call, an expiry, a dataset's deletion or a later run took the row: this call stops on it.
+      if ((advanced.meta?.changes ?? 0) === 0) return;
+      copied += verdict.files;
+      counts.verified += verdict.files;
+      progressed = true;
     }
-    budgets.copies.left--;
-    if (!signal) hashed += file.size;
-    if (found.size !== file.size || found.sha256 !== file.sha256) {
-      return failDirectRow(db, row, "upload_mismatch", counts);
+    if (verdict.unread !== null) {
+      return unreadTurn(db, row, verdict.unread, progressed, counts);
     }
-    if (problems > 0) return failRunnerFacts(stores, db, row, problems, budgets, counts);
-    const advanced = await db.prepare(ADVANCE_COPIED_SQL).bind(row.key, copied).run();
-    // Another call, an expiry or a dataset's deletion took the row: this call stops on it.
-    if ((advanced.meta?.changes ?? 0) === 0) return;
-    copied++;
-    counts.verified++;
   }
   if (copied < files.length) return;
 
@@ -2536,6 +2541,7 @@ export async function syncDerivatives(
   const budgets: Budgets = {
     copies: { left: copies },
     copiesFull: copies,
+    retries: { left: copies },
     hashBytes: bounded(
       options.maxHashBytes,
       DIRECT_HASH_BYTES_PER_PASS,
@@ -2632,7 +2638,9 @@ export async function syncDerivatives(
             `[compute-derivatives] row_failed key=${row.key.slice(0, 12)} error=${errorName(err)}`,
           );
           counts.errored++;
-          // A turn that threw is a turn without progress: it counts toward the row's tries.
+          // A turn that threw is a turn without progress: it counts toward a copied row's tries. A direct row's count
+          // only what `unreadTurn` says, because an outage throws here too.
+          if (row.location === null) continue;
           await db
             .prepare(NOTE_FAILED_TURN_SQL)
             .bind(row.key)
