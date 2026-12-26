@@ -7,7 +7,7 @@
 Issue #2738, epic #2737.
 
 Refines [ADR 0114](0114-an-authenticated-data-host-is-read-through-the-clis-own-remote-and-credential-helper.md), as [ADR 0162](0162-the-default-data-host-derives-from-the-api-host.md) left it (how a client learns what a data host serves; where a key may go is unchanged), and [ADR 0136](0136-nemars-design-principles-and-what-a-third-party-must-do-to-connect.md) (its principle P1, for a backend).
-It supersedes nothing.
+It supersedes ADR 0114's clause on which host `nemar dataset clone` asks, and its `--host`.
 
 ## Context
 
@@ -43,6 +43,7 @@ A third backend, or a new capability of one of the two, would be another special
    A 401 is neither: no credential was sent, or the one that was sent was refused, which is also nemar-api's answer to a refused key for a pre-published dataset.
    No list of who holds which id is kept anywhere.
    A data host's descriptor is fetched only by a signed-in run that needs that backend, so ADR 0114's rule stands: a signed-out run never asks a data host.
+   A descriptor that cannot be read never takes away what the CLI knows without one.
 5. **Every backend passes one conformance suite, and declares a capability only when the suite has cases for it.**
    The suite of a contract version lives beside the contract and is copied with it, as the Zarr suite is (ADR 0124, decision 3).
    nemar-api declares `catalog` and `manifest` and nothing else: it serves no git and no object by its key on its own origin.
