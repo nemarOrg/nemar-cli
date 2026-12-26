@@ -588,6 +588,23 @@ export function derivativeRecordsRef(row: LocatedDerivative, path: string): Stor
   return { store: "records", key: `${derivativeRecordsPrefix(locationFieldsOf(row))}${path}` };
 }
 
+/** What ends the key of a direct job's kept product list, after its folder's name. */
+export const PRODUCT_LIST_SUFFIX = ".product.json";
+
+/**
+ * Where a direct job's product list is kept from keying to storing (ADR 0175, `compute-product-list.ts`):
+ * `derivative-records/{dataset}/{folder}.product.json`, beside the folder's records prefix and never in it, because
+ * that prefix must list exactly the product's files. A copied row throws.
+ */
+export function productListRef(row: LocatedDerivative): StoreRef {
+  return { store: "records", key: productListKeyOf(derivativeRecordsPrefixOf(row)) };
+}
+
+/** The key of the list kept beside a records prefix (`derivative-records/{dataset}/{folder}/`). */
+export function productListKeyOf(recordsPrefix: string): string {
+  return `${recordsPrefix.slice(0, -1)}${PRODUCT_LIST_SUFFIX}`;
+}
+
 /** The public prefix of a row stored direct (`{dataset}/nemar-derivatives/{folder}/`). A copied row throws. */
 export function derivativePublicPrefixOf(row: LocatedDerivative): string {
   if (row.location !== null) throw new RangeError("a copied row has no public prefix");

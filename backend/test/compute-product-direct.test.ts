@@ -41,6 +41,7 @@ import {
   DIRECT_UNREAD_SPACING_MINUTES,
   DIRECT_UNREAD_TURNS,
   ORPHAN_DAYS,
+  PRODUCT_LIST_AUDIT_ACTION,
   TOUCH_ROW_SQL,
   derivativeTickWorstCase,
   derivativeTickWorstCaseD1,
@@ -2491,7 +2492,7 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
         if (typeof value !== "function") return value;
         return async (...args: unknown[]) => {
           // The description is written: the later run is as far as this one was.
-          if (name === "put" && !begun) {
+          if (name === "put" && !begun && String(args[0]).endsWith("/derivative.json")) {
             begun = true;
             await sql(
               env,
@@ -2706,10 +2707,263 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
     expect(left).toBeNull();
     for (let pass = 0; pass < 6; pass++) expect((await sync(env)).stored).toBe(0);
     expect((await rowOf(env, job.stampId))?.state).toBe("expired");
-    // The purge takes everything of the dataset.
+    // The purge takes everything of the dataset, the kept list with it.
     expect(await keysOf(pub(), publicPrefix(job))).toEqual([]);
     expect(await keysOf(fx.harness.records, `derivative-records/${job.id}/`)).toEqual([]);
   }, 30_000);
+
+  // --- The product list kept from keying to storing (plan store-rate, card SR3) ---
+
+  const listKey = (job: Job) => `${recordsPrefix(job).slice(0, -1)}.product.json`;
+  const keptList = (job: Job) => bytesOf(fx.harness.records, listKey(job));
+  const listAudits = async (env: Bindings, job: Job) =>
+    (
+      await env.DB.prepare(
+        `SELECT a.details FROM audit_log a JOIN compute_derivatives r ON r.key = a.resource_id
+          WHERE a.action = ?1 AND a.resource_type = 'compute_derivative' AND r.stamp_id = ?2 ORDER BY a.id`,
+      )
+        .bind(PRODUCT_LIST_AUDIT_ACTION, job.stampId)
+        .all<{ details: string }>()
+    ).results.map((row) => JSON.parse(row.details));
+  /** What the results bucket's expiry takes: the job's manifest, its declaration, everything. */
+  const resultsExpired = async (job: Job) => {
+    const keys = await keysOf(fx.harness.results, `jobs/${job.jobId}/`);
+    expect(keys.length).toBeGreaterThan(0);
+    await fx.harness.results.delete(keys);
+  };
+  const ended = (env: Bindings, job: Job, days: number) =>
+    sql(
+      env,
+      `UPDATE compute_jobs SET ended_at = datetime('now', '-${days} days') WHERE id = ?1`,
+      job.jobId,
+    );
+
+  test("the list is kept beside the records folder with its digest in D1, the row is stored from it after the results have expired, and it is then gone (MUTATION: read the results bucket; keep the list; write no digest)", async () => {
+    const env = envOf();
+    const { job, paths, files } = await checkedJob(env, texts(8));
+    expect((await sync(env, { max_objects: 4 })).verified).toBe(3);
+    const bytes = (await keptList(job)) as Uint8Array;
+    expect(await listAudits(env, job)).toEqual([{ job_id: job.jobId, sha256: sha(bytes) }]);
+    const list = JSON.parse(new TextDecoder().decode(bytes));
+    expect(list).toEqual({
+      format: "nemar.product-list.v1",
+      product_location: publicPrefix(job),
+      product_records: recordsPrefix(job),
+      product_rule: "checked",
+      files: paths.map((path) => {
+        const file = files.get(`product/${path}`) as Uint8Array;
+        return { path, size: file.length, sha256: sha(file) };
+      }),
+    });
+    // Private: in the records bucket only, and not in the folder, which must list exactly the product's files.
+    expect((await keysOf(pub(), "")).filter((key) => key.includes(".product.json"))).toEqual([]);
+    expect(await keysOf(fx.harness.records, recordsPrefix(job))).toEqual([
+      `${recordsPrefix(job)}desc-nemarfloor_runner.json`,
+    ]);
+    await resultsExpired(job);
+    expect((await sync(env, { max_objects: 5 })).verified).toBe(5);
+    const r = await sync(env);
+    expect([r.stored, r.errored]).toEqual([1, 0]);
+    expect(await keptList(job)).toBeNull();
+    const described = (await keysOf(pub(), publicPrefix(job))).concat(
+      await keysOf(fx.harness.records, recordsPrefix(job)),
+    );
+    for (const key of described.filter((k) => k.endsWith("derivative.json"))) {
+      const text = await bytesOf(
+        key.startsWith("derivative-records/") ? fx.harness.records : pub(),
+        key,
+      );
+      expect(new TextDecoder().decode(text as Uint8Array)).not.toContain(".product.json");
+    }
+  }, 30_000);
+
+  test("a list whose results are gone still finds the runner fact its files hold (MUTATION: take the rule from anywhere else)", async () => {
+    const env = envOf();
+    const { job } = await checkedJob(env, texts(8, { 7: enc('{"threads":1}') }));
+    expect((await sync(env, { max_objects: 4 })).verified).toBe(3);
+    await resultsExpired(job);
+    expect((await sync(env)).failed).toBe(1);
+    expect((await stateOf(env, job)).failure).toBe("runner_facts_public");
+    expect(await keysOf(pub(), publicPrefix(job))).toEqual([]);
+  }, 30_000);
+
+  test("a row keyed before lists were kept is stored from the results bucket, and a list D1 holds no digest of is not read (MUTATION: trust it)", async () => {
+    const env = envOf();
+    const { job } = await checkedJob(env, texts(8));
+    expect((await sync(env, { max_objects: 4 })).verified).toBe(3);
+    await sql(env, "DELETE FROM audit_log WHERE action = ?1", PRODUCT_LIST_AUDIT_ACTION);
+    await fx.harness.records.put(listKey(job), '{"files":[]}');
+    const r = await sync(env);
+    expect([r.stored, r.errored, r.later]).toEqual([1, 0, 0]);
+  }, 30_000);
+
+  test("a restore by code that keeps no list does not take the digest of the run before (MUTATION: drop the job from the scan's lookup)", async () => {
+    const env = envOf();
+    const { job } = await checkedJob(env, texts(4));
+    expect((await sync(env, { max_objects: 4 })).verified).toBe(3);
+    const other = { job_id: `job_${"a".repeat(24)}`, sha256: "0".repeat(64) };
+    await sql(
+      env,
+      "UPDATE audit_log SET details = ?1 WHERE action = ?2",
+      JSON.stringify(other),
+      PRODUCT_LIST_AUDIT_ACTION,
+    );
+    const r = await sync(env);
+    expect([r.stored, r.later]).toEqual([1, 0]);
+  }, 30_000);
+
+  test("a later run that restores the key brings its own list and digest, and is stored from them after its results have expired (MUTATION: restore without the digest)", async () => {
+    const env = envOf();
+    const wrong = (path: string, bytes: Uint8Array) =>
+      path.endsWith("sub-01_signal.bin") ? Uint8Array.from(bytes).reverse() : bytes;
+    const first = await runJob(env, { body: wrong });
+    expect((await sync(env)).failed).toBe(1);
+    const second = await runJob(env, { id: first.job.id, rerun: true });
+    expect((await sync(env, { max_objects: 3 })).restored).toBe(1);
+    const digest = sha((await keptList(second.job)) as Uint8Array);
+    expect((await listAudits(env, second.job)).map((d) => d.job_id)).toEqual([
+      first.job.jobId,
+      second.job.jobId,
+    ]);
+    expect((await listAudits(env, second.job))[1].sha256).toBe(digest);
+    await resultsExpired(second.job);
+    expect((await sync(env)).stored).toBe(1);
+    expect(await keptList(second.job)).toBeNull();
+  }, 30_000);
+
+  /** Ways a kept list is no longer the one that was written. */
+  const SPOILED: [string, (text: string) => string | null][] = [
+    ["missing", () => null],
+    ["cut short", (text) => text.slice(0, -40)],
+    ["empty", () => ""],
+    ["another rule", (text) => text.replace('"checked"', '"as_written"')],
+    ["a file less", (text) => text.replace(/\{"path":"t007[^}]*\},?/, "").replace(",]", "]")],
+  ];
+  const spoil = async (job: Job, how: (text: string) => string | null) => {
+    const text = new TextDecoder().decode((await keptList(job)) as Uint8Array);
+    const changed = how(text);
+    expect(changed).not.toBe(text);
+    if (changed === null) await fx.harness.records.delete(listKey(job));
+    else await fx.harness.records.put(listKey(job), changed);
+    return text;
+  };
+
+  test("a list that is missing, cut or changed is never used: it is written again from the results that made it, and the fact it would have hidden is found (MUTATION: skip the digest; go on with what the results say in the same turn)", async () => {
+    for (const [what, how] of SPOILED) {
+      const env = envOf();
+      const { job } = await checkedJob(env, texts(8, { 7: enc('{"threads":1}') }));
+      expect((await sync(env, { max_objects: 4 })).verified).toBe(3);
+      const text = await spoil(job, how);
+      const r = await sync(env);
+      expect([what, r.later, r.verified, r.failed, r.stored]).toEqual([what, 1, 0, 0, 0]);
+      expect(new TextDecoder().decode((await keptList(job)) as Uint8Array)).toBe(text);
+      expect((await sync(env)).failed).toBe(1);
+      expect([what, (await stateOf(env, job)).failure]).toEqual([what, "runner_facts_public"]);
+    }
+  }, 60_000);
+
+  test("with nothing left to write it from, or results that are not what was keyed, the row ends unstored and its public files are deleted (MUTATION: wait for ever; take the results as they are)", async () => {
+    for (const [what, how, results] of [
+      ["missing", SPOILED[0]?.[1], "expired"],
+      ["another rule", SPOILED[3]?.[1], "expired"],
+      ["missing", SPOILED[0]?.[1], "changed"],
+    ] as [string, (text: string) => string | null, string][]) {
+      const env = envOf();
+      const { job, files } = await checkedJob(env, texts(8, { 7: enc('{"threads":1}') }));
+      expect((await sync(env, { max_objects: 4 })).verified).toBe(3);
+      await spoil(job, how);
+      if (results === "expired") await resultsExpired(job);
+      else {
+        // The fact file is not in this manifest any more.
+        const less = new Map([...files].filter(([path]) => !path.endsWith("t007.json")));
+        await fx.harness.results.put(
+          `jobs/${job.jobId}/launcher/manifest.json`,
+          launcherOf(job, less).get("manifest.json") as Uint8Array,
+        );
+      }
+      await ended(env, job, ORPHAN_DAYS + 1);
+      const r = await sync(env);
+      expect([what, results, r.failed, r.stored, r.verified]).toEqual([what, results, 1, 0, 0]);
+      expect((await stateOf(env, job)).state).toBe("failed");
+      // The orphan sweep runs in the same pass, after the row has ended.
+      expect([r.orphans_deleted, await keysOf(pub(), publicPrefix(job))]).toEqual([1, []]);
+      expect(await keysOf(fx.harness.records, recordsPrefix(job).slice(0, -1))).toEqual([]);
+    }
+  }, 60_000);
+
+  test("no row is made without its list, and a list that cannot be deleted leaves the row stored (MUTATION: insert before the list; throw on the delete)", async () => {
+    const env = envOf();
+    const { job } = await checkedJob(env, texts(4));
+    const refusing = (method: "put" | "delete") => ({
+      ...env,
+      COMPUTE_RECORDS: new Proxy(env.COMPUTE_RECORDS as R2Bucket, {
+        get(target, name) {
+          const value = Reflect.get(target, name, target);
+          if (typeof value !== "function") return value;
+          return async (...args: unknown[]) => {
+            if (name === method && args[0] === listKey(job)) throw new Error("R2 is down");
+            return value.apply(target, args);
+          };
+        },
+      }),
+    });
+    expect(await sync(refusing("put"))).toMatchObject({ created: 0, errored: 1 });
+    expect(await rowOf(env, job.stampId)).toBeNull();
+    const r = await sync(refusing("delete"));
+    expect([r.created, r.stored, r.errored]).toEqual([1, 1, 0]);
+    expect((await stateOf(env, job)).state).toBe("stored");
+    expect(await keptList(job)).not.toBeNull();
+    // What is left goes with the dataset, as any object straight under its records prefix does.
+    await deleteDatasetCascade(env.DB, { ...env, ENVIRONMENT: "production" }, job.id, {
+      skipS3: true,
+    });
+    for (let pass = 0; pass < 6; pass++) await sync(env);
+    expect(await keysOf(fx.harness.records, `derivative-records/${job.id}/`)).toEqual([]);
+  }, 60_000);
+
+  test("the list goes when its row ends: with an orphaned folder, with a runner-fact row's cleanup, which keeps the runner file, and with an expired row's (MUTATION: list the folder alone; keep the list with the records)", async () => {
+    const env = envOf();
+    const wrong = (path: string, bytes: Uint8Array) =>
+      path.endsWith("t002.json") ? enc('{"i":3}') : bytes;
+    const orphan = await checkedJob(env, texts(4), wrong);
+    expect((await sync(env)).failed).toBe(1);
+    expect(await keptList(orphan.job)).not.toBeNull();
+    await ended(env, orphan.job, ORPHAN_DAYS + 1);
+    expect((await sync(env)).orphans_deleted).toBe(1);
+    expect(await keysOf(fx.harness.records, recordsPrefix(orphan.job).slice(0, -1))).toEqual([]);
+
+    const fact = await checkedJob(env, texts(4, { 2: enc('{"threads":1}') }));
+    expect((await sync(env)).failed).toBe(1);
+    await sync(env);
+    expect(await keysOf(fx.harness.records, recordsPrefix(fact.job).slice(0, -1))).toEqual([
+      `${recordsPrefix(fact.job)}desc-nemarfloor_runner.json`,
+    ]);
+
+    const expired = await checkedJob(env, texts(4));
+    expect((await sync(env, { max_objects: 4 })).verified).toBe(3);
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET expires_at = datetime('now', '-1 hours') WHERE stamp_id = ?1",
+      expired.job.stampId,
+    );
+    for (let pass = 0; pass < 3; pass++) await sync(env);
+    expect((await rowOf(env, expired.job.stampId))?.state).toBe("expired");
+    expect(await keysOf(fx.harness.records, recordsPrefix(expired.job).slice(0, -1))).toEqual([]);
+  }, 60_000);
+
+  test("a pass at the storing tick's bounds stays inside its counts while it keys two products and stores three, and while it writes lists again", async () => {
+    const env = envOf();
+    const jobs = [];
+    for (let n = 0; n < 5; n++) jobs.push((await checkedJob(env, texts(4))).job);
+    const stored: number[] = [];
+    for (let pass = 0; pass < 4; pass++) {
+      stored.push((await measuredTick(env)).stored);
+      if (pass === 0) {
+        for (const job of jobs) await fx.harness.records.delete(listKey(job));
+      }
+    }
+    expect(stored.reduce((a, b) => a + b)).toBe(5);
+  }, 60_000);
 
   test("where a group ends: 250 files, 16 MiB to read, a larger file alone, signals free (MUTATION: any bound)", () => {
     const mib = 1024 * 1024;
