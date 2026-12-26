@@ -1934,8 +1934,9 @@ async function keyNewStamps(
         continue;
       }
       const map = resolved.kind === "map" ? resolved.map : null;
-      // The list first: a row never stands without the list it was made with, and a list no row was made for is
-      // deleted with its folder.
+      // The list first: a row never stands without the list it was made with. A list no row was made for is deleted
+      // with its folder by the orphan sweep, and only once the stamp's fate is decided (`ORPHAN_DECIDED_SQL`): until
+      // then the next pass keys the stamp again and writes the same list.
       const direct = decision.direct;
       if (direct !== null) await writeProductList(stores.records, direct.target, direct.list);
       const listAudit =
@@ -2406,8 +2407,11 @@ async function unreadTurn(
  * bytes are of that digest. Otherwise the job's declaration and manifest in the results bucket: for a row keyed before
  * lists were kept that is the answer, as it was then; for a row whose list was lost they are taken only if they give
  * the very list D1 holds the digest of, which is then written again and the row waits for its next turn (`later`).
+ * Neither is taken if it names another folder than the row's.
  * A word when neither is there or neither is right: nothing can say what the files should be, so the row ends, never
- * stored, and the orphan sweep deletes its files. A store that cannot be read throws, and the row waits.
+ * stored, and the orphan sweep deletes its files. The word is `source_missing` when there was nothing to compare, and
+ * `upload_mismatch` for a declaration of another folder; the cleanup and the sweep do the same for both. A store that
+ * cannot be read throws, and the row waits.
  */
 async function directProduct(
   stores: Stores,
@@ -2415,10 +2419,11 @@ async function directProduct(
 ): Promise<KeptProduct | "later" | DerivativeFailure> {
   if (row.list_sha256 !== null) {
     const kept = await readProductList(stores.records, row, row.list_sha256);
-    if (kept !== null) return kept;
+    if (kept !== null && namesFolderOf(kept.product, row)) return kept;
   }
   const product = await readJobProduct(stores.env, row.job_id);
-  if (product === null || !namesFolderOf(product, row)) return "upload_mismatch";
+  if (product === null) return "source_missing";
+  if (!namesFolderOf(product, row)) return "upload_mismatch";
   const manifest = await readProductFiles(stores.results, row.job_id);
   if (manifest.kind !== "ok") return "source_missing";
   const found = { product, files: manifest.files };
@@ -2430,7 +2435,12 @@ async function directProduct(
   return "later";
 }
 
-/** Delete the list kept for a row that is stored. One that stays is private, and is logged: the row stands. */
+/**
+ * Delete the list kept for a row that is stored. One can stay behind in three ways: this delete fails, which is logged
+ * and the row stands; the previous release, which knows no list, stored the row; or a slow pass that was keying the
+ * same stamp wrote the list after another pass had stored the row and deleted it. It is private, and it goes with the
+ * row's expiry or the dataset's purge.
+ */
 async function dropProductList(stores: Stores, row: CopyingRow): Promise<void> {
   if (row.list_sha256 === null) return;
   try {
