@@ -49,7 +49,11 @@ import {
   getDerivative,
   syncDerivatives,
 } from "../src/services/compute-derivatives";
-import { directGroupEnd } from "../src/services/compute-direct-verify";
+import {
+  DIRECT_CHECK_BYTES_PER_PASS,
+  type DirectReads,
+  directGroupEnd,
+} from "../src/services/compute-direct-verify";
 import { readInputStores } from "../src/services/compute-input-stores";
 import { CHECKSUM_RUNNER_VERSION } from "../src/services/compute-outputs";
 import { dispatchPipelineJob, syncPipelineStamps } from "../src/services/compute-pipeline";
@@ -1454,7 +1458,7 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
   const manyTexts = () =>
     new Map(Array.from({ length: 1_600 }, (_, i) => [`product/t${i}.json`, MIB] as const));
 
-  test("(r) a checked job goes direct whatever its public text files take together, and only while each is at most 64 MiB (MUTATION: bound their sum; drop the bound; count the runner file)", async () => {
+  test("(r) a checked job goes direct whatever its public text files take together, and only while each is at most 128 MiB (MUTATION: bound their sum; drop the bound; count the runner file)", async () => {
     checkedLists();
     const hundred = new Map(
       Array.from({ length: 100 }, (_, i) => [`product/t${i}.json`, MIB] as const),
@@ -1462,12 +1466,12 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
     expect((await sentTo(hundred)).all).toEqual(DIRECT);
     expect((await sentTo(manyTexts())).all).toEqual(DIRECT);
     for (const [path, size, all] of [
-      ["product/a.json", 64 * MIB, DIRECT],
-      ["product/a.json", 64 * MIB + 1, [HARNESS_BUCKETS.results]],
-      ["product/a.tsv", 64 * MIB + 1, [HARNESS_BUCKETS.results]],
+      ["product/a.json", 128 * MIB, DIRECT],
+      ["product/a.json", 128 * MIB + 1, [HARNESS_BUCKETS.results]],
+      ["product/a.tsv", 128 * MIB + 1, [HARNESS_BUCKETS.results]],
       // neither is read by the check: no public text, and the private runner file
-      ["product/a.bin", 64 * MIB + 1, DIRECT],
-      [RUNNER_FILE, 64 * MIB + 1, DIRECT],
+      ["product/a.bin", 128 * MIB + 1, DIRECT],
+      [RUNNER_FILE, 128 * MIB + 1, DIRECT],
     ] as const) {
       expect([path, size, (await sentTo(new Map([[path, size]]))).all]).toEqual([path, size, all]);
     }
@@ -3139,25 +3143,175 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
     expect(stored.reduce((a, b) => a + b)).toBe(5);
   }, 60_000);
 
-  test("where a group ends: 250 files, 16 MiB to read, a larger file alone, signals free (MUTATION: any bound)", () => {
+  test("where a group ends: 250 files, 16 MiB to read, a larger file alone, signals free, and what the pass has left (MUTATION: any bound)", () => {
     const mib = 1024 * 1024;
     const file = (size: number, path = "a.json") => ({ path, size, sha256: "" });
-    const small = Array.from({ length: 600 }, () => file(1));
     const all = 1000 * mib;
-    expect(directGroupEnd(small, 0, 1000, 0, all)).toBe(250);
-    expect(directGroupEnd(small, 550, 1000, 0, all)).toBe(600);
-    expect(directGroupEnd(small, 0, 40, 0, all)).toBe(40);
+    const ends = (
+      files: ReturnType<typeof file>[],
+      start: number,
+      most: number,
+      o: Partial<DirectReads> & { checked?: boolean } = {},
+    ) => {
+      const { checked = true, ...reads } = o;
+      const pass = { bytes: 0, bytesMax: all, text: 0, textMax: all, ...reads };
+      return directGroupEnd(files, start, most, pass, checked);
+    };
+    const small = Array.from({ length: 600 }, () => file(1));
+    expect([ends(small, 0, 1000), ends(small, 550, 1000), ends(small, 0, 40)]).toEqual([
+      250, 600, 40,
+    ]);
     const mixed = [file(9 * mib), file(7 * mib), file(1), file(20 * mib), file(0), file(1)];
-    expect(directGroupEnd(mixed, 0, 250, 0, all)).toBe(2);
-    expect(directGroupEnd(mixed, 2, 250, 0, all)).toBe(3);
-    expect(directGroupEnd(mixed, 3, 250, 0, all)).toBe(4);
+    expect([ends(mixed, 0, 250), ends(mixed, 2, 250), ends(mixed, 3, 250)]).toEqual([2, 3, 4]);
     const signals = [file(all, "a.bzx"), file(16 * mib), file(all, "b.bzx"), file(1)];
-    expect(directGroupEnd(signals, 0, 250, 0, all)).toBe(3);
-    // the turn's own limit: a file that would pass it waits, unless nothing was read yet
-    expect(directGroupEnd(mixed, 0, 250, 0, 8 * mib)).toBe(1);
-    expect(directGroupEnd(mixed, 0, 250, 1, 8 * mib)).toBe(0);
-    expect(directGroupEnd(signals, 0, 250, 1, 8 * mib)).toBe(1);
+    expect(ends(signals, 0, 250)).toBe(3);
+    // the pass's own limits: a file that would go over one waits, unless nothing was read yet
+    for (const limit of ["bytes", "text"] as const) {
+      const max = { [`${limit}Max`]: 8 * mib };
+      expect([limit, ends(mixed, 0, 250, max)]).toEqual([limit, 1]);
+      expect([limit, ends(mixed, 0, 250, { ...max, [limit]: 1 })]).toEqual([limit, 0]);
+      expect([limit, ends(signals, 0, 250, { ...max, [limit]: 1 })]).toEqual([limit, 1]);
+      expect([limit, ends(mixed, 1, 250, { ...max, [limit]: mib })]).toEqual([limit, 2]);
+    }
+    // only what is checked counts as text: not a version stored as written, another kind of file or the runner file
+    const text = { textMax: 8 * mib, text: 1 };
+    expect(ends(mixed, 0, 250, { ...text, checked: false })).toBe(2);
+    const others = [file(8 * mib, "a.bin"), file(8 * mib, RUNNER_FILE.slice("product/".length))];
+    expect(ends(others, 0, 250, text)).toBe(2);
+    // two files over half of the largest are never in one pass
+    const large = [file(65 * mib), file(65 * mib)];
+    const pass = { bytesMax: 256 * mib, textMax: DIRECT_CHECK_BYTES_PER_PASS };
+    expect(ends(large, 0, 250, pass)).toBe(1);
+    expect(ends(large, 1, 250, { ...pass, bytes: 65 * mib, text: 65 * mib })).toBe(1);
   });
+
+  /** A clean document of `size` bytes that costs little to make. */
+  const blank = (size: number) => {
+    const bytes = new Uint8Array(size).fill(0x20);
+    bytes.set(enc("[]"));
+    return bytes;
+  };
+
+  test("one file over 64 MiB a pass, whatever rows it takes: the second waits for the next pass, unasked for and blameless (MUTATION: a limit a row; count nothing)", async () => {
+    const env = envOf();
+    const jobs: Job[] = [];
+    for (let n = 0; n < 2; n++) {
+      jobs.push((await checkedJob(env, [["a-large.json", blank(65 * 1024 * 1024)]])).job);
+    }
+    const asked: number[] = [];
+    const states: string[][] = [];
+    for (let pass = 0; pass < 2; pass++) {
+      const flight = watchingRequests(0);
+      standin.log.length = 0;
+      const r = await sync(env);
+      globalThis.fetch = ORIGINAL_FETCH;
+      expect([r.errored, r.failed, flight.mostLarge <= 1]).toEqual([0, 0, true]);
+      asked.push(
+        standin.log.filter((e) => e.op === "GetObject" && e.key?.endsWith("large.json")).length,
+      );
+      const now = await Promise.all(jobs.map((job) => stateOf(env, job)));
+      expect(now.map((s) => s.attempts)).toEqual([0, 0]);
+      states.push(now.map((s) => s.state).sort());
+    }
+    expect(asked).toEqual([1, 1]);
+    expect(states).toEqual([
+      ["copying", "stored"],
+      ["stored", "stored"],
+    ]);
+  }, 60_000);
+
+  test("the last look before a row ends reads no more than the pass may (MUTATION: count nothing of it)", async () => {
+    const mib = 1024 * 1024;
+    const fact = blank(9 * mib);
+    fact.set(enc('{"threads":1}'));
+    for (const [most, failure] of [
+      [30 * mib, "runner_facts_public"],
+      [12 * mib, "upload_mismatch"],
+    ] as const) {
+      const env = envOf();
+      const { job, paths } = await checkedJob(env, [
+        ["t001.json", enc("[1]")],
+        ["u1.json", blank(9 * mib)],
+        ["u2.json", fact],
+      ]);
+      standin.failWith({ op: "GetObject", keyIncludes: "t001.json", status: 403, times: 100 });
+      const at = paths.indexOf("t001.json");
+      expect((await sync(env, { max_objects: at + 2 })).verified).toBe(at);
+      await sql(
+        env,
+        "UPDATE compute_derivatives SET attempts = ?1, last_attempt_at = datetime('now', '-1 days') WHERE stamp_id = ?2",
+        DIRECT_UNREAD_TURNS - 1,
+        job.stampId,
+      );
+      await syncDerivatives(env, { maxHashBytes: most });
+      expect([most, (await stateOf(env, job)).failure]).toEqual([most, failure]);
+      standin.clearFailures();
+    }
+  }, 30_000);
+
+  test("a file that is over the pass's bytes by itself is still tried again after a 503, and one that is only hashed is counted as it breaks (MUTATION: refuse the first; do not count the second)", async () => {
+    const env = envOf();
+    const refused = await runJob(env, { extra: [["a-large.bin", blank(1000)]] });
+    standin.failWith({ op: "GetObject", keyIncludes: "a-large.bin", status: 503 });
+    const r = await syncDerivatives(env, { maxHashBytes: 1 });
+    expect(r).toMatchObject({ verified: 1, errored: 0 });
+    for (let pass = 0; pass < 20; pass++) await sync(env);
+    expect((await rowOf(env, refused.job.stampId))?.state).toBe("stored");
+
+    const { job } = await runJob(env, { extra: [["a-large.bin", blank(1000)]] });
+    const seen = breaking("a-large.bin", 1, 600);
+    const broken = await syncDerivatives(env, { maxHashBytes: 1500 });
+    globalThis.fetch = ORIGINAL_FETCH;
+    expect([seen.asked, broken]).toMatchObject([1, { verified: 0, errored: 1 }]);
+    expect((await sync(env)).stored).toBe(1);
+    expect((await rowOf(env, job.stampId))?.state).toBe("stored");
+  }, 30_000);
+
+  /** Break the body of the first `times` GETs of `name` once `after` bytes of it have come; how often it was asked. */
+  function breaking(name: string, times: number, after: number) {
+    const seen = { asked: 0 };
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const response = await ORIGINAL_FETCH(request);
+      if (request.method !== "GET" || !new URL(request.url).pathname.endsWith(name))
+        return response;
+      if (++seen.asked > times) return response;
+      const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+      let left = after;
+      const body = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          const { value } = left > 0 ? await reader.read() : { value: undefined };
+          if (value === undefined) {
+            await reader.cancel();
+            controller.error(new Error("the connection broke"));
+            return;
+          }
+          controller.enqueue(value.subarray(0, left));
+          left -= value.length;
+        },
+      });
+      return new Response(body, { status: response.status, headers: response.headers });
+    }) as typeof fetch;
+    return seen;
+  }
+
+  test("what a broken read had read is counted: a large file is not begun again in the same pass, but a small one is, and so is one that broke before its first byte (MUTATION: count no failed read; refuse every second try)", async () => {
+    const mib = 1024 * 1024;
+    for (const [size, after, asked, verified] of [
+      [70 * mib, 60 * mib, 1, false],
+      [70 * mib, 0, 2, true],
+      [mib, mib / 2, 2, true],
+    ] as const) {
+      const env = envOf();
+      const { job } = await checkedJob(env, [["a-large.json", blank(size)]]);
+      const seen = breaking("a-large.json", 1, after);
+      const r = await sync(env);
+      globalThis.fetch = ORIGINAL_FETCH;
+      expect([size, after, seen.asked, r.stored]).toEqual([size, after, asked, verified ? 1 : 0]);
+      if (!verified) expect((await sync(env)).stored).toBe(1);
+      expect((await stateOf(env, job)).state).toBe("stored");
+    }
+  }, 60_000);
 });
 
 describe("the three readers read a direct job where its product went (card D2 decision 22)", () => {
