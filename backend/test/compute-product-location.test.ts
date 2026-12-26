@@ -11,9 +11,12 @@
  * predicate says so; a copied row is `legacy` at `d/{key}/{path}` and a row stored direct gives its derived refs;
  * `readStoreObject` and `headStoreObject` read an R2 object through its binding and a public object through the
  * stand-in, bound the bytes they read, and answer `later` when the binding or the S3 configuration is absent.
+ * `checkPublicText` answers a runner-fact verdict only for the expected bytes, and throws for a body that is cut or
+ * hangs (from a real socket, since the stand-in always answers whole).
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import { Miniflare } from "miniflare";
@@ -23,11 +26,13 @@ import {
   derivativePublicPrefix,
   derivativeRecordsPrefix,
 } from "../../shared/contract/derivatives.js";
+import { RUNNER_FACT_WHOLE_MAX_BYTES } from "../src/lib/runner-fact-scan";
 import {
   type LocatedDerivative,
   NO_PRIVATE_FULL,
   type StoreEnv,
   StoreReadError,
+  checkPublicText,
   computeBucketOf,
   derivativeFileRef,
   effectiveDerivativeLocation,
@@ -44,6 +49,7 @@ import {
 import { type ComputeS3Standin, startComputeS3Standin } from "./helpers/compute-s3-standin";
 import { keepMiniflareForFile, startMiniflare } from "./helpers/miniflare-lifecycle";
 import { retryInfrastructure } from "./helpers/neurobagel-harness";
+import { rejection } from "./helpers/rejection";
 
 const PUBLIC_BUCKET = "nemar-dev";
 const JOB = "job_543ac4c8887db96b46e0f5e2";
@@ -406,4 +412,152 @@ describe("readStoreObject and headStoreObject", () => {
     }
     expect(standin.log).toEqual([]);
   });
+});
+
+describe("checkPublicText", () => {
+  const refOf = (name: string) =>
+    jobOutputRef({ id: JOB }, product, `product/${name}`, NO_PRIVATE_FULL);
+  const expectedOf = (body: string) => ({
+    size: Buffer.byteLength(body),
+    sha256: createHash("sha256").update(body).digest("hex"),
+  });
+  /** A document with `member` at its end, over the size the contract's check is given whole. */
+  const large = (member: string) =>
+    `{"rows":[${Array.from({ length: 40_000 }, (_, i) => `{"n":${i},"s":"abc"}`).join()}],"${member}":1}`;
+  const seams = globalThis as { NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS?: unknown };
+
+  /**
+   * An S3 answer as its bytes on the wire, from a real socket: `head` and then `body`, after which the connection
+   * is closed or left open. The stand-in cannot cut or hold back a body.
+   */
+  async function answering<T>(
+    answer: { headers: string[]; body: string; close: boolean },
+    run: (env: StoreEnv) => Promise<T>,
+  ): Promise<T> {
+    const server = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        data(socket) {
+          socket.write(["HTTP/1.1 200 OK", ...answer.headers, "", answer.body].join("\r\n"));
+          socket.flush();
+          if (answer.close) socket.end();
+        },
+      },
+    });
+    try {
+      return await run(
+        envOf({ S3_ENDPOINT_URL: `http://127.0.0.1:${server.port}/${PUBLIC_BUCKET}` }),
+      );
+    } finally {
+      server.stop(true);
+    }
+  }
+
+  test("a small file and a large one answer the contract's verdict from one signed GET (MUTATION: push nothing to the check)", async () => {
+    const env = envOf();
+    expect(Buffer.byteLength(large("a"))).toBeGreaterThan(RUNNER_FACT_WHOLE_MAX_BYTES);
+    const cases: [string, string, unknown][] = [
+      ["small.json", '{"a":1}', { kind: "clean" }],
+      ["small-fact.json", '{"a":{"threads":1}}', { kind: "fact", count: 1 }],
+      ["large.json", large("a"), { kind: "clean" }],
+      ["large-fact.json", large("gpu_name"), { kind: "fact", count: 1 }],
+      ["large-cut.json", large("a").slice(0, -1), { kind: "unreadable", reason: "not JSON" }],
+      ["table.tsv", 'path\t"device"\n', { kind: "unreadable", reason: "quoted header" }],
+    ];
+    for (const [name, body, verdict] of cases) {
+      const ref = refOf(name);
+      await host.current.public.put(ref.key, body);
+      standin.log.length = 0;
+      expect([name, await checkPublicText(env, ref, expectedOf(body))]).toEqual([
+        name,
+        { kind: "checked", verdict },
+      ]);
+      expect(standin.log.map((r) => [r.op, r.status])).toEqual([["GetObject", 200]]);
+    }
+  });
+
+  test("bytes that are not the expected ones are a mismatch, never a verdict (MUTATION: drop the digest, or the size)", async () => {
+    const env = envOf();
+    const ref = refOf("a.json");
+    await host.current.public.put(ref.key, '{"a":1}');
+    for (const other of ['{"a":2}', '{"a":1} ', '{"a":1']) {
+      expect(await checkPublicText(env, ref, expectedOf(other))).toEqual({ kind: "mismatch" });
+    }
+    const right = expectedOf('{"a":1}');
+    expect(await checkPublicText(env, ref, { ...right, size: 6 })).toEqual({ kind: "mismatch" });
+    expect(await checkPublicText(env, ref, { ...right, size: 8 })).toEqual({ kind: "mismatch" });
+  });
+
+  test("an absence, an incomplete configuration, a refusal, and a file it is not for", async () => {
+    const env = envOf();
+    const ref = refOf("a.json");
+    const expected = expectedOf("{}");
+    expect(await checkPublicText(env, ref, expected)).toEqual({ kind: "absent" });
+    expect(await checkPublicText(envOf({ AWS_REGION: "" }), ref, expected)).toEqual({
+      kind: "later",
+    });
+    await host.current.public.put(ref.key, "{}");
+    standin.failWith({ op: "GetObject", status: 503, code: "SlowDown" });
+    const refused = await rejection(checkPublicText(env, ref, expected));
+    expect((refused as StoreReadError).status).toBe(503);
+    // The contract says nothing of any other file, and the records bucket's is private.
+    const files = [refOf("a.bzx"), refOf("a.json.bak"), { ...ref, store: "records" as const }];
+    for (const other of files) {
+      expect(await rejection(checkPublicText(env, other, expected))).toBeInstanceOf(RangeError);
+    }
+  });
+
+  test("a body cut short of its stated length throws, though the part left is a whole table", async () => {
+    const whole = "path\tdevice\na\tcpu\nb\tcpu\n";
+    const answer = {
+      headers: [`Content-Length: ${whole.length}`],
+      body: whole.slice(0, 19),
+      close: true,
+    };
+    await answering(answer, async (env) => {
+      const err = await rejection(checkPublicText(env, refOf("t.tsv"), expectedOf(whole)));
+      expect(err).toBeInstanceOf(Error);
+    });
+  });
+
+  test("a body of no stated length is held to the expected size and digest (MUTATION: drop either)", async () => {
+    const whole = "path\tdevice\na\tcpu\nb\tcpu\n";
+    const check = (body: string, close: boolean, expected = expectedOf(whole)) =>
+      answering({ headers: ["Connection: close"], body, close }, (env) =>
+        checkPublicText(env, refOf("t.tsv"), expected),
+      );
+    const mismatch = { kind: "mismatch" } as const;
+    expect(await check(whole, true)).toEqual({ kind: "checked", verdict: { kind: "clean" } });
+    expect(await check(whole.slice(0, 19), true)).toEqual(mismatch);
+    const longer = { ...expectedOf(whole), size: whole.length + 1 };
+    expect(await check(whole, true, longer)).toEqual(mismatch);
+  });
+
+  test("a body known to be another size is not read to its end (MUTATION: read on)", async () => {
+    // Neither body ever ends: an answer before the test's own limit says the rest was not waited for.
+    const expected = expectedOf("{}");
+    const stated = { headers: ["Content-Length: 100"], body: "{}", close: false };
+    const longer = { headers: ["Connection: close"], body: "{} ", close: false };
+    for (const answer of [stated, longer]) {
+      const read = await answering(answer, (env) =>
+        checkPublicText(env, refOf("a.json"), expected),
+      );
+      expect(read).toEqual({ kind: "mismatch" });
+    }
+  }, 5_000);
+
+  test("a body that hangs is abandoned at the request's time limit (MUTATION: send no signal)", async () => {
+    seams.NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS = 250;
+    try {
+      const answer = { headers: ["Content-Length: 100"], body: '{"a":1}', close: false };
+      const expected = { size: 100, sha256: "0".repeat(64) };
+      await answering(answer, async (env) => {
+        const err = await rejection(checkPublicText(env, refOf("a.json"), expected));
+        expect((err as Error).name).toBe("TimeoutError");
+      });
+    } finally {
+      seams.NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS = undefined;
+    }
+  }, 10_000);
 });
