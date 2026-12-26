@@ -23,6 +23,7 @@ import { ORCID_REGEX } from "../lib/api/datasets.js";
 import {
   type AccessCapability,
   type InvitedRole,
+  NAME_WIDTH,
   type TeamReference,
   accessBackend,
   backendAt,
@@ -32,6 +33,8 @@ import {
   fetchTeam,
   invite,
   listGroups,
+  named,
+  quoted,
   setTeamMember,
   teamOf,
 } from "../lib/backend-access.js";
@@ -41,9 +44,6 @@ import { markReportedExit } from "../lib/debug-log.js";
 import { writeUntrustedJson } from "../lib/json-output.js";
 import { clip } from "../lib/terminal-text.js";
 import { reportBackendError, warnRejectedDataHosts } from "./backend.js";
-
-/** The longest name that is printed whole. */
-const NAME_WIDTH = 60;
 
 export interface BackendChoice {
   backend?: string;
@@ -82,20 +82,30 @@ export function parseTeam(text: string): TeamReference {
 }
 
 function parseTeamName(text: string): string {
-  if (text.trim() !== "") return text;
-  throw new InvalidArgumentError("a team needs a name.");
+  const name = text.trim();
+  if (name === "") throw new InvalidArgumentError("a team needs a name.");
+  if (!/^[0-9]+$/.test(name)) return text;
+  throw new InvalidArgumentError("a name of digits alone would be taken for a team's number.");
 }
 
+/** The last character of an ORCID iD, from the fifteen digits before it (ISO 7064, MOD 11-2). */
+function orcidCheckCharacter(digits: string): string {
+  let total = 0;
+  for (const digit of digits) total = (total + Number(digit)) * 2;
+  const check = (12 - (total % 11)) % 11;
+  return check === 10 ? "X" : String(check);
+}
+
+/** An ORCID iD that somebody can have: one with a digit mistyped would invite nobody, or a stranger. */
 function parseOrcid(text: string): string {
-  if (ORCID_REGEX.test(text)) return text;
-  throw new InvalidArgumentError("an ORCID iD is written as 0000-0000-0000-000X.");
+  if (!ORCID_REGEX.test(text)) {
+    throw new InvalidArgumentError("an ORCID iD is written as 0000-0000-0000-000X.");
+  }
+  if (orcidCheckCharacter(text.replaceAll("-", "").slice(0, -1)) === text.at(-1)) return text;
+  throw new InvalidArgumentError(
+    "that is not an ORCID iD: its last character does not fit the others, so one is mistyped.",
+  );
 }
-
-/** `12 (Test lab)`. */
-export const named = (id: number, name: string | null | undefined): string => {
-  const shown = clip(name ?? "", NAME_WIDTH);
-  return shown === "" ? String(id) : `${id} (${shown})`;
-};
 
 const counted = (count: number, one: string, many: string): string =>
   `${count} ${count === 1 ? one : many}`;
@@ -364,10 +374,11 @@ teamCommand
   .option(YES_OPTION, YES_DESCRIPTION)
   .action((id: number, name: string, options: WriteOptions) =>
     withBackendToChange("groups", options, async (backend) => {
-      const where = groupAt(await fetchGroup(backend, id), backend);
-      const question = `Make a team called ${clip(name, NAME_WIDTH)} in ${where}?`;
+      const group = await fetchGroup(backend, id);
+      const where = groupAt(group, backend);
+      const question = `Make a team called ${quoted(name)} in ${where}?`;
       if (!(await isConfirmed(question, options))) return;
-      const team = await createTeam(backend, id, name);
+      const team = await createTeam(backend, group, name);
       console.log(`Made ${teamText(team)} in ${where}.`);
     }),
   );
@@ -394,11 +405,9 @@ function memberCommand(name: string, isIn: boolean, description: string): void {
         if (!(await isConfirmed(question, options))) return;
         const now = await setTeamMember(backend, { group: id, team: team.id, user }, isIn);
         const people = counted(now.memberIds.length, "person", "people");
-        console.log(
-          isIn
-            ? `${person} is in ${where}, which has ${people} now.`
-            : `${person} is not in ${where}, which has ${people} now.`,
-        );
+        // The team as the answer calls it: somebody may have renamed it since the group was read.
+        const answered = `${teamText(now)} of ${groupAt(group, backend)}`;
+        console.log(`${person} is ${isIn ? "" : "not "}in ${answered}, which has ${people} now.`);
       }),
     );
 }

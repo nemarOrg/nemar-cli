@@ -7,10 +7,10 @@
  * `apiKeyFor` says and nowhere else (ADR 0114). The backend decides what a person may do: this module
  * asks, and reports a refusal with the backend's own code.
  *
- * A WRITE CHANGES WHO MAY READ DATA. It is sent once and never again by itself, it follows no redirect,
- * and it counts as done only when the backend says so in an answer that the contract describes. When
- * there is no such answer and no refusal either, the stop says that nobody knows, and which command
- * shows what holds now.
+ * A WRITE CHANGES WHO MAY READ DATA. It is sent once and never again by itself, on a connection of its
+ * own, it follows no redirect, and it counts as done only when the backend says so in an answer that the
+ * contract describes. When there is no such answer and no refusal either, the stop says that nobody
+ * knows, and how to find out.
  */
 
 import {
@@ -30,6 +30,7 @@ import {
   readGroup,
   readGroupList,
   readTeam,
+  saysDone,
 } from "../../shared/contract/backend.js";
 import { retryAfterSecondsOf } from "./api/client.js";
 import {
@@ -61,6 +62,23 @@ export type AccessCapability = keyof typeof SERVED;
 /** `host-b (https://...)`. */
 export const backendAt = (backend: Backend): string =>
   `${backendLabel(backend)} (${backend.origin})`;
+
+/**
+ * A command to run next, for a hint: with the backend that this one asked, by its origin, because the
+ * number in it is another group elsewhere and a name may be two backends'.
+ */
+export const nextCommand = (backend: Backend, command: string): string =>
+  `'${command} --backend ${backend.origin}'`;
+
+/** The longest name that is printed whole. */
+export const NAME_WIDTH = 60;
+
+/** A name that somebody typed, cleaned and in quotes, so that it cannot pass for the words around it. */
+export const quoted = (name: string): string => JSON.stringify(clip(name, NAME_WIDTH));
+
+/** `12 ("Test lab")`, or the number alone when there is no name. */
+export const named = (id: number, name: string | null | undefined): string =>
+  clip(name ?? "", NAME_WIDTH) === "" ? String(id) : `${id} (${quoted(name ?? "")})`;
 
 const theBackend = (backend: Backend): string =>
   `The backend ${backendLabel(backend)} at ${backend.origin}`;
@@ -213,25 +231,35 @@ export function fetchTeam(
 /** How a person names a team: by its number, or by its exact name. */
 export type TeamReference = { readonly id: number } | { readonly name: string };
 
-/** The team of `group` that `reference` names, or a stop: a write never goes to a team by a guess. */
+/**
+ * The team of `group` that `reference` names, or a stop: a write never goes to a team by a guess. Digits
+ * that are the number of one team and the name of another name neither.
+ */
 export function teamOf(
   backend: UsableBackend,
   group: BackendGroup,
   reference: TeamReference,
 ): BackendTeam {
-  const teams = group.teams.filter((team) =>
-    "id" in reference ? team.id === reference.id : team.name === reference.name,
-  );
-  const [team, ...others] = teams;
-  if (team !== undefined && others.length === 0) return team;
-  const called =
-    "id" in reference ? `team ${reference.id}` : `team called ${clip(reference.name, 60)}`;
-  throw new BackendError(
-    team === undefined
-      ? `Group ${group.id} at ${backendAt(backend)} has no ${called}.`
-      : `Group ${group.id} at ${backendAt(backend)} has more than one ${called}; give the team's number.`,
-    [`'nemar group team list ${group.id}' shows its teams.`],
-  );
+  const where = `Group ${group.id} at ${backendAt(backend)}`;
+  const hint = `${nextCommand(backend, `nemar group team list ${group.id}`)} shows its teams.`;
+  if ("id" in reference) {
+    const { id } = reference;
+    const team = group.teams.find((one) => one.id === id);
+    if (team === undefined) throw new BackendError(`${where} has no team ${id}.`, [hint]);
+    const namesake = group.teams.find((one) => one !== team && one.name === String(id));
+    if (namesake === undefined) return team;
+    throw new BackendError(
+      `In group ${group.id} at ${backendAt(backend)}, ${id} is the number of team ${named(id, team.name)} and the name of team ${namesake.id}, so it is not known which is meant.`,
+      [
+        `Team ${namesake.id} can be given by its number; for team ${id}, rename the other one first.`,
+      ],
+    );
+  }
+  const called = `team called ${clip(reference.name, NAME_WIDTH)}`;
+  const [team, ...others] = group.teams.filter(({ name }) => name === reference.name);
+  if (team === undefined) throw new BackendError(`${where} has no ${called}.`, [hint]);
+  if (others.length === 0) return team;
+  throw new BackendError(`${where} has more than one ${called}; give the team's number.`, [hint]);
 }
 
 /** `dataset`, or a stop when it cannot be an id of this backend, before anything is asked about it. */
@@ -252,6 +280,42 @@ export async function listGrants(
   return { entries: list.grants, truncated: list.truncated };
 }
 
+/** Whom these commands give a dataset to. */
+export interface Principal {
+  readonly kind: "user" | "team";
+  readonly id: number;
+}
+
+export type GivenPermission = "read" | "write";
+
+/** Whether this CLI can give a permission, and so give it back. */
+export const isGivable = (permission: string): permission is GivenPermission =>
+  permission === "read" || permission === "write";
+
+/**
+ * What a principal was given on a dataset, by the dataset's own list, or undefined for nothing. That it
+ * holds the dataset is no grant, and no request ends it. Somebody else can change it between this and a
+ * change that rests on it. A list that was cut short and does not have it says nothing, and is a stop.
+ */
+export async function ownGrant(
+  backend: UsableBackend,
+  dataset: string,
+  { kind, id }: Principal,
+): Promise<BackendGrant | undefined> {
+  const { entries, truncated } = await listGrants(backend, dataset);
+  const own = entries.filter(
+    (entry) =>
+      entry.kind === kind && entry.id === id && (entry.source === null || entry.source === "grant"),
+  );
+  // Where there are two, what cannot be given back is what a change must not lose unsaid.
+  const grant = own.find(({ permission }) => !isGivable(permission)) ?? own[0];
+  if (grant !== undefined || !truncated) return grant;
+  throw new BackendError(
+    `${backendAt(backend)} cut the list of grants short, and what came has none for ${kind} ${id}, so it is not known what they have. Nothing was changed.`,
+    ["Make this change on the backend itself."],
+  );
+}
+
 /** A change to make on a backend. */
 interface Change<T> {
   readonly method: "POST" | "PUT" | "DELETE";
@@ -259,10 +323,10 @@ interface Change<T> {
   readonly body?: Readonly<Record<string, unknown>>;
   /** What a 404 says is not there. */
   readonly missing: string;
-  /** The command that shows what holds now, for when no answer says it. */
+  /** How a person finds out what holds now, for when no answer says it. */
   readonly look: string;
-  /** What the answer to a change that was made holds, or null when it does not say that it was made. */
-  readonly read: (answer: object) => T | null;
+  /** What the answer to a change that was made holds, or null when it is not about what was asked for. */
+  readonly read: (answer: unknown) => T | null;
 }
 
 /**
@@ -281,7 +345,7 @@ async function change<T>(backend: UsableBackend, wanted: Change<T>): Promise<T> 
   const unknown = (what: string): BackendError =>
     new BackendError(
       `${theBackend(backend)} ${what}, so it is not known whether the change was made.`,
-      [`'${look}' shows what holds now.`],
+      [look],
     );
   const url = `${backend.origin}${path}`;
   const headers: Record<string, string> = {
@@ -309,6 +373,9 @@ async function change<T>(backend: UsableBackend, wanted: Change<T>): Promise<T> 
       headers,
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       redirect: "manual",
+      // Bun sends a PUT or a DELETE again when a connection it reused drops before the answer, and the
+      // second one can meet what the first one did.
+      keepalive: false,
       signal: AbortSignal.timeout(dataHostTimeoutMs(WRITE_TIMEOUT_MS)),
     });
     status = response.status;
@@ -327,14 +394,16 @@ async function change<T>(backend: UsableBackend, wanted: Change<T>): Promise<T> 
   if (isRefusal(status)) throw refusal(backend, { status, text, retryAfterSeconds }, missing);
   if (status !== 200 && status !== 201) throw unknown(`answered ${saidBy(status, text)}`);
   const answer = parseAnswer(text);
-  const isObject = typeof answer === "object" && answer !== null && !Array.isArray(answer);
-  // An answer that carries an error's code says no success, whatever its status.
-  const made = isObject && readErrorCode(answer) === null ? read(answer) : null;
+  const made = saysDone(answer) ? read(answer) : null;
   if (made === null) throw unknown(`answered status ${status} without saying that it did this`);
   return made;
 }
 
 const isRefusal = (status: number): boolean => status >= 400 && status < 500;
+
+/** The hint for a change that nobody knows the outcome of, where a command can show it. */
+const showsNow = (backend: Backend, command: string): string =>
+  `${nextCommand(backend, command)} shows what holds now.`;
 
 export type InvitedRole = "member" | "admin";
 
@@ -350,15 +419,15 @@ export async function invite(
     path: routeTo(backend, "group_invitations", { group }),
     body: { target: { kind: "orcid", id: orcid }, role },
     missing: `it has no group ${group}`,
-    look: `nemar group show ${group}`,
+    look: "This CLI cannot show open invitations: look on the backend before you invite this person again.",
     read: () => true,
   });
 }
 
-/** Makes a team of a group, with nobody in it. */
+/** Makes a team of a group, with nobody in it. The answer must name one that the group did not have. */
 export function createTeam(
   backend: UsableBackend,
-  group: number,
+  { id: group, teams }: Pick<BackendGroup, "id" | "teams">,
   name: string,
 ): Promise<BackendTeam> {
   return change(backend, {
@@ -366,8 +435,11 @@ export function createTeam(
     path: routeTo(backend, "group_teams", { group }),
     body: { name },
     missing: `it has no group ${group}`,
-    look: `nemar group team list ${group}`,
-    read: readTeam,
+    look: showsNow(backend, `nemar group team list ${group}`),
+    read: (answer) => {
+      const made = readTeam(answer);
+      return made !== null && teams.every(({ id }) => id !== made.id) ? made : null;
+    },
   });
 }
 
@@ -381,7 +453,7 @@ export async function deleteTeam(
     method: "DELETE",
     path: routeTo(backend, "team_item", { group, team }),
     missing: `it has no team ${team} in group ${group}`,
-    look: `nemar group team list ${group}`,
+    look: showsNow(backend, `nemar group team list ${group}`),
     read: () => true,
   });
 }
@@ -399,21 +471,13 @@ export function setTeamMember(
     missing: isIn
       ? `it has no team ${team} in group ${group}, or the group has no user ${user}`
       : `it has no team ${team} in group ${group}, or the team has no user ${user}`,
-    look: `nemar group team show ${group} ${team}`,
+    look: showsNow(backend, `nemar group team show ${group} ${team}`),
     read: (answer) => {
       const now = readTeam(answer);
       return now?.id === team && now.memberIds.includes(user) === isIn ? now : null;
     },
   });
 }
-
-/** Whom these commands give a dataset to. */
-export interface Principal {
-  readonly kind: "user" | "team";
-  readonly id: number;
-}
-
-export type GivenPermission = "read" | "write";
 
 /**
  * Gives a principal a permission on a dataset until `expiresAt`, or with no end, in place of whatever it
@@ -436,7 +500,7 @@ export function giveGrant(
       ...(expiresAt === null ? {} : { expiresAt }),
     },
     missing: `it has no dataset ${dataset}, or no ${kind} ${id} that you may give it to`,
-    look: `nemar grant list ${dataset}`,
+    look: showsNow(backend, `nemar grant list ${dataset}`),
     read: (answer) => {
       const now = readGrant(answer);
       const isAsAsked =
@@ -460,7 +524,7 @@ export async function revokeGrant(
     method: "DELETE",
     path: routeTo(backend, "grant_item", { id: dataset, kind, principal: id }),
     missing: `it has no dataset ${dataset}, or the dataset has no grant for ${kind} ${id}`,
-    look: `nemar grant list ${dataset}`,
+    look: showsNow(backend, `nemar grant list ${dataset}`),
     read: () => true,
   });
 }

@@ -72,6 +72,7 @@ describe("the stand-in host answers as the contract says", () => {
   test("it passes the conformance cases of groups and grants, as two accounts", async () => {
     const outsider = "outsider-key-0123456789abcdef";
     const host = new GroupHostStandin({ admin: runs.key, outsider });
+    host.isInSecond = true;
     const account = (key: string): ConformanceCredential => ({
       header: "Authorization",
       value: `Bearer ${key}`,
@@ -93,9 +94,10 @@ describe("the stand-in host answers as the contract says", () => {
     };
     try {
       expect(await conform()).toEqual({
-        "groups.list": "pass: 200, 1 groups",
+        "groups.list": "pass: 200, 2 groups",
         "groups.item": "pass: 200, 3 members and 2 teams",
         "groups.team": "pass: 200, 1 people",
+        "groups.foreign-team": "pass: 404",
         "groups.unknown": "pass: 404",
         "groups.no-credential": "pass: 401",
         "grants.list": "pass: 200, 3 entries",
@@ -241,7 +243,9 @@ describe("what each command sends", () => {
         received: null,
         refusal: null,
       } as unknown as UsableBackend;
-      await expect(createTeam(backend, 12, "Modeling")).rejects.toThrow(BackendError);
+      await expect(createTeam(backend, { id: 12, teams: [] }, "Modeling")).rejects.toThrow(
+        BackendError,
+      );
       expect(host.seen).toEqual([]);
       await expect(fetchGroup(backend, 12)).rejects.toThrow("unauthenticated (status 401)");
       expect(host.seen.map(({ authorization }) => authorization)).toEqual([null]);
@@ -285,14 +289,20 @@ describe("a change is confirmed, or not made", () => {
   );
 
   test.each([
-    [WRITES[0], "Invite ORCID iD 0000-0002-1825-0097 to group 12 (Test lab) at HOST as a member?"],
-    [WRITES[1], "Make a team called Modeling in group 12 (Test lab) at HOST?"],
-    [WRITES[2], "Add user 3 (Ana Example) to team 7 (Analysts) of group 12 (Test lab) at HOST?"],
+    [WRITES[0], `Invite ORCID iD ${ORCID} to group 12 ("Test lab") at HOST as a member?`],
+    [WRITES[1], 'Make a team called "Modeling" in group 12 ("Test lab") at HOST?'],
+    [
+      WRITES[2],
+      'Add user 3 ("Ana Example") to team 7 ("Analysts") of group 12 ("Test lab") at HOST?',
+    ],
     [
       WRITES[3],
-      "Take user 42 (Bo Example) out of team 7 (Analysts) of group 12 (Test lab) at HOST?",
+      'Take user 42 ("Bo Example") out of team 7 ("Analysts") of group 12 ("Test lab") at HOST?',
     ],
-    [WRITES[4], "Delete team 7 (Analysts) of group 12 (Test lab) at HOST, with 1 person in it?"],
+    [
+      WRITES[4],
+      'Delete team 7 ("Analysts") of group 12 ("Test lab") at HOST, with 1 person in it?',
+    ],
   ])(
     "on a terminal, %j asks by number, name and backend, and a no changes nothing",
     async (args, asks) => {
@@ -319,6 +329,10 @@ describe("a change is confirmed, or not made", () => {
     [["group", "team", "delete", "12", "007", "--yes"], "a team is given by its number"],
     [["group", "team", "delete", "12", " ", "--yes"], "a team is given by its number or its name"],
     [["group", "team", "create", "12", "", "--yes"], "a team needs a name"],
+    [["group", "team", "create", "12", "2027", "--yes"], "would be taken for a team's number"],
+    // One digit is wrong, so it is nobody's or somebody else's.
+    [["group", "invite", "12", "--orcid", "0000-0002-1825-0098", "--yes"], "is not an ORCID iD"],
+    [["group", "invite", "12", "--orcid", "0000-0002-1825-009X", "--yes"], "is not an ORCID iD"],
     [["group", "invite", "12", "--orcid", "0000-0002-1825", "--yes"], "an ORCID iD is written as"],
     [
       ["group", "invite", "12", "--orcid", ORCID, "--role", "owner", "--yes"],
@@ -428,7 +442,7 @@ describe("what is printed", () => {
     const show = await runs.cli(["group", "show", "12"], [host]);
     expect(show.stdout).toBe(
       [
-        "Group 12 (Test lab)",
+        'Group 12 ("Test lab")',
         "",
         "USER  ROLE    NAME",
         "3     owner   Ana Example",
@@ -445,7 +459,7 @@ describe("what is printed", () => {
     line(teams.stdout, "7     1       Analysts");
     const team = await runs.cli(["group", "team", "show", "12", "7"], [host]);
     expect(team.stdout).toBe(
-      "Team 7 (Analysts) of group 12 (Test lab)\n\nUSER  NAME\n42    Bo Example\n",
+      'Team 7 ("Analysts") of group 12 ("Test lab")\n\nUSER  NAME\n42    Bo Example\n',
     );
     const empty = await runs.cli(["group", "team", "show", "12", "Recording"], [host]);
     line(empty.stdout, "Nobody is in it\\.");
@@ -479,13 +493,19 @@ describe("what is printed", () => {
     const host = runs.host();
     host.groupName = "Lab\u001b[2J\u202e\u009b31m\nrow";
     const show = await runs.cli(["group", "show", "12"], [host]);
-    line(show.stdout, "Group 12 \\(Lab\\[2J31mrow\\)");
+    line(show.stdout, 'Group 12 \\("Lab\\[2J31mrow"\\)');
     expect(show.stdout.replaceAll("\n", "")).not.toMatch(/[\p{Cc}\p{Cf}]/u);
     const json = await runs.cli(["group", "show", "12", "--json"], [host]);
     expect(json.stdout.replaceAll("\n", "")).not.toMatch(/[\p{Cc}\p{Cf}]/u);
     expect(JSON.parse(json.stdout).name).toBe(host.groupName);
     const asked = await runs.onTerminal(WRITES[1] ?? [], [host], "n");
-    expect(asked.screen).toContain("in group 12 (Lab[2J31mrow) at");
+    expect(asked.screen).toContain('in group 12 ("Lab[2J31mrow") at');
+    // Nor can it say where it ends: a quote in it is shown as one.
+    host.groupName = 'Lab") at host-c (https://host-c.example';
+    const posing = await runs.onTerminal(WRITES[1] ?? [], [host], "n");
+    expect(posing.screen).toContain(
+      'in group 12 ("Lab\\") at host-c (https://host-c.example") at host-b (',
+    );
   });
 
   test("a list that the backend cut short prints, says so and exits 1", async () => {
@@ -497,6 +517,8 @@ describe("what is printed", () => {
       expect(run.code).toBe(1);
       expect(run.stdout).toContain("Test lab");
       expect(run.stderr).toContain(`host-b (${host.origin}) cut the list short`);
+      // The backend's answer is the command's: nothing to file a bug about.
+      expect(run.stderr).not.toContain("attach the log");
       if (flags.length > 0) expect(JSON.parse(run.stdout)).toHaveLength(1);
     }
   });
@@ -510,28 +532,48 @@ describe("what is printed", () => {
 
   test("a change says what the backend says of it", async () => {
     const host = runs.host();
-    const where = `group 12 (Test lab) at host-b (${host.origin})`;
+    const where = `group 12 ("Test lab") at host-b (${host.origin})`;
     const says = async (args: readonly string[]) =>
       (await runs.cli([...args, "--yes"], [host])).stdout;
     expect(await says(["group", "invite", "12", "--orcid", ORCID, "--role", "admin"])).toBe(
       `Invited ORCID iD ${ORCID} to ${where} as an admin. They join when they accept.\n`,
     );
     expect(await says(["group", "team", "create", "12", "Modeling"])).toBe(
-      `Made team 9 (Modeling) in ${where}.\n`,
+      `Made team 9 ("Modeling") in ${where}.\n`,
     );
     expect(await says(["group", "team", "add", "12", "Modeling", "42"])).toBe(
-      `user 42 (Bo Example) is in team 9 (Modeling) of ${where}, which has 1 person now.\n`,
+      `user 42 ("Bo Example") is in team 9 ("Modeling") of ${where}, which has 1 person now.\n`,
     );
     expect(await says(["group", "team", "add", "12", "9", "41"])).toBe(
-      `user 41 is in team 9 (Modeling) of ${where}, which has 2 people now.\n`,
+      `user 41 is in team 9 ("Modeling") of ${where}, which has 2 people now.\n`,
     );
     expect(await says(["group", "team", "remove", "12", "9", "42"])).toBe(
-      `user 42 (Bo Example) is not in team 9 (Modeling) of ${where}, which has 1 person now.\n`,
+      `user 42 ("Bo Example") is not in team 9 ("Modeling") of ${where}, which has 1 person now.\n`,
     );
     expect(await says(["group", "team", "delete", "12", "Modeling"])).toBe(
-      `Deleted team 9 (Modeling) of ${where}.\n`,
+      `Deleted team 9 ("Modeling") of ${where}.\n`,
     );
     expect(host.teams.map(({ id }) => id)).toEqual([7, 8]);
+  });
+
+  test("an ORCID iD whose check character is an X is one", async () => {
+    const host = runs.host();
+    const orcid = "0000-0002-1694-233X";
+    const run = await runs.cli(["group", "invite", "12", "--orcid", orcid, "--yes"], [host]);
+    expect(run.code).toBe(0);
+    expect(host.writes.map(({ body }) => body)).toEqual([
+      { target: { kind: "orcid", id: orcid }, role: "member" },
+    ]);
+  });
+
+  test("a team is called what the answer calls it", async () => {
+    const host = runs.host();
+    host.override = (_route, method) =>
+      method === "GET"
+        ? undefined
+        : Response.json({ team: { id: 7, name: "Analysts, renamed", memberIds: [3, 42] } });
+    const run = await runs.cli(["group", "team", "add", "12", "7", "3", "--yes"], [host]);
+    expect(run.stdout).toContain('is in team 7 ("Analysts, renamed") of group 12');
   });
 });
 
@@ -545,7 +587,7 @@ describe("a team by its name", () => {
       const run = await runs.cli(["group", "team", "delete", "12", name ?? "", "--yes"], [host]);
       expect(run.code).toBe(1);
       expect(run.stderr).toContain(`Group 12 at host-b (${host.origin}) ${says}.`);
-      expect(run.stderr).toContain("nemar group team list 12");
+      expect(run.stderr).toContain(`'nemar group team list 12 --backend ${host.origin}'`);
     }
     host.teams.push(
       { id: 10, name: "Analysts", memberIds: [] },
@@ -557,9 +599,44 @@ describe("a team by its name", () => {
       "has more than one team called Analysts; give the team's number",
     );
     expect(host.writes).toEqual([]);
-    // Digits are a number, whatever a team is called.
-    await runs.cli(["group", "team", "delete", "12", "7", "--yes"], [host]);
-    expect(host.writes.map(({ path }) => path)).toEqual(["/api/groups/12/teams/7"]);
+    // Digits are a number, but not when a team is called so: which of the two is meant is a guess.
+    const either = await runs.cli(["group", "team", "delete", "12", "7", "--yes"], [host]);
+    expect(either.code).toBe(1);
+    expect(either.stderr).toContain(
+      '7 is the number of team 7 ("Analysts") and the name of team 11',
+    );
+    expect(host.writes).toEqual([]);
+    await runs.cli(["group", "team", "delete", "12", "11", "--yes"], [host]);
+    expect(host.writes.map(({ path }) => path)).toEqual(["/api/groups/12/teams/11"]);
+  });
+});
+
+describe("what is said beside an answer", () => {
+  test("an entry of NEMAR_DATA_HOSTS that is ignored is reported", async () => {
+    const run = await runs.cli(
+      ["group", "list"],
+      [{ origin: "http://plain.example" }, runs.host()],
+    );
+    expect(run.code).toBe(0);
+    expect(run.stderr).toContain("Ignoring NEMAR_DATA_HOSTS entry http://plain.example");
+  });
+
+  test("the debug log has each request and its status, and not what was sent in it", async () => {
+    const host = runs.host();
+    const env = { NEMAR_DEBUG: "1" };
+    const run = await runs.cli([...(WRITES[0] ?? []), "--yes"], [host], { env });
+    expect(run.code).toBe(0);
+    const log = runs.debugLog();
+    expect(log).toContain(`POST ${host.origin}/api/groups/12/invitations -> 201`);
+    expect(log).not.toContain(runs.key);
+    const [, change = ""] = log.split(/^ +\[\d+\] POST /m);
+    for (const word of ['"target"', '"kind"', "Request body", "Response body"]) {
+      expect(change).not.toContain(word);
+    }
+    // An answer that broke off keeps the status it had, and says why.
+    const breaking = runs.breaking("HTTP/1.1 503 Busy\r\nContent-Length: 9\r\n\r\nno");
+    await runs.cli([...(WRITES[4] ?? []), "--yes"], [breaking], { env });
+    expect(runs.debugLog()).toMatch(/DELETE \S+\/teams\/7 -> 503 .*\n +Error: \S/);
   });
 });
 
@@ -604,7 +681,7 @@ describe("an answer that is not a success", () => {
       ],
       [
         code(401, "invalid_credential"),
-        "invalid_credential (status 401): it did not accept your API key.",
+        "invalid_credential (status 401): it did not accept your API key.\n  Run 'nemar auth login' to sign in again.",
       ],
       [() => new Response("\u001b[2JNo", { status: 400 }), "answered status 400."],
       [code(400, "No\u001b[2J such thing"), "answered status 400."],
@@ -638,6 +715,13 @@ describe("an answer that is not a success", () => {
       expect(run).toMatchObject({ code: 1, stdout: "" });
       expect(run.stderr).toContain("gave an answer about group 12 that this CLI cannot read.");
     }
+    host.override = (route) =>
+      route === "team_item"
+        ? Response.json({ team: { id: 8, name: "Recording", memberIds: [] } })
+        : undefined;
+    const other = await runs.cli(["group", "team", "show", "12", "7"], [host]);
+    expect(other).toMatchObject({ code: 1, stdout: "" });
+    expect(other.stderr).toContain("gave an answer about team 7 that this CLI cannot read.");
   });
 
   test("a change is claimed only when the answer says that it was made", async () => {
@@ -665,10 +749,26 @@ describe("an answer that is not a success", () => {
         "without",
       ],
       [["group", "team", "delete", "12", "7", "--yes"], () => Response.json([]), "without saying"],
+      // An answer that says of itself that something went wrong, in whatever words it does.
+      ...[
+        { ok: false, error: "conflict" },
+        { ok: false },
+        { error: "Something went wrong." },
+        { error: { status: 500 } },
+        { ok: "yes" },
+      ].flatMap((answer): [readonly string[], () => Response, string][] => [
+        [["group", "team", "delete", "12", "7", "--yes"], () => Response.json(answer), "without"],
+        [
+          ["group", "invite", "12", "--orcid", ORCID, "--yes"],
+          () => Response.json(answer, { status: 201 }),
+          "answered status 201 without saying that it did this",
+        ],
+      ]),
+      // A team that the group had before is not the one that was asked for.
       [
-        ["group", "team", "delete", "12", "7", "--yes"],
-        () => Response.json({ ok: false, error: "conflict" }),
-        "without saying",
+        ["group", "team", "create", "12", "M", "--yes"],
+        () => Response.json({ team }, { status: 201 }),
+        "answered status 201 without saying that it did this",
       ],
       [["group", "invite", "12", "--orcid", ORCID, "--yes"], () => new Response("ok"), "without"],
     ];
@@ -678,11 +778,33 @@ describe("an answer that is not a success", () => {
       expect(run, args.join(" ")).toMatchObject({ code: 1, stdout: "" });
       expect(run.stderr).toContain(says);
       expect(run.stderr).toContain("so it is not known whether the change was made.");
-      expect(run.stderr).toMatch(
-        /'nemar group (?:show|team (?:list|show)) 12.*' shows what holds now/,
+      expect(run.stderr).toContain(
+        args[1] === "invite"
+          ? "This CLI cannot show open invitations: look on the backend before you invite this person again."
+          : `--backend ${host.origin}' shows what holds now.`,
       );
     }
     expect(host.writes).toHaveLength(answers.length);
+  });
+
+  test("a change goes out once, though the connection it would have shared drops", async () => {
+    const host = runs.breaking("");
+    for (const args of WRITES) {
+      const before = host.changes;
+      const run = await runs.cli([...args, "--yes"], [host]);
+      expect(host.changes - before, args.join(" ")).toBe(1);
+      expect(run).toMatchObject({ code: 1, stdout: "" });
+      expect(run.stderr).toContain("so it is not known whether the change was made.");
+    }
+  });
+
+  test("a refusal is one by its status, though its words break off", async () => {
+    const host = runs.breaking(
+      'HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: 500\r\n\r\n{"error":',
+    );
+    const run = await runs.cli([...(WRITES[4] ?? []), "--yes"], [host]);
+    expect(run).toMatchObject({ code: 1, stdout: "" });
+    expect(run.stderr).toContain("answered status 403: your account may not do this.");
   });
 
   test("a change that is never answered, or without an end, is given up on and claimed neither way", async () => {

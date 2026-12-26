@@ -7,8 +7,9 @@
  * conformance suite against it, which is what makes it a fair one.
  */
 
-import { rmSync } from "node:fs";
-import type { Server } from "bun";
+import { readFileSync, readdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import type { Server, TCPSocketListener } from "bun";
 import {
   BACKEND_DESCRIPTOR_PATH,
   type BackendPath,
@@ -59,8 +60,8 @@ interface Team {
   readonly memberIds: number[];
 }
 interface Grant {
-  /** Not one that a request gave: no request ends it. */
-  readonly isFixed?: true;
+  /** Where it comes from; only a `grant` is one that a request gave, and that a request ends. */
+  readonly source: "holder" | "grant" | "group-wide";
   readonly principal: { readonly kind: string; readonly id: number };
   readonly permission: string;
   readonly expiresAt?: string | null;
@@ -72,6 +73,7 @@ export const NO_DATASET = "hb099900";
 
 /** The group, its people and its teams, as they are when a test starts. */
 export const GROUP = 12;
+export const SECOND_GROUP = 14;
 const PEOPLE = [
   { userId: 3, role: "owner", name: "Ana Example" },
   { userId: 41, role: "admin", name: null },
@@ -101,19 +103,23 @@ export class GroupHostStandin {
     { id: 8, name: "Recording", memberIds: [] },
   ];
   grants: Grant[] = [
-    { isFixed: true, principal: { kind: "group", id: GROUP }, permission: "admin" },
+    { source: "holder", principal: { kind: "group", id: GROUP }, permission: "admin" },
     {
+      source: "grant",
       principal: { kind: "user", id: 77 },
       permission: "read",
       expiresAt: "2026-01-31T23:59:59Z",
     },
     {
+      source: "grant",
       principal: { kind: "team", id: 7 },
       permission: "write",
       expiresAt: null,
     },
   ];
   groupName = "Test lab";
+  /** Whether the account is in {@link SECOND_GROUP} too, which has no team. */
+  isInSecond = false;
   /** Answers in the place of a route; undefined lets the route answer. */
   override: ((route: AccessRoute, method: string) => Response | undefined) | undefined;
   private readonly server: Server<undefined>;
@@ -148,7 +154,9 @@ export class GroupHostStandin {
     const { pathname } = new URL(request.url);
     const authorization = request.headers.get("Authorization");
     const text = await request.text();
-    const body = text === "" ? undefined : JSON.parse(text);
+    // A body that does not say that it is JSON is not read as JSON, as many a server has it.
+    const isJson = request.headers.get("Content-Type") === "application/json";
+    const body = text === "" ? undefined : isJson ? JSON.parse(text) : text;
     this.seen.push({ method: request.method, path: pathname, authorization, body });
     if (pathname === BACKEND_DESCRIPTOR_PATH) return answerDescriptor(this.descriptor);
 
@@ -156,6 +164,7 @@ export class GroupHostStandin {
     for (const [route, template] of Object.entries(routes) as [AccessRoute, string][]) {
       const values = valuesIn(template, pathname);
       if (values === null) continue;
+      if (typeof body === "string") return refuse(415, "unsupported_media_type");
       const instead = this.override?.(route, request.method);
       if (instead !== undefined) return instead;
       if (authorization === `Bearer ${this.keys.admin}`) {
@@ -177,10 +186,16 @@ export class GroupHostStandin {
       Response.json({ ok: true, ...parts }, { status });
     if (route === "GET group_list") {
       const group = { id: GROUP, name: this.groupName, more: OTHERS };
-      return ok({ groups: [{ ...group, role: "admin" }], truncated: false });
+      const second = { id: SECOND_GROUP, name: "Second lab", role: "member" };
+      const groups = [{ ...group, role: "admin" }, ...(this.isInSecond ? [second] : [])];
+      return ok({ groups, truncated: false });
     }
     if (route.endsWith("grant_list") || route.endsWith("grant_item")) {
       return this.grantRoute(route, values, body, ok);
+    }
+    if (this.isInSecond && values.group === String(SECOND_GROUP) && route === "GET group_item") {
+      const members = [{ userId: 41, role: "member" }];
+      return ok({ group: { id: SECOND_GROUP, name: "Second lab" }, members, teams: [] });
     }
     if (values.group !== String(GROUP)) return refuse(404, "not_found");
     const team = this.teams.find(({ id }) => String(id) === values.team);
@@ -242,16 +257,16 @@ export class GroupHostStandin {
     if (dataset !== DATASET) return refuse(404, "not_found");
     const without = (whose: { kind: string; id: number }) =>
       this.grants.filter(
-        ({ isFixed, principal }) =>
-          isFixed === true || principal.kind !== whose.kind || principal.id !== whose.id,
+        ({ source, principal }) =>
+          source !== "grant" || principal.kind !== whose.kind || principal.id !== whose.id,
       );
     if (route === "GET grant_list") return ok({ dataset, entries: this.grants, truncated: false });
     if (route === "PUT grant_list") {
-      const { expiresAt = null, ...given } = body as Grant;
+      const { expiresAt = null, ...given } = body as Omit<Grant, "source">;
       const rest = without(given.principal);
       const isNew = rest.length === this.grants.length;
       const grant = { ...given, expiresAt };
-      this.grants = [...rest, grant];
+      this.grants = [...rest, { source: "grant", ...grant }];
       return ok({ grant: { ...grant, more: OTHERS } }, isNew ? 201 : 200);
     }
     if (route !== "DELETE grant_item") return refuse(405, "method_not_allowed");
@@ -259,6 +274,56 @@ export class GroupHostStandin {
     if (rest.length === this.grants.length) return refuse(404, "not_found");
     this.grants = rest;
     return ok({});
+  }
+}
+
+/**
+ * A host that speaks HTTP by hand in front of a stand-in, so that a connection can break in the middle of
+ * a change. A read is answered as `behind` answers it, on a connection that stays open; at anything else
+ * it writes `answer`, which may be nothing or the start of one, and hangs up. It counts the changes that
+ * reached it, which a client that sends one again by itself does not know of.
+ */
+export class BreakingHost {
+  readonly origin: string;
+  changes = 0;
+  private readonly server: TCPSocketListener<{ received: string }>;
+
+  constructor(behind: GroupHostStandin, answer: string) {
+    this.server = Bun.listen<{ received: string }>({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        open: (socket) => {
+          socket.data = { received: "" };
+        },
+        data: async (socket, chunk) => {
+          socket.data.received += chunk.toString("latin1");
+          const [head = "", body] = socket.data.received.split("\r\n\r\n");
+          const length = Number(/^content-length: (\d+)/im.exec(head)?.[1] ?? 0);
+          if (body === undefined || body.length < length) return;
+          socket.data.received = "";
+          const [method, path] = head.split(" ");
+          if (method !== "GET") {
+            this.changes += 1;
+            socket.end(answer);
+            return;
+          }
+          const authorization = /^authorization: (.+)$/im.exec(head)?.[1];
+          const read = await fetch(`${behind.origin}${path}`, {
+            headers: authorization === undefined ? {} : { Authorization: authorization },
+          });
+          const text = await read.text();
+          socket.write(
+            `HTTP/1.1 ${read.status} OK\r\nContent-Type: application/json\r\nContent-Length: ${text.length}\r\nConnection: keep-alive\r\n\r\n${text}`,
+          );
+        },
+      },
+    });
+    this.origin = `http://127.0.0.1:${this.server.port}`;
+  }
+
+  stop(): void {
+    this.server.stop(true);
   }
 }
 
@@ -284,11 +349,18 @@ export class AccessRuns {
   private readonly spy = startEgressSpy();
   private readonly signedIn = makeConfigDir(this.key, this.api.origin);
   private readonly signedOut = makeConfigDir(null, this.api.origin);
-  private readonly hosts: GroupHostStandin[] = [];
+  private readonly hosts: { stop(): void }[] = [];
 
   /** A host that serves groups and grants to the stored account; `null` for one with no descriptor. */
   host(descriptor: DescriptorAnswer = accessDescriptor()): GroupHostStandin {
     const host = new GroupHostStandin({ admin: this.key }, descriptor);
+    this.hosts.push(host);
+    return host;
+  }
+
+  /** A host whose connection breaks at every change, after it has written `answer`. */
+  breaking(answer: string): BreakingHost {
+    const host = new BreakingHost(this.host(), answer);
     this.hosts.push(host);
     return host;
   }
@@ -298,6 +370,12 @@ export class AccessRuns {
     this.api.descriptor = undefined;
     this.api.seen.length = 0;
     for (const host of this.hosts.splice(0)) host.stop();
+  }
+
+  /** The debug log of the last run that wrote one (`NEMAR_DEBUG=1`). */
+  debugLog(): string {
+    const logs = join(this.signedIn, "logs");
+    return readFileSync(join(logs, readdirSync(logs).sort().at(-1) ?? ""), "utf8");
   }
 
   /** Stops the servers, and returns what was asked of a host outside this machine. */

@@ -4,11 +4,14 @@
  * asked and what counts as done are `src/lib/backend-access.ts`'s.
  *
  * `list` shows every entry the backend gives, those that this CLI cannot change included: a list that
- * left one out would say that fewer people have the dataset than do.
+ * left one out would say that fewer people have the dataset than do. `add` and `revoke` read that list
+ * first, and say what the change takes away: it is gone once they are done, and `admin` this CLI cannot
+ * even give back, so that takes a word of its own.
  */
 
 import chalk from "chalk";
 import { Command, InvalidArgumentError, Option } from "commander";
+import { BACKEND_GRANT_SOURCES, type BackendGrant } from "../../shared/contract/backend.js";
 import {
   type GivenPermission,
   type Principal,
@@ -16,7 +19,11 @@ import {
   backendAt,
   fetchGroup,
   giveGrant,
+  isGivable,
   listGrants,
+  named,
+  nextCommand,
+  ownGrant,
   requireDatasetId,
   revokeGrant,
   teamOf,
@@ -29,7 +36,6 @@ import {
   type WriteOptions,
   backendOption,
   isConfirmed,
-  named,
   parseGroup,
   parseTeam,
   parseUser,
@@ -45,9 +51,16 @@ interface TeamOfGroup {
   readonly team: TeamReference;
 }
 
+/** A team by its number alone, with no group to look it up in. */
+interface TeamByNumber {
+  readonly group?: undefined;
+  readonly team: { readonly id: number };
+}
+
 interface PrincipalOptions {
   user?: number;
-  team?: TeamOfGroup;
+  team?: TeamOfGroup | TeamByNumber;
+  dropAdmin?: boolean;
 }
 
 /** `<group>/<team>`: one slash, so a team whose name has one is given by its number. */
@@ -57,6 +70,14 @@ function parseTeamOfGroup(text: string): TeamOfGroup {
     throw new InvalidArgumentError("a team is given as <group>/<team>, for example 12/7.");
   }
   return { group: parseGroup(group), team: parseTeam(team) };
+}
+
+/** The same, or a team's number alone, which is all that an entry of a dataset's grants says of it. */
+function parseTeamToRevoke(text: string): TeamOfGroup | TeamByNumber {
+  if (text.includes("/")) return parseTeamOfGroup(text);
+  const team = parseTeam(text);
+  if ("id" in team) return { team };
+  throw new InvalidArgumentError("a team is given by its number, or as <group>/<team>.");
 }
 
 /**
@@ -85,17 +106,24 @@ const teamOption = (): Option =>
   new Option("--team <group>/<team>", "A team, by its group's number and its number or name")
     .argParser(parseTeamOfGroup)
     .conflicts("user");
+const teamToRevokeOption = (): Option =>
+  new Option("--team <team>", "A team, by its number in 'nemar grant list', or as <group>/<team>")
+    .argParser(parseTeamToRevoke)
+    .conflicts("user");
+const dropAdminOption = (): Option =>
+  new Option("--drop-admin", "Go on though they lose admin, which this CLI cannot give back");
 
 /** Refuses a command that names nobody, before its action asks a backend anything. */
 function requirePrincipal({ user, team }: PrincipalOptions, command: Command): void {
   if (user === undefined && team === undefined) {
-    command.error("error: one of --user <user> and --team <group>/<team> is required");
+    command.error("error: one of --user and --team is required");
   }
 }
 
 /**
- * Whom the options name, and what they are called. A team is looked up in its group first: a grant names
- * a team by its number alone, so a wrong group would otherwise go unnoticed.
+ * Whom the options name, and what they are called. A team of a group is looked up in it first: a grant
+ * names a team by its number alone, so a wrong group would otherwise go unnoticed. A number alone is asked
+ * of no group, because who keeps a dataset need not be in the team's.
  */
 async function principalOf(
   backend: UsableBackend,
@@ -105,6 +133,10 @@ async function principalOf(
     if (user === undefined) throw new BackendError("Neither a user nor a team was named.");
     return { kind: "user", id: user, text: `user ${user}` };
   }
+  if (team.group === undefined) {
+    const { id } = team.team;
+    return { kind: "team", id, text: `team ${id}` };
+  }
   if (!backend.descriptor.capabilities.includes("groups")) {
     throw new BackendError(`${backendAt(backend)} serves no groups, so it has no team to name.`);
   }
@@ -112,6 +144,24 @@ async function principalOf(
   const { id, name } = teamOf(backend, group, team.team);
   const text = `team ${named(id, name)} of group ${named(group.id, group.name)}`;
   return { kind: "team", id, text };
+}
+
+const endText = (end: string | null): string => (end === null ? "no end" : `until ${end}`);
+const heldText = ({ permission, expiresAt }: BackendGrant): string =>
+  `${permission}, ${endText(expiresAt)}`;
+
+/** Stops a change that would take away what this CLI cannot give back, unless that was asked for. */
+function requireGivable(
+  present: BackendGrant,
+  { dropAdmin }: PrincipalOptions,
+  who: string,
+  on: string,
+): void {
+  if (isGivable(present.permission) || dropAdmin === true) return;
+  throw new BackendError(
+    `${who} has ${present.permission} ${on}, ${endText(present.expiresAt)}, and this CLI cannot give that back. Nothing was changed.`,
+    ["--drop-admin goes on, and they lose it."],
+  );
 }
 
 export const grantCommand = new Command("grant")
@@ -132,6 +182,12 @@ Examples:
   $ nemar grant revoke hb000001 --user 42`,
   );
 
+const SOURCES: readonly string[] = BACKEND_GRANT_SOURCES;
+const GROUP_NOTE =
+  "A group whose source is holder has it for its owners and admins; one whose source is grant or group-wide, for everybody in it.";
+const NO_SOURCE_NOTE =
+  "An entry for a group with no source does not say which of its people it is for.";
+
 grantCommand
   .command("list")
   .description("List who may do what with a dataset")
@@ -143,9 +199,14 @@ grantCommand
     `
 Description:
   Every entry that the backend lists, one row each. A person can have a dataset
-  through more than one of them. 'nemar grant' gives and ends read and write
-  for a person or a team; any other entry is the backend's own. An entry whose
-  end has passed gives nothing.`,
+  through more than one of them. SOURCE says where an entry comes from: the
+  holder of the dataset, a grant on it, or what a group gives everybody in it
+  on all its datasets (group-wide). An entry whose end has passed gives
+  nothing.
+
+  'nemar grant' changes the grants of a person or of a team alone. It gives
+  read and write, and ends any of them; admin it cannot give back, so it takes
+  that away only with --drop-admin.`,
   )
   .action((dataset: string, options: ReadOptions) =>
     withBackend("grants", options, async (backend) => {
@@ -159,20 +220,23 @@ Description:
         if (entries.length === 0) console.log(`${dataset} has no grants.`);
         else {
           printRows(
-            ["KIND", "NUMBER", "PERMISSION", "UNTIL"],
-            entries.map(({ kind, id, permission, expiresAt }) => [
+            ["KIND", "NUMBER", "PERMISSION", "SOURCE", "UNTIL"],
+            entries.map(({ kind, id, permission, source, expiresAt }) => [
               kind,
               String(id),
               permission,
+              source ?? "-",
               until(expiresAt),
             ]),
           );
         }
       }
-      if (!options.json && entries.some(({ kind }) => kind === "group")) {
-        console.error(
-          chalk.dim("An entry for a group does not say which of its people it reaches."),
-        );
+      const ofGroups = entries.flatMap(({ kind, source }) => (kind === "group" ? [source] : []));
+      if (!options.json) {
+        if (ofGroups.some((source) => SOURCES.includes(source ?? ""))) {
+          console.error(chalk.dim(GROUP_NOTE));
+        }
+        if (ofGroups.includes(null)) console.error(chalk.dim(NO_SOURCE_NOTE));
       }
       if (truncated) reportCutShort("grants", backend);
     }),
@@ -194,6 +258,7 @@ grantCommand
       parseUntil,
     ),
   )
+  .addOption(dropAdminOption())
   .addOption(backendOption())
   .option(YES_OPTION, YES_DESCRIPTION)
   .addHelpText(
@@ -201,7 +266,8 @@ grantCommand
     `
 Description:
   It takes the place of what the same person or team was given on the dataset
-  before, the end included: without --until, there is no end.
+  before, the end included: without --until, there is no end. What that was is
+  read first, and said.
 
 Examples:
   $ nemar grant add hb000001 --user 42 --permission read --until 2027-01-31
@@ -218,13 +284,18 @@ Examples:
         const { permission, until = null } = options;
         requireDatasetId(backend, dataset);
         const principal = await principalOf(backend, options);
-        const end = until === null ? "with no end" : `until ${until}`;
-        const question = `Give ${principal.text} ${permission} on ${dataset} at ${backendAt(backend)}, ${end}? It takes the place of anything they were given on it before.`;
-        if (!(await isConfirmed(question, options))) return;
+        const present = await ownGrant(backend, dataset, principal);
+        const on = `on ${dataset} at ${backendAt(backend)}`;
+        if (present !== undefined) requireGivable(present, options, principal.text, on);
+        const given = `${principal.text} ${permission} ${on}, ${endText(until)}`;
+        const now =
+          present === undefined
+            ? "They have no grant on it now."
+            : `It takes the place of ${heldText(present)}.`;
+        if (!(await isConfirmed(`Give ${given}? ${now}`, options))) return;
         await giveGrant(backend, dataset, principal, permission, until);
-        console.log(
-          `Gave ${principal.text} ${permission} on ${dataset} at ${backendAt(backend)}, ${end}.`,
-        );
+        const before = present === undefined ? "had no grant on it" : `was ${heldText(present)}`;
+        console.log(`Gave ${given} (${before}).`);
       });
     },
   );
@@ -234,31 +305,42 @@ grantCommand
   .description("End what a person or a team was given on a dataset")
   .argument("<dataset>", "Dataset ID (e.g., hb000001)")
   .addOption(userOption())
-  .addOption(teamOption())
+  .addOption(teamToRevokeOption())
+  .addOption(dropAdminOption())
   .addOption(backendOption())
   .option(YES_OPTION, YES_DESCRIPTION)
   .addHelpText(
     "after",
     `
 Description:
-  Ends one entry of 'nemar grant list'. A person may still have the dataset
-  through another one, a team or a group.
+  Ends one entry of 'nemar grant list' whose source is a grant, and one that is
+  there. A person may still have the dataset through another entry, a team or
+  a group.
 
 Examples:
   $ nemar grant revoke hb000001 --user 42
-  $ nemar grant revoke hb000001 --team 12/7 --yes`,
+  $ nemar grant revoke hb000001 --team 7
+  $ nemar grant revoke hb000001 --team 12/Analysts --yes`,
   )
   .action((dataset: string, options: WriteOptions & PrincipalOptions, command: Command) => {
     requirePrincipal(options, command);
     return withBackendToChange("grants", options, async (backend) => {
       requireDatasetId(backend, dataset);
       const principal = await principalOf(backend, options);
-      const what = `what ${principal.text} was given on ${dataset} at ${backendAt(backend)}`;
-      if (!(await isConfirmed(`End ${what}?`, options))) return;
+      const list = nextCommand(backend, `nemar grant list ${dataset}`);
+      const present = await ownGrant(backend, dataset, principal);
+      if (present === undefined) {
+        throw new BackendError(
+          `${dataset} at ${backendAt(backend)} has no grant for ${principal.text}. Nothing was changed.`,
+          [`${list} shows every entry.`],
+        );
+      }
+      const on = `on ${dataset} at ${backendAt(backend)}`;
+      requireGivable(present, options, principal.text, on);
+      const what = `what ${principal.text} was given ${on}`;
+      if (!(await isConfirmed(`End ${what}: ${heldText(present)}?`, options))) return;
       await revokeGrant(backend, dataset, principal);
-      console.log(`Ended ${what}.`);
-      console.error(
-        chalk.dim(`Another entry may still give it: 'nemar grant list ${dataset}' shows them all.`),
-      );
+      console.log(`Ended ${what} (was ${heldText(present)}).`);
+      console.error(chalk.dim(`Another entry may still give it: ${list} shows them all.`));
     });
   });
