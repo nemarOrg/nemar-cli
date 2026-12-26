@@ -1399,6 +1399,7 @@
     "test/annex-remote-log.unit.test.ts": 104,
     "test/backend-contract.unit.test.ts": 699,
     "test/backend-conformance.unit.test.ts": 1328,
+    "backend/test/backend-conformance.test.ts": 561,
     "backend/test/copy-lanes.test.ts": 24000,
     "backend/test/copy-lanes-approval.test.ts": 14000,
     "backend/test/copy-lanes-endings.test.ts": 11000,
