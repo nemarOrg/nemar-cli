@@ -6,8 +6,8 @@
  * Real code, no mocks: the contract's check is the expected value of every comparison.
  *
  * A LONGER RUN. The generated documents are seeded, and a difference prints the seed and the document's number:
- * `RUNNER_FACT_SEED=7 RUNNER_FACT_DOCUMENTS=100000 RUNNER_FACT_LARGE_DOCUMENTS=5000 bun test
- * backend/test/runner-fact-scan.test.ts`.
+ * `RUNNER_FACT_SEED=7 RUNNER_FACT_DOCUMENTS=100000 RUNNER_FACT_NAMES_DOCUMENTS=100000
+ * RUNNER_FACT_LARGE_DOCUMENTS=5000 bun test backend/test/runner-fact-scan.test.ts`.
  *
  * CI TIER: unit-pure. Offline: it reads the fixtures from disk.
  */
@@ -31,6 +31,7 @@ import {
 import {
   generatedFile,
   generatedLargeFile,
+  generatedNamesFile,
   pieces,
   seededRandom,
 } from "./helpers/runner-fact-documents";
@@ -111,6 +112,37 @@ describe("the same verdict as the contract", () => {
       ["not UTF-8", 0.03],
       ["duplicate key", 0.01],
       ["quoted header", 0.001],
+    ] as const) {
+      expect([kind, (seen[kind] ?? 0) >= share * documents]).toEqual([kind, true]);
+    }
+  }, 600_000);
+
+  test("on seeded documents of many short names, repeated and escaped, in random pieces (MUTATION: leave a closed object's names in the table; forget which object a name is of)", () => {
+    const seed = Number(process.env.RUNNER_FACT_SEED ?? 20261226);
+    const documents = Number(process.env.RUNNER_FACT_NAMES_DOCUMENTS ?? 5_000);
+    const random = seededRandom(seed);
+    const seen: Record<string, number> = {};
+    for (let n = 0; n < documents; n++) {
+      const { path, bytes } = generatedNamesFile(random);
+      const whole = wholeRunnerFactVerdict(path, bytes);
+      const scan = new RunnerFactScan(path);
+      for (const piece of pieces(random, bytes)) scan.push(piece);
+      const verdict = scan.finish();
+      if (!Bun.deepEquals(verdict, whole)) {
+        const file = Buffer.from(bytes).toString("base64");
+        throw new Error(
+          `seed ${seed}, names document ${n} (base64 ${file}): the contract answers ${JSON.stringify(whole)}, the stream ${JSON.stringify(verdict)}`,
+        );
+      }
+      const kind = whole.kind === "unreadable" ? whole.reason : whole.kind;
+      seen[kind] = (seen[kind] ?? 0) + 1;
+    }
+    console.log(`[runner-fact-scan] seed=${seed} names=${documents} ${JSON.stringify(seen)}`);
+    for (const [kind, share] of [
+      ["clean", 0.15],
+      ["fact", 0.1],
+      ["duplicate key", 0.15],
+      ["not JSON", 0.03],
     ] as const) {
       expect([kind, (seen[kind] ?? 0) >= share * documents]).toEqual([kind, true]);
     }
@@ -210,6 +242,62 @@ describe("a JSON file", () => {
     expectBoth("x.json", encode('{"a":{"a":"a"},"b":[{"a":1},{"a":1}]}'), CLEAN);
   });
 
+  test("a name is what it decodes to: halves of a pair are one character, a half alone is itself (MUTATION: keep a pair's halves apart; decode a half as U+FFFD)", () => {
+    const repeated = unreadable("duplicate key");
+    expectBoth("x.json", encode('{"\\ud834\\udd1e":1,"𝄞":2}'), repeated);
+    expectBoth("x.json", encode('{"\\ud834\\ud834\\udd1e":1,"\\ud834𝄞":2}'), repeated);
+    expectBoth(
+      "x.json",
+      encode('{"\\ud834":1,"\\udd1e":2,"\\ufffd":3,"\\ud834x\\udd1e":4}'),
+      CLEAN,
+    );
+    expectBoth("x.json", encode('{"\\udd1e\\ud834":1,"𝄞":2}'), CLEAN);
+    expectBoth("x.json", encode('{"\\ud834\\n\\udd1e":1,"\\ud834\\t\\udd1e":2}'), CLEAN);
+    // every short escape, every length of a \\u, and its hexadecimal digits in either case
+    for (const [escaped, plain] of [
+      ...[
+        ["\\b", "\\u0008"],
+        ["\\f", "\\u000C"],
+        ["\\n", "\\u000a"],
+        ["\\r", "\\u000D"],
+        ["\\t", "\\u0009"],
+      ],
+      ...[
+        ["\\/", "/"],
+        ['\\"', "\\u0022"],
+        ["\\\\", "\\u005C"],
+        ["\\u00e9", "é"],
+        ["\\u4E2d", "中"],
+      ],
+    ] as [string, string][]) {
+      expectBoth("x.json", encode(`{"${escaped}":1,"${plain}":2}`), repeated);
+      expectBoth("x.json", encode(`{"${escaped}":1,"${plain}x":2,"x${plain}":3}`), CLEAN);
+    }
+  });
+
+  test("a repeated name is found among thousands, in and after nested objects (MUTATION: place names again in another order; forget to empty a slot)", () => {
+    const some = (n: number, from = 0) =>
+      Array.from({ length: n }, (_, i) => `"${(i + from).toString(36)}":0`).join();
+    const nested = `"in.":{${some(3000)},"in.":{${some(3000)}}}`;
+    for (const at of [0, 999, 1999]) {
+      const again = `"${at.toString(36)}":1`;
+      const body = `${some(1000)},${nested},${some(1000, 1000)}`;
+      expect(streamed("x.json", encode(`{${body}}`), 977)).toEqual(CLEAN);
+      expect(streamed("x.json", encode(`{${body},${again}}`), 977)).toEqual(
+        unreadable("duplicate key"),
+      );
+    }
+    // the same names again in the next object, and in the next, are no repeats
+    expect(streamed("x.json", encode(`[${`{${some(500)}},`.repeat(20)}{}]`), 977)).toEqual(CLEAN);
+  });
+
+  test("names are compared by their bytes: among 600,000 some share a hash, and none is repeated (MUTATION: compare the hashes alone)", () => {
+    const scan = new RunnerFactScan("x.json", 2 ** 30);
+    const names = Array.from({ length: 600_000 }, (_, i) => `"${Math.sin(i + 1)}":0`);
+    scan.push(encode(`{${names.join()}}`));
+    expect(scan.finish()).toEqual(CLEAN);
+  });
+
   test("a document that is not strict JSON is unreadable, and that is said before a repeated name", () => {
     for (const text of [
       ...["", " ", "{", '{"a":1', '{"a"', '{"a":', '{"a":1,}', "[1,]", "[1 2]", "[1", "{} {}"],
@@ -282,6 +370,11 @@ describe("what it holds", () => {
     expect(scanned("x.json", `{"${"n".repeat(1889)}":1}`, 4096)).toEqual(over);
     expect(scanned("x.json", `{"${"n".repeat(1760)}":{}}`, 4096)).toEqual(CLEAN);
     expect(scanned("x.json", `{"${"n".repeat(1761)}":{}}`, 4096)).toEqual(over);
+    // a character counts as a JavaScript string has it, however many bytes it is: once, or twice past U+FFFF
+    expect(scanned("x.json", `{"${"é".repeat(1888)}":1}`, 4096)).toEqual(CLEAN);
+    expect(scanned("x.json", `{"${"é".repeat(1889)}":1}`, 4096)).toEqual(over);
+    expect(scanned("x.json", `{"${"𝄞".repeat(944)}":1}`, 4096)).toEqual(CLEAN);
+    expect(scanned("x.json", `{"${"𝄞".repeat(945)}":1}`, 4096)).toEqual(over);
   });
 
   test("a file keyed by the recordings of the largest job fits four times over, not five (MUTATION: another limit)", () => {
@@ -329,6 +422,40 @@ describe("what it holds", () => {
     // a few for each name, and one for each time the buffer doubles
     expect(work).toBeGreaterThan(0);
     expect(work).toBeLessThan(100);
+  });
+
+  test("millions of names allocate by what is open, not by how many there are (MUTATION: a view, a string or a set for each name)", () => {
+    const document = encode(`[${'{"a":0,"\\n":0},'.repeat(50_000)}0]`);
+    const TypedArray = Object.getPrototypeOf(Uint8Array) as typeof Uint8Array;
+    const { set, subarray, slice } = TypedArray.prototype;
+    const { add } = Set.prototype;
+    const { decode } = TextDecoder.prototype;
+    const { parse } = JSON;
+    let made = 0;
+    const counted = <F extends (...args: never[]) => unknown>(run: F): F =>
+      function (this: unknown, ...args: never[]) {
+        made++;
+        return run.apply(this, args);
+      } as unknown as F;
+    const scan = new RunnerFactScan("x.json");
+    try {
+      Object.assign(TypedArray.prototype, {
+        set: counted(set),
+        subarray: counted(subarray),
+        slice: counted(slice),
+      });
+      Set.prototype.add = counted(add);
+      TextDecoder.prototype.decode = counted(decode) as typeof decode;
+      JSON.parse = counted(parse as never) as typeof parse;
+      scan.push(document);
+    } finally {
+      Object.assign(TypedArray.prototype, { set, subarray, slice });
+      Set.prototype.add = add;
+      TextDecoder.prototype.decode = decode;
+      JSON.parse = parse;
+    }
+    expect(scan.finish()).toEqual(CLEAN);
+    expect(made).toBeLessThan(100);
   });
 
   test("a closed object's names, values and arrays cost nothing (MUTATION: keep a closed object's cost)", () => {

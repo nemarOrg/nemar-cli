@@ -255,6 +255,55 @@ export function generatedLargeFile(
   return { path: "x.json", bytes: random() < 0.2 ? damaged(random, bytes) : bytes };
 }
 
+/** What short names are made of: characters that are escaped, halves of a pair, a pair, and parts of a fact's name. */
+const NAME_PARTS = [
+  ...["a", "b", "c", "0", "1", "t", "é", "中", "𝄞", "\ud834", "\udd1e", "\n", '"', "\\", "/", "\0"],
+  ...["", "threads", "parallel", "width"],
+];
+
+/**
+ * One generated product file of many short names: objects of none to a few hundred names, one inside another and one
+ * after another, in any spelling. Two files in five repeat a name in one object, often far from the first and spelled
+ * another way, and one in eight is damaged.
+ */
+export function generatedNamesFile(random: Random): { path: string; bytes: Uint8Array } {
+  const facts = random() < 0.4;
+  let repeats = random() < 0.4 ? 1 : 0;
+  let left = pick(random, [10, 40, 40, 200, 700]);
+  const name = (): string => {
+    let out = "";
+    for (let parts = below(random, 4); parts >= 0; parts--) out += pick(random, NAME_PARTS);
+    return facts || !/threads|width/.test(out) ? out : `${out}.`;
+  };
+  const object = (depth: number): string => {
+    const names = new Set<string>();
+    const members: string[] = [];
+    const wide = random() < 0.2;
+    for (let i = below(random, wide ? 400 : 6); i > 0 && left > 0; i--) {
+      let next = name();
+      // Wide objects need names the parts are too few for.
+      if (wide && names.has(next)) next += i.toString(36);
+      if (names.has(next)) {
+        if (repeats === 0 || random() < 0.5) continue;
+        repeats--;
+      }
+      left--;
+      names.add(next);
+      const value = depth < 40 && random() < 0.35 ? object(depth + 1) : "0";
+      members.push(`${quoted(random, next)}:${random() < 0.1 ? `[${value}]` : value}`);
+    }
+    if (repeats > 0 && members.length > 1 && random() < 0.3) {
+      repeats--;
+      members.push(`${quoted(random, pick(random, [...names]))}:1`);
+    }
+    return `{${members.join()}}`;
+  };
+  const objects: string[] = [];
+  while (left > 0 && objects.length < 50) objects.push(object(0));
+  const bytes = new TextEncoder().encode(`[${objects.join()}]`);
+  return { path: "x.json", bytes: random() < 0.125 ? damaged(random, bytes) : bytes };
+}
+
 /** The file cut into pieces, mostly a few bytes long unless `longest` says, some of them empty. */
 export function pieces(random: Random, bytes: Uint8Array, longest?: number): Uint8Array[] {
   const most = longest ?? pick(random, [1, 2, 9, 9, 64, 4096]);
