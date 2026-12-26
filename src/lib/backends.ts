@@ -383,19 +383,27 @@ export async function selectBackend(
   if (named !== undefined) return named;
 
   const known = backends.filter((backend) => backend.name !== null || backend.api);
-  const nameless = backends.filter((backend) => !known.includes(backend));
+  const signedOut = signedOutSentences(backends);
   const clauses = [
     `No backend is called ${clip(value, 40)}`,
     `the known names are ${known.map(backendLabel).join(", ")}`,
-    ...nameless.map(({ origin, refusal }) =>
-      refusal?.kind === "signed_out"
-        ? `${origin} was not asked for its name, because you are not signed in`
-        : `${origin} gave no name that this CLI could read, and --backend takes that origin too`,
-    ),
+    ...backends
+      .filter((backend) => !known.includes(backend) && backend.refusal?.kind !== "signed_out")
+      .map(
+        ({ origin }) =>
+          `${origin} gave no name that this CLI could read, and --backend takes that origin too`,
+      ),
   ];
   throw new BackendError(
-    `${clauses.join("; ")}.`,
-    nameless.some(({ refusal }) => refusal?.kind === "signed_out") ? SIGN_IN_HINT : undefined,
+    [`${clauses.join("; ")}.`, ...signedOut].join(" "),
+    signedOut.length > 0 ? SIGN_IN_HINT : undefined,
+  );
+}
+
+/** Why each backend that a signed-out run did not ask was not asked. */
+function signedOutSentences(backends: readonly Backend[]): string[] {
+  return backends.flatMap(({ refusal }) =>
+    refusal?.kind === "signed_out" ? [refusal.sentence] : [],
   );
 }
 
@@ -479,16 +487,14 @@ function noBackendHolds(
   backends: readonly Backend[],
   asked: readonly Backend[],
 ): BackendError {
-  const signedOut = backends.filter((backend) => backend.refusal?.kind === "signed_out");
-  const list = (some: readonly Backend[]): string => some.map(labelAndOrigin).join(", ");
+  const signedOut = signedOutSentences(backends);
+  const unfit = backends.filter((backend) => backend.refusal === null);
   const sentences = [
     `No backend holds ${clip(datasetId, 40)}.`,
     asked.length > 0
-      ? `Asked: ${list(asked)}.`
-      : `It cannot be a dataset id of ${list(backends.filter((b) => !signedOut.includes(b)))}.`,
-    ...(signedOut.length > 0
-      ? [`Not asked, because you are not signed in: ${list(signedOut)}.`]
-      : []),
+      ? `Asked: ${asked.map(labelAndOrigin).join(", ")}.`
+      : `It cannot be a dataset id of ${unfit.map(labelAndOrigin).join(", ")}.`,
+    ...signedOut,
   ];
   return new BackendError(sentences.join(" "), signedOut.length > 0 ? SIGN_IN_HINT : undefined);
 }

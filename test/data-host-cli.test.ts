@@ -255,7 +255,7 @@ describe.skipIf(!CAN_RUN)("dataset clone and dataset get around a data host", ()
         expect(result.code).toBe(1);
         expect(result.out).toContain(`No backend holds ${DATASET}.`);
         expect(result.out).toContain(
-          `Not asked, because you are not signed in: ${hostOf(host)} (${host.origin}).`,
+          `The backend ${hostOf(host)} at ${host.origin} needs your NEMAR API key, and you are not signed in.`,
         );
         expect(result.out).toContain("nemar auth login");
         expect(host.dataSeen).toEqual([]);

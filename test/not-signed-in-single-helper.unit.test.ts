@@ -79,6 +79,10 @@ const LIB_ALLOWED: Readonly<Record<string, Readonly<Record<string, string>>>> = 
     request:
       "A 401 from the API, thrown as an ApiError: the command's catch reports it and exits 1.",
   },
+  "src/lib/backends.ts": {
+    readBackend:
+      "The state of a data host that a signed-out run does not ask, kept as its reason in the list of backends; a command that needs that backend throws it (`requireUsable`) and exits 1.",
+  },
   "src/lib/debug-log.ts": {
     buildEnvironmentLines:
       "The --debug report's environment section describes the account state; it stops nothing.",

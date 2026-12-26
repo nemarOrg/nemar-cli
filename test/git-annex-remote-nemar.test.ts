@@ -373,7 +373,12 @@ describe("TRANSFER RETRIEVE", () => {
     expect(new Uint8Array(readFileSync(file))).toEqual(SMALL);
     const requests = host.dataSeen.slice(before);
     expect(requests).toEqual([
-      { method: "GET", path: `/o/${DATASET}/${SMALL_KEY}`, authorization: `Bearer ${API_KEY}` },
+      {
+        method: "GET",
+        path: `/o/${DATASET}/${SMALL_KEY}`,
+        authorization: `Bearer ${API_KEY}`,
+        cookie: null,
+      },
     ]);
     await s.close();
   });
