@@ -50,8 +50,7 @@
  * carved out of the bucket policy (`isDerivativesPrivate`), D6's `directRule` lists the recipe version, the folder
  * can be derived, and the size rules hold (a file over 1 GiB, and a derivative signal `.bzx` of any size, only with a
  * signed checksum, ADR 0176 decision 8; a `checked` job's public
- * `.json` and `.tsv` files at most `DIRECT_CHECK_MAX_BYTES` each). Anything else goes to the results bucket as
- * before. The
+ * `.json` and `.tsv` files at most `DIRECT_CHECK_MAX_BYTES` each). Anything else goes to the results bucket as before. The
  * decision is written into `declared.json` (`product_location`, `product_records`, `product_rule`), which a replay
  * and every reader then follow, and the stamp's `product_signed_until` is raised to the addresses' expiry BEFORE
  * any address is signed, so the store's keying waits out every address it handed (decision 3). Every key is
