@@ -415,6 +415,8 @@ interface ZarrJobOptions {
   process?: unknown;
   /** Dispatch as an administrator's rerun (ADR 0118, amendment of 2026-11-30). */
   rerun?: boolean;
+  /** The recipe version the stamp and its record name; default the grandfathered floor's. */
+  recipeVersion?: string;
   /**
    * A version 3 record (ADR 0123, amendment 2026-12-04): its `stores_unread_rows`, with the scheme stated and
    * the default digest `inputDigestV3` of the rows and these. Left out, the record is version 2 as before.
@@ -487,7 +489,11 @@ async function zarrJob(o: ZarrJobOptions = {}): Promise<Made> {
   const id = o.id ?? (await dataset());
   const r = await dispatch(env, id, { executor: "runner", rerun: o.rerun === true });
   if (!r.ok) throw new Error(`not dispatched: ${r.code}`);
-  await pinGrandfatheredFloor(env.DB, r.stampId, { rerun: o.rerun === true });
+  const recipeVersion = o.recipeVersion ?? GRANDFATHERED_FLOOR_VERSION;
+  await pinGrandfatheredFloor(env.DB, r.stampId, {
+    version: recipeVersion,
+    rerun: o.rerun === true,
+  });
   const version = r.version;
   const rows = o.rows ?? rowsOf(STORES);
   const v3 = o.unreadRows !== undefined || o.scheme !== undefined;
@@ -523,7 +529,7 @@ async function zarrJob(o: ZarrJobOptions = {}): Promise<Made> {
     else if (o.storesFile !== "omit") more.push([path, text]);
   }
   const record = recipeRecord({
-    recipe: { id: "nemar-floor", version: GRANDFATHERED_FLOOR_VERSION },
+    recipe: { id: "nemar-floor", version: recipeVersion },
     dataset: { id, version, source_commit: COMMIT },
     reader: READER,
     process:
@@ -870,6 +876,33 @@ async function bindFixtureRelease(env: Bindings, object: PipelineReleaseObject) 
     { releaseChange: true, expectedVersion: version },
   );
   expect(result.ok).toBe(true);
+}
+
+/** The floor version of the nemar-process 0.1.12 release, newer than the grandfathered one. */
+const RELEASED_FLOOR_VERSION = "1.0.0-b6";
+
+/** Make the real nemar-process 0.1.12 manifest the policy's current release, on an image no run has used yet. */
+async function promoteReleasedFloor(env: Bindings, digit = "c"): Promise<{ digest: string }> {
+  const digest = `sha256:${digit.repeat(64)}`;
+  const text = manifestText(
+    await Bun.file(
+      new URL("../../test/fixtures/pipeline-release/v0.1.12-cuda.print.txt", import.meta.url),
+    ).text(),
+  );
+  const object: PipelineReleaseObject = {
+    format: PIPELINE_RELEASE_FORMAT,
+    manifest_format: MANIFEST_V0,
+    provider: "nemar",
+    release: "0.1.12",
+    flavor: "cuda",
+    image: { ref: `${FIRST_PARTY_IMAGE_REPOSITORY}@${digest}`, digest },
+    admitted: { at: "2026-12-15T00:00:00.000Z", by: "person", user_id: computeUsers.owner },
+    manifest_text: text,
+    manifest_sha256: await manifestSha256(text),
+  };
+  await fx.harness.records.put(releaseObjectKey(digest), JSON.stringify(object));
+  await bindFixtureRelease(env, object);
+  return { digest };
 }
 
 type DerivativeProvenance = {
@@ -4197,6 +4230,55 @@ describe("the storing tick (card C2, ADR 0148 decision 9)", () => {
     expect(most).toBeGreaterThan(DERIVATIVE_TICK_MAX_OBJECTS * 4);
     expect(most).toBeLessThanOrEqual(derivativeTickWorstCase());
     expect(mostD1).toBeLessThanOrEqual(derivativeTickWorstCaseD1());
+  }, 120_000);
+
+  test("the current release's runs are keyed and copied before an older backlog of a superseded version, and the backlog after them (MUTATION: drop the first term of either order; match the release by the row's own image; read the oldest policy)", async () => {
+    const env = envOf();
+    // The backlog: four runs of the superseded version, two of them already rows, one with objects copied.
+    const old: Made[] = [];
+    for (let n = 0; n < 4; n++) old.push(await zarrJob({ extra: 58 }));
+    expect(await runComputeDerivativesTickCron(prod())).toMatchObject({ created: 2, copied: 50 });
+    // The backlog's rows are hours older, so by age alone the untried one comes before any row made below.
+    await sql(env, "UPDATE compute_derivatives SET created_at = datetime('now', '-3 hours')");
+    // A run of the next version on the image that ran the backlog, then the release that names that version, and a
+    // run the dispatcher makes from it: the two share a tuple and not an image, and both are the current release's.
+    const rebuilt = await zarrJob({ recipeVersion: RELEASED_FLOOR_VERSION, extra: 38 });
+    // An earlier promotion that no run was made from: the newest policy names the release, not the first.
+    await promoteReleasedFloor(env, "d");
+    const { digest } = await promoteReleasedFloor(env);
+    const current = await zarrJob({ recipeVersion: RELEASED_FLOOR_VERSION, extra: 38 });
+    const images = await env.DB.prepare(
+      "SELECT image_digest FROM compute_jobs WHERE id IN (?1, ?2)",
+    )
+      .bind(rebuilt.jobId, current.jobId)
+      .all<{ image_digest: string }>();
+    expect(images.results.filter((j) => j.image_digest === digest)).toHaveLength(1);
+
+    const progress = async () => {
+      const rows = new Map((await all(env)).map((row) => [row.stamp_id, row]));
+      const of = (made: Made[]) =>
+        made.map((m) => rows.get(m.stampId)).map((row) => row?.copied ?? null);
+      return { old: of(old), current: of([rebuilt, current]) };
+    };
+    const before = await progress();
+    expect([...before.old.slice(0, 2)].sort()).toEqual([0, 50]);
+    expect([...before.old.slice(2), ...before.current]).toEqual([null, null, null, null]);
+
+    // Both are keyed at once, though two older stamps wait, and take the whole copy budget, though one row of the
+    // backlog has never had a turn. 40 files each: 50 objects a tick store them in two.
+    const first = await runComputeDerivativesTickCron(prod());
+    expect(first).toMatchObject({ created: 2, copied: 50, stored: 1, errored: 0 });
+    const after = await progress();
+    expect(after.old).toEqual(before.old);
+    expect(after.current.reduce((sum: number, n) => sum + (n ?? 0), 0)).toBe(50);
+    const second = await runComputeDerivativesTickCron(prod());
+    // Now only the backlog is left to key, and it gets what the current release did not need.
+    expect(second).toMatchObject({ created: 2, copied: 50, stored: 1, errored: 0 });
+    expect((await progress()).current).toEqual([40, 40]);
+    // Superseded is served last, never dropped: 240 files less the 50 and the 20 already copied.
+    for (let tick = 0; tick < 6; tick++) await runComputeDerivativesTickCron(prod());
+    expect(await progress()).toEqual({ old: [60, 60, 60, 60], current: [40, 40] });
+    expect((await all(env)).every((row) => row.state === "stored")).toBe(true);
   }, 120_000);
 
   test("a tick leaves expiry and the cleanup of other ended rows to the daily pass (MUTATION: run the retention steps on the tick)", async () => {

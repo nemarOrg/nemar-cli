@@ -57,6 +57,9 @@
  *    whole tick are counted beside the bounds), so a large product is stored in hours (card C2).
  *    The progress is in D1: `copied` is the copy cursor of a row, a decided stamp leaves the candidate set,
  *    and the rows take turns (`last_attempt_at`).
+ *  - THE CURRENT RELEASE FIRST (ADR 0123, amendment of 2026-12-26). The scan and the copying take the work of the
+ *    policy's current release and every direct product before any superseded version's (`SERVED_FIRST_SQL`), so a
+ *    backlog of an old version delays neither; it is stored with what a pass has left.
  *  - ISOLATION. The bucket is reached by this binding and by a server-side copy only; no address is ever
  *    signed for it. `description` (`derivative.json`) is read back by an administrator through the admin
  *    route, and ONE route returns an object's bytes: the public quality route (`routes/quality.ts`, ADR
@@ -1092,6 +1095,26 @@ const DATASET_FILTER_SQL = (alias: string, param: string): string =>
   `(${param} IS NULL OR ${alias}.dataset_id IN (SELECT value FROM json_each(${param})))`;
 
 /**
+ * What a pass serves first (ADR 0123, amendment of 2026-12-26): 0 for work of the policy's current release and for a
+ * product that went direct (`direct`), 1 for any other, a superseded recipe version's. The scan and the copying
+ * order by it before their own order, so work of a superseded version is reached only with what a pass has left.
+ *
+ * `alias` is of the current release when a run of the release's image names the same recipe, version and engine:
+ * matched by that tuple and not by the row's own image, because a rebuilt image leaves a tuple as it is and its
+ * earlier runs are then as current as its later ones. The dispatcher runs a release's `cuda` image for every job, and
+ * the newest policy is the one in force. With no release in the policy nothing is current and only direct work is
+ * first. It is read inside the statement that orders by it, so it adds no D1 query and no subrequest to a pass.
+ */
+const SERVED_FIRST_SQL = (alias: string, direct: string): string =>
+  `CASE WHEN ${direct} OR (${alias}.recipe, ${alias}.recipe_version, ${alias}.engine) IN (
+     SELECT c.recipe, c.recipe_version, c.engine
+       FROM compute_jobs cj JOIN compute_pipeline_stamps c ON c.job_id = cj.id
+      WHERE cj.image_digest = (
+        SELECT json_extract(p.policy_json, '$.pipelines.release.images.cuda.digest')
+          FROM compute_policy p ORDER BY p.version DESC LIMIT 1))
+   THEN 0 ELSE 1 END`;
+
+/**
  * The stamps to decide: succeeded, with a finished job, no derivative of their own and no skip decided on the
  * stamp, not waiting on the cleanup of a failed or expired canary row of their tuple and input digest (whose
  * key a restore would take once its objects are gone, card C2b; such a stamp would only be read and left
@@ -1099,8 +1122,8 @@ const DATASET_FILTER_SQL = (alias: string, param: string): string =>
  * the profile follows from the input, and the serving index of a recipe that keys it is in the specification,
  * not the stamp, so a stamp of the same tuple and digest with another serving index also waits, for the same
  * bound, which is accepted rather than a read of every candidate's specification. And whose dataset STILL passes the pipeline eligibility predicate (one that was unpublished, withdrawn,
- * made anonymous or tombstoned after its job finished is neither keyed nor copied), oldest first. `?1` the most
- * to read.
+ * made anonymous or tombstoned after its job finished is neither keyed nor copied), the current release and direct
+ * products first ({@link SERVED_FIRST_SQL}), then oldest first. `?1` the most to read, `?2` the dataset filter.
  */
 const candidateStampsSql = (
   eligible: string,
@@ -1117,7 +1140,7 @@ const candidateStampsSql = (
        AND w.recipe_version = s.recipe_version AND w.engine = s.engine AND w.input_digest = s.input_digest
        AND w.retention = 'canary' AND w.copied > 0 AND w.taken_down_at IS NULL)
    AND EXISTS (SELECT 1 FROM datasets d WHERE d.dataset_id = s.dataset_id AND ${eligible})
- ORDER BY s.id ASC LIMIT ?1`;
+ ORDER BY ${SERVED_FIRST_SQL("s", "s.product_signed_until IS NOT NULL")}, s.id ASC LIMIT ?1`;
 
 /** The production text of the scan; an environment gets its own through {@link derivativeSql}. */
 export const CANDIDATE_STAMPS_SQL = candidateStampsSql(PIPELINE_ELIGIBLE_SQL);
@@ -1282,13 +1305,15 @@ export const CLEAN_ROWS_SQL = `SELECT key, copied, dataset_id, version, recipe, 
  WHERE ${CLEANED_BY_ROWS_SQL("compute_derivatives")} ORDER BY created_at ASC, key ASC LIMIT ?1`;
 
 /**
- * Rows still copying that nothing has dated (a dated row is expiring, not copying), the row that was worked
- * on longest ago first (a row never worked on first), so rows take turns. `?1` the most, `?2` the sync's dataset
+ * Rows still copying that nothing has dated (a dated row is expiring, not copying): the current release's and those
+ * stored direct first ({@link SERVED_FIRST_SQL}), and among equals the row that was worked on longest ago first (a
+ * row never worked on first), so rows take turns. `?1` the most, `?2` the sync's dataset
  * filter (NULL for every dataset, else a JSON array of ids).
  */
 export const COPYING_ROWS_SQL = `SELECT ${DERIVATIVE_COLUMNS} FROM compute_derivatives
  WHERE state = 'copying' AND expires_at IS NULL AND ${DATASET_FILTER_SQL("compute_derivatives", "?2")}
- ORDER BY last_attempt_at IS NOT NULL, last_attempt_at ASC, created_at ASC, key ASC LIMIT ?1`;
+ ORDER BY ${SERVED_FIRST_SQL("compute_derivatives", "location IS NULL")},
+          last_attempt_at IS NOT NULL, last_attempt_at ASC, created_at ASC, key ASC LIMIT ?1`;
 
 /** A row's turn: when the sync last worked on it. `?1` key. */
 export const TOUCH_ROW_SQL = `UPDATE compute_derivatives SET last_attempt_at = datetime('now')
@@ -2576,7 +2601,8 @@ export async function syncDerivatives(
     }
   }
 
-  // 3. Rows copy, the row that waited longest first, with what is left of the copy budget.
+  // 3. Rows copy, the current release's and the direct ones first and then the row that waited longest, with what is
+  //    left of the copy budget.
   if (keying) {
     try {
       const rows = (await db.prepare(COPYING_ROWS_SQL).bind(maxRows, datasets).all<DerivativeRow>())

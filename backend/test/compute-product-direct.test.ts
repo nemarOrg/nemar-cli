@@ -1141,6 +1141,43 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
     ).rejects.toThrow("a kept prefix is not one of the dataset's derivative folders");
   });
 
+  test("a direct product is keyed and stored before older products that are copied (MUTATION: drop the direct term from either order)", async () => {
+    const env = envOf();
+    const oldest = await runJob(envOf(OFF), { wait: true });
+    const older = await runJob(envOf(OFF), { wait: true });
+    const tick = async () => {
+      const r = await syncDerivatives(env, {
+        maxStamps: 1,
+        maxRows: 1,
+        maxObjects: 1,
+        retention: false,
+      });
+      if (!r.available) throw new Error("the store is dark");
+      expect(r.errored).toBe(0);
+      return r;
+    };
+    // One copying row, older than all that follows and never yet given a turn.
+    expect((await tick()).created).toBe(1);
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET created_at = datetime('now', '-3 hours'), last_attempt_at = NULL",
+    );
+    const copiedBefore = (await rowOf(env, oldest.job.stampId))?.copied;
+    const direct = await runJob(env);
+    let passes = 0;
+    let state: string | undefined;
+    while (state !== "stored" && passes < 20) {
+      passes++;
+      await tick();
+      state = (await rowOf(env, direct.job.stampId))?.state;
+      // The one stamp a pass keys is the direct one, though an older stamp waits.
+      if (passes === 1)
+        expect([state, await rowOf(env, older.job.stampId)]).toEqual(["copying", null]);
+    }
+    expect(state).toBe("stored");
+    expect((await rowOf(env, oldest.job.stampId))?.copied).toBe(copiedBefore as number);
+  });
+
   test("(n') CHECKSUM_RUNNER_VERSION is null until NP3's release: a launcher of any version is offered no checksum", async () => {
     expect(CHECKSUM_RUNNER_VERSION).toBeNull();
     const env = envOf();
