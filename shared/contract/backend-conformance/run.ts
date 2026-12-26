@@ -35,6 +35,7 @@ import {
   BACKEND_DESCRIPTOR_PATH,
   BACKEND_GRANT_KINDS,
   BACKEND_GRANT_PERMISSIONS,
+  BACKEND_GRANT_SOURCES,
   BACKEND_GROUP_ROLES,
   BACKEND_LIST_PAGES_MAX,
   type BackendCapability,
@@ -1306,13 +1307,39 @@ function expectCode(answer: Answer, status: number, what: string): string {
   return code === null ? fail(`${status} at ${what} without an error code`) : String(status);
 }
 
-async function groupsList(run: Run, descriptor: BackendDescriptor): Promise<string> {
+/**
+ * The groups of a caller's own list, or the end of the case: for an answer no client can read, and for a
+ * number that counts more groups than the list has. A list can change between two requests, so such a
+ * number is asked about once more; a list that was cut short may count what it leaves out. An outsider may
+ * be refused the list, and is then in no group that it could say.
+ */
+async function ownGroups(
+  run: Run,
+  descriptor: BackendDescriptor,
+  what: string,
+  credential: ConformanceHeader,
+  isOutsider: boolean,
+): Promise<readonly BackendGroupSummary[]> {
   const url = routeAddress(run, descriptor, "group_list", {});
-  const { groups } = readAccess(
-    await askForAccess(run, "group_list", url),
-    "group_list",
-    readGroupList,
-  );
+  const once = async () => {
+    const answer = await ask(run, what, url, { credential, read: anyBody });
+    if (isOutsider && answer.status !== 200) return { groups: [], over: undefined };
+    const { groups, truncated } = readAccess(answer, what, readGroupList);
+    const counted: Counted = { counts: new Map(), read: groups.length };
+    if (!truncated) noteCounts(counted, documentOf(answer, what));
+    return { groups, over: overcount(counted) };
+  };
+  let { groups, over } = await once();
+  if (over !== undefined) ({ groups, over } = await once());
+  return over === undefined
+    ? groups
+    : fail(`${printable(over)} at ${what} is more than the groups of the list`);
+}
+
+async function groupsList(run: Run, descriptor: BackendDescriptor): Promise<string> {
+  const { credential } = run.target;
+  if (credential === undefined) return skip("needs a credential");
+  const groups = await ownGroups(run, descriptor, "group_list", credential, false);
   expectWords(
     groups.map(({ role }) => role),
     BACKEND_GROUP_ROLES,
@@ -1353,6 +1380,22 @@ async function groupsTeam(run: Run, descriptor: BackendDescriptor): Promise<stri
     : fail("200 at team_item, about another team");
 }
 
+/** The reader may see both groups here, so only a look at which group a team is of can refuse. */
+async function groupsForeignTeam(run: Run, descriptor: BackendDescriptor): Promise<string> {
+  const group = needs(run.group, "groups.item");
+  const [team] = group.teams;
+  if (team === undefined) return skip("the reader's first group has no team");
+  const other = needs(run.groups, "groups.list").find(({ id }) => id !== group.id);
+  if (other === undefined) return skip("the reader is in one group alone");
+  const at = "group_item of another group";
+  const url = routeAddress(run, descriptor, "group_item", { group: other.id });
+  const { teams } = readAccess(await askForAccess(run, at, url), at, readGroup);
+  if (teams.some(({ id }) => id === team.id)) return fail(`200 at ${at}, with the same team in it`);
+  const what = "team_item under another group";
+  const wrong = routeAddress(run, descriptor, "team_item", { group: other.id, team: team.id });
+  return expectCode(await askForAccess(run, what, wrong), 404, what);
+}
+
 async function groupsUnknown(run: Run, descriptor: BackendDescriptor): Promise<string> {
   const url = routeAddress(run, descriptor, "group_item", { group: BACKEND_ACCESS_ID_MAX });
   const what = "group_item of a group that is not there";
@@ -1384,6 +1427,11 @@ async function grantsList(run: Run, descriptor: BackendDescriptor): Promise<stri
     BACKEND_GRANT_PERMISSIONS,
     "permission",
   );
+  expectWords(
+    grants.flatMap(({ source }) => source ?? []),
+    BACKEND_GRANT_SOURCES,
+    "source",
+  );
   return grants.length === 0
     ? skip("the list has no entry to read")
     : `200, ${grants.length} entries`;
@@ -1406,6 +1454,9 @@ interface Accounts {
   readonly reader: ConformanceHeader;
   readonly stranger: ConformanceHeader;
 }
+
+/** The same, where the stranger may be somebody who may read what is asked for, and is left out. */
+type Judged = Pick<Accounts, "reader"> & Partial<Accounts>;
 
 /**
  * The two accounts an `errors` case needs: the one that may not read `restricted`, and the one that
@@ -1431,8 +1482,10 @@ interface Outsider {
  * A credential that is refused is no refusal to read, so another account's 401 shows nothing; to a
  * caller with none, a 401 is the plainest there is.
  */
-const outsiders = ({ stranger }: Accounts): readonly Outsider[] => [
-  { who: "another account", credential: stranger, refusals: [403, 404] },
+const outsiders = ({ stranger }: Judged): readonly Outsider[] => [
+  ...(stranger === undefined
+    ? []
+    : [{ who: "another account", credential: stranger, refusals: [403, 404] }]),
   { who: "no credential", refusals: [401, 403, 404] },
 ];
 
@@ -1474,7 +1527,7 @@ function expectReader(status: number, what: string): void {
  */
 async function expectRefusals(
   run: Run,
-  known: Accounts,
+  known: Judged,
   ways: readonly Way[],
   first: Door,
   ...others: readonly Door[]
@@ -1540,11 +1593,19 @@ interface Counted {
   read: number;
 }
 
+/** Whether a key has the word `count` or `total`: `total_count` and `datasetCount`, and not `accountId`. */
+const namesCount = (key: string): boolean =>
+  key
+    .replace(/(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/g, " ")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .some((word) => word === "count" || word === "total");
+
 /** Notes the numbers at the top of a list answer whose key says that they count. */
 function noteCounts({ counts }: Counted, document: unknown): void {
   if (!isObject(document)) return;
   for (const [key, value] of Object.entries(document)) {
-    if (typeof value !== "number" || !/count|total/i.test(key)) continue;
+    if (typeof value !== "number" || !namesCount(key)) continue;
     counts.set(key, Math.max(value, counts.get(key) ?? value));
   }
 }
@@ -1784,26 +1845,62 @@ async function errorsGrants(run: Run, descriptor: BackendDescriptor): Promise<st
   return expectRefusals(run, known, [GET, HEAD], door);
 }
 
+/** The first team of a group as the reader is given it, or undefined when the group cannot be read. */
+async function firstTeam(
+  run: Run,
+  descriptor: BackendDescriptor,
+  group: number,
+): Promise<number | undefined> {
+  if (run.group?.id === group) return run.group.teams[0]?.id;
+  const url = routeAddress(run, descriptor, "group_item", { group });
+  const answer = await askForAccess(run, "group_item with the reader", url);
+  const text = answer.status === 200 ? textOf(answer.bytes) : undefined;
+  try {
+    return readGroup(JSON.parse(text ?? "null"))?.teams[0]?.id;
+  } catch {
+    // What is wrong with it, the case goes on to say, or groups.item has said.
+    return undefined;
+  }
+}
+
 /**
- * A group of the reader's that the other account is not in, by the other account's own list, asked as
- * someone who may not read it. One that both are in would be everybody's here, and show nothing.
+ * A group of the reader's that the other account is not in, by the other account's own list, asked at every
+ * route with its id as someone who may not read it. In a group that both are in, the other account is no
+ * outsider; a caller with no credential is one everywhere, and is judged all the same.
  */
 async function errorsGroup(run: Run, descriptor: BackendDescriptor): Promise<string> {
   const known = accounts(run, "api");
   const groups = needs(run.groups, "groups.list");
   const what = "group_list with another account";
-  const url = routeAddress(run, descriptor, "group_list", {});
-  const answer = await ask(run, what, url, { credential: known.stranger, read: anyBody });
-  // An account that is refused its own list is in no group that the list could say.
-  const theirs =
-    answer.status === 200 ? readAccess(answer, what, readGroupList).groups.map(({ id }) => id) : [];
-  const group = groups.find(({ id }) => !theirs.includes(id));
-  if (group === undefined) return skip("the other account is in every group of the reader's");
-  return expectRefusals(run, known, [GET, HEAD], {
-    what: "group_item",
-    here: routeAddress(run, descriptor, "group_item", { group: group.id }),
-    unknown: routeAddress(run, descriptor, "group_item", { group: BACKEND_ACCESS_ID_MAX }),
+  const theirs = await ownGroups(run, descriptor, what, known.stranger, true);
+  const apart = groups.find(({ id }) => !theirs.some((one) => one.id === id));
+  const group = (apart ?? groups[0])?.id;
+  if (group === undefined) return skip("needs groups.list");
+  const team = await firstTeam(run, descriptor, group);
+  const doorAt = (
+    name: BackendRouteName,
+    values: BackendRouteValues,
+    isUnlisted = false,
+  ): Door => ({
+    what: name,
+    here: routeAddress(run, descriptor, name, { ...values, group }),
+    unknown: routeAddress(run, descriptor, name, { ...values, group: BACKEND_ACCESS_ID_MAX }),
+    isUnlisted,
   });
+  const doors = [
+    ...(team === undefined ? [] : [doorAt("team_item", { team })]),
+    // The contract names no GET of these two: whether they take one is the backend's own affair, whom
+    // it tells what they hold is not.
+    doorAt("group_invitations", {}, true),
+    doorAt("group_teams", {}, true),
+  ];
+  const judged = apart === undefined ? { reader: known.reader } : known;
+  const said = await expectRefusals(run, judged, [GET, HEAD], doorAt("group_item", {}), ...doors);
+  return apart === undefined
+    ? skip(
+        `${said}; the other account's list has every group of the reader's, so it was not judged`,
+      )
+    : said;
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -1860,6 +1957,7 @@ const CASES: readonly Case[] = [
   { id: "groups.list", capability: "groups", check: groupsList },
   { id: "groups.item", capability: "groups", check: groupsItem },
   { id: "groups.team", capability: "groups", check: groupsTeam },
+  { id: "groups.foreign-team", capability: "groups", check: groupsForeignTeam },
   { id: "groups.unknown", capability: "groups", check: groupsUnknown },
   { id: "groups.no-credential", capability: "groups", check: groupsNoCredential },
   { id: "grants.list", capability: "grants", check: grantsList },

@@ -39,7 +39,7 @@ test("the backend passes the suite of the contract it declares", async () => {
     dataset: "ab000001",
     unknown: "ab099900",
     restricted: "ab000002",
-    // It may read the grants of `dataset` and `restricted`, and is in a group that has a team.
+    // It may read the grants of `dataset` and `restricted`, and is in two groups, the first with a team.
     credential: account(readerKey),
     otherCredential: account(strangerKey),
   });
@@ -69,7 +69,7 @@ What the caller gives:
 | `dataset` | A dataset the backend holds and `credential` may read, whose current state has a file that git tracks and one that git-annex does. |
 | `unknown` | An id that matches the backend's `datasets.ids` and that it never holds. Only the backend knows one: a number it refuses is not an unknown one. |
 | `restricted` | A second dataset, for the `errors` cases: one that `credential` may read and `otherCredential` may not. It is `dataset` when it is left out, so give one when everyone may read `dataset`. |
-| `credential` | One request header that signs in a reader of both datasets. Without it, the cases that need one are `skipped`. Where `groups` or `grants` is declared, some of their cases are `skipped` unless this account is in a group that has a team, and may read the grants of both datasets. |
+| `credential` | One request header that signs in a reader of both datasets. Without it, the cases that need one are `skipped`. Where `groups` or `grants` is declared, some of their cases are `skipped` unless this account is in two groups, the first of its list with a team, and may read the grants of both datasets. |
 | `otherCredential` | The same for an account that may not read `restricted`, and is not in every group of the first one's. |
 | `git`, in either credential | The header git sends for the same account: `Basic`, with the API key as the password. Without it, the cases that ask the `git` route as that account are `skipped`, because a key in the form the API takes shows nothing of what git would meet. |
 | `requestTimeoutMs` | The longest one request may take, its body included: 120,000 (two minutes) when it is left out, which lets the largest manifest the suite reads through at just over 1 MiB a second. |
@@ -127,14 +127,15 @@ They run in this order, because a later one uses what an earlier one read.
 | `git.no-push-anonymous` | `git` | Without one it is a 403 or a 401, by one answer for both. |
 | `objects.range` | `objects` | The first byte of the first annexed file that is not empty, by its key: a 206 of one byte with its `Content-Range`, or a 200 of `size` bytes. A redirect to where the bytes are is followed, without the credential when it leaves `base`. |
 | `objects.unknown` | `objects` | A key of the same kind that nothing has is a 404. |
-| `groups.list` | `groups` | With `credential`, the group list reads as a list of groups, each with the caller's role in it, a role the contract names. An account in no group shows nothing, so it is `skipped`. |
+| `groups.list` | `groups` | With `credential`, the group list reads as a list of groups, each with the caller's role in it, a role the contract names, and no number that counts more groups than the list has. An account in no group shows nothing, so it is `skipped`. |
 | `groups.item` | `groups` | The first of those groups, at its own route, reads as that group: its members, each with a role, and its teams. One of the members has the role that the list gives the caller. |
 | `groups.team` | `groups` | The first team of that group, at its own route, reads as that team. A group with no team is `skipped`. |
+| `groups.foreign-team` | `groups` | The second group of the list has no team of the same id, and that team under it is a 404 with an error code: a team is looked for in the group of the path. An account in one group alone is `skipped`. |
 | `groups.unknown` | `groups` | A group with the id that the contract gives to none is a 404 with an error code. |
 | `groups.no-credential` | `groups` | The group list without a credential is a 401 with an error code. |
-| `grants.list` | `grants` | With `credential`, the grants of `dataset` read as a list of grants, whose kinds and permissions the contract names. A 403 is `skipped`: this account may not read them. |
+| `grants.list` | `grants` | With `credential`, the grants of `dataset` read as a list of grants, whose kinds, permissions and sources the contract names. A 403 is `skipped`: this account may not read them. |
 | `grants.unknown` | `grants` | The grants of `unknown` are a 404 with an error code. |
-| `errors.list` | `catalog` | No page of the list names `restricted` to the other account or to a caller with no credential, in an entry or anywhere else in the answer. No number at the top of an answer, under a key that holds `count` or `total`, is above the entries of the whole list; a list that has one is read once more before it fails. |
+| `errors.list` | `catalog` | No page of the list names `restricted` to the other account or to a caller with no credential, in an entry or anywhere else in the answer. No number at the top of an answer, under a key that has the word `count` or `total`, is above the entries of the whole list; a list that has one is read once more before it fails. |
 | `errors.item` | `catalog` | The item route refuses both of them, by the same answer for `restricted` and for `unknown`: "not yours" and "not here" are one answer. |
 | `errors.manifest` | `manifest` | The same of the manifest route: at the current state, and where the route takes `?ref={ref}`, without a ref and at the ref of the current state. |
 | `errors.git-tracked` | `manifest` | The `bytes_url` of the first file of `restricted` that git tracks refuses both of them, whatever routes the descriptor names. |
@@ -142,7 +143,7 @@ They run in this order, because a later one uses what an earlier one read.
 | `errors.object` | `objects` | The same as `errors.item`, of an object. |
 | `errors.file` | `manifest` | The same of a file that git tracks, when the descriptor names a `files` route. |
 | `errors.git` | `git` | The same of the advertisement of `git-upload-pack`, and of `info/refs` with no `service`, which git's older protocol asks. |
-| `errors.group` | `groups` | A group of the reader's that the other account's own list does not have refuses both of them, by the answer for a group that is not there. |
+| `errors.group` | `groups` | A group of the reader's that the other account's own list does not have refuses both of them, by the answer for a group that is not there: at its own route, at that of its first team, and at a `GET` of its invitations and its teams, where any error is a refusal. When the other account's list has every group of the reader's, only a caller with no credential is judged, and the case is `skipped`. |
 | `errors.grants` | `grants` | The same as `errors.item`, of the grants of a dataset. |
 
 ### How the `errors` cases judge
@@ -164,9 +165,15 @@ No answer for `unknown` may name `restricted`.
 What this cannot see, or sees as a failure on purpose:
 
 - **A total is judged only where its key says that it is one.**
-  A list that leaves a dataset out and still counts it tells a stranger that something is hidden.
-  The suite takes a number for a count when it is at the top of the answer and its key holds `count` or `total`: one that is deeper, in a header, or under another name, such as `size`, passes, so look at the answer by eye.
-  A number under such a key that counts something else, such as `total_pages` beside an empty list, fails.
+  A list that leaves a dataset or a group out and still counts it tells a stranger that something is hidden.
+  The suite takes a number for a count when it is at the top of the answer and its key has the word `count` or `total`, as `total_count`, `datasetCount` and `totalBytes` have, and `accountId` has not.
+  One that is deeper, in a header, or under another name, such as `size`, passes, so look at the answer by eye.
+  The contract gives those two words to counts of what the list lists, so a number under one of them that counts something else, such as `totalBytes` or `total_pages`, may fail.
+- **Whether another account's group list is its own.**
+  A list that shows an account groups it is not in looks like that of an account that is in them, so `errors.group` is then `skipped`: that skip can itself be a leak.
+  Use an account that you know to be in none of the reader's groups, and read a skip as a failure.
+- **Whether a plain reader is refused the grants.**
+  The suite has no account that may read a dataset and not its grants: a 403 is `skipped`, and a backend that shows grants to every reader passes.
 - **A random id inside the body of a refusal fails.**
   Two bodies are one or they are not: to excuse the part that changes, the suite would have to guess which part that is, and what is hidden there would pass.
   Put a request's id in a header.

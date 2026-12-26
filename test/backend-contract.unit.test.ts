@@ -44,6 +44,7 @@ import {
   readGroupList,
   readTeam,
   resolveJsonPointer,
+  saysDone,
   unsupportedContractSentence,
 } from "../shared/contract/backend";
 import descriptorSchema from "../shared/contract/backend-descriptor.schema.json";
@@ -202,6 +203,16 @@ const only = (capability: string, routes: Json): Json =>
 const TABLE: readonly Row[] = [
   { what: "the authenticated data host's shape", document: HOST_B, parser: "ok" },
   { what: "the same of contract 1.0.0, with no group route", document: HOST_B_1_0, parser: "ok" },
+  {
+    // The parser of 1.0.0, which knew the word and no route of it, reads this one. No backend may say it:
+    // the suite of 1.0.0 has no case for `groups`, and a client could not do anything with the word.
+    what: "contract 1.0.0 with groups declared and no route of them, by design",
+    document: {
+      ...HOST_B_1_0,
+      capabilities: [...(HOST_B_1_0.capabilities as string[]), "groups"],
+    },
+    parser: "missing_route",
+  },
   { what: "a backend whose item names the manifest's ref", document: HOST_C, parser: "ok" },
   { what: "null", document: null, parser: "not_object" },
   { what: "an array", document: [HOST_B], parser: "not_object" },
@@ -1064,6 +1075,7 @@ describe("a client reads groups and grants, and only what the contract names of 
     teams: [team],
   };
   const grant = {
+    source: "grant",
     principal: { kind: "user", id: 42 },
     permission: "read",
     expiresAt: "2027-01-31T23:59:59Z",
@@ -1138,6 +1150,7 @@ describe("a client reads groups and grants, and only what the contract names of 
       kind: "user",
       id: 42,
       permission: "read",
+      source: "grant",
       expiresAt: "2027-01-31T23:59:59Z",
     });
     refuses(readGrant, { grant }, [["grant.principal", ABSENT]]);
@@ -1151,9 +1164,15 @@ describe("a client reads groups and grants, and only what the contract names of 
     ];
     expect(readGrantList({ entries, truncated: true })).toEqual({
       grants: [
-        { kind: "group", id: 12, permission: "admin", expiresAt: null },
-        { kind: "user", id: 42, permission: "read", expiresAt: "2027-01-31T23:59:59Z" },
-        { kind: "robot", id: 9, permission: "audit", expiresAt: null },
+        { kind: "group", id: 12, permission: "admin", source: null, expiresAt: null },
+        {
+          kind: "user",
+          id: 42,
+          permission: "read",
+          source: "grant",
+          expiresAt: "2027-01-31T23:59:59Z",
+        },
+        { kind: "robot", id: 9, permission: "audit", source: null, expiresAt: null },
       ],
       truncated: true,
     });
@@ -1163,11 +1182,33 @@ describe("a client reads groups and grants, and only what the contract names of 
       ["entries.1.permission", ABSENT],
       ["entries.1.permission", "Read"],
       ["entries.1.principal.kind", "a user"],
+      ["entries.1.source", "The holder"],
       ["entries.1.principal.id", "42"],
       ["entries.1.expiresAt", "2027-01-31"],
       ["entries.1.expiresAt", "2027-01-31T23:59:59Z\n"],
       ["entries.1.expiresAt", 1_800_000_000],
     ]);
+  });
+
+  test("a write is done by an object with no error in it that does not deny being ok", () => {
+    for (const done of [{}, { ok: true }, { ok: true, team }]) {
+      expect(saysDone(done), JSON.stringify(done)).toBe(true);
+    }
+    for (const other of [
+      { ok: false },
+      { ok: "yes" },
+      { ok: null },
+      { ok: true, error: "conflict" },
+      { error: "Something went wrong." },
+      { error: null },
+      { team, error: { status: 500 } },
+      [],
+      "done",
+      null,
+      undefined,
+    ]) {
+      expect(saysDone(other), JSON.stringify(other)).toBe(false);
+    }
   });
 
   test("an error's short code, and never its text", () => {
