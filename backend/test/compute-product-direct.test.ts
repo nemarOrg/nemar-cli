@@ -2609,6 +2609,54 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
     }
   }, 30_000);
 
+  test("a dataset made private, or withdrawn, while its files are verified is not stored, waits untouched, and is stored once it qualifies again (MUTATION: drop the rule from the store; from the scan)", async () => {
+    for (const [out, back] of [
+      ["visibility = 'private'", "visibility = 'public'"],
+      ["withdrawn_at = datetime('now')", "withdrawn_at = NULL"],
+    ]) {
+      const env = envOf();
+      const { job, files } = await checkedJob(env, texts(4));
+      const set = (text: string) =>
+        sql(env, `UPDATE datasets SET ${text} WHERE dataset_id = ?1`, job.id);
+      let begun = false;
+      watchingRequests(0, async (key) => {
+        if (begun || !key.endsWith("t001.json")) return;
+        begun = true;
+        await set(out);
+      });
+      const r = await sync(env);
+      globalThis.fetch = ORIGINAL_FETCH;
+      expect([out, begun, r.verified, r.stored, r.later]).toEqual([out, true, files.size, 0, 1]);
+      expect(await stateOf(env, job)).toMatchObject({ state: "copying", copied: files.size });
+      // Nothing is read, described or written for it while it waits.
+      standin.log.length = 0;
+      expect((await sync(env)).stored).toBe(0);
+      expect(standin.log.filter((e) => e.key?.startsWith(`${job.id}/`) === true)).toEqual([]);
+      await set(back);
+      expect((await sync(env)).stored).toBe(1);
+    }
+  }, 30_000);
+
+  test("a dataset deleted while its files are verified is never stored (MUTATION: drop the rule and the date from the store)", async () => {
+    const env = envOf();
+    const { job } = await checkedJob(env, texts(4));
+    let begun = false;
+    watchingRequests(0, async (key) => {
+      if (begun || !key.endsWith("t001.json")) return;
+      begun = true;
+      await sql(env, "DELETE FROM dataset_versions WHERE dataset_id = ?1", job.id);
+      await deleteDatasetCascade(env.DB, env, job.id, { skipS3: true });
+    });
+    const r = await sync(env);
+    globalThis.fetch = ORIGINAL_FETCH;
+    expect([begun, r.stored]).toEqual([true, 0]);
+    expect((await sync(env)).stored).toBe(0);
+    const row = await env.DB.prepare("SELECT state FROM compute_derivatives WHERE dataset_id = ?1")
+      .bind(job.id)
+      .first<{ state: string }>();
+    expect(row?.state).not.toBe("stored");
+  }, 30_000);
+
   test("where a group ends: 250 files, 16 MiB to read, a larger file alone, signals free (MUTATION: any bound)", () => {
     const mib = 1024 * 1024;
     const file = (size: number, path = "a.json") => ({ path, size, sha256: "" });

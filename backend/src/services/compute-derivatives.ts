@@ -1331,6 +1331,7 @@ const copyingRowsSql = (
   eligible: string,
 ): string => `SELECT ${DERIVATIVE_COLUMNS} FROM compute_derivatives
  WHERE state = 'copying' AND expires_at IS NULL AND ${DATASET_FILTER_SQL("compute_derivatives", "?2")}
+   AND (location IS NOT NULL OR ${ROW_DATASET_SQL(eligible)})
  ORDER BY ${SERVED_FIRST_SQL("compute_derivatives", "location IS NULL")},
           last_attempt_at IS NOT NULL, last_attempt_at ASC, created_at ASC, key ASC LIMIT ?1`;
 
@@ -1409,7 +1410,8 @@ export const STORE_ROW_DATED_SQL = storeRowSql(true);
 const storeDirectRowSql = (
   dated: boolean,
   eligible: string,
-): string => `${storeRowSql(dated)} AND job_id = ?2 AND location IS NULL`;
+): string => `${storeRowSql(dated)} AND job_id = ?2 AND location IS NULL
+   AND ${ROW_DATASET_SQL(eligible)}`;
 
 /**
  * A promotion needs a derivative that is still LIVE: a row whose date has passed (outside production, a canary
