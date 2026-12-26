@@ -609,6 +609,33 @@ export type StoreHash =
 /** The bytes one ranged read of an R2 object takes when it is hashed. */
 export const HASH_CHUNK_BYTES = 16 * 1024 * 1024;
 
+/** The most one checked read may take in all, in request limits: five minutes, so 64 MiB passes at 0.25 MB a second. */
+const CHECKED_READ_LIMITS = 5;
+
+/**
+ * The time limit of a read that may be long: its signal aborts (`TimeoutError`) when nothing has arrived for the
+ * request limit (`derivativeRequestLimitMs`), and, with `limits`, once the whole read has taken that many of them.
+ */
+function readLimit(limits?: number): { signal: AbortSignal; arrived(): void; end(): void } {
+  const controller = new AbortController();
+  const ms = derivativeRequestLimitMs();
+  const abandon = () =>
+    controller.abort(new DOMException("the read took too long", "TimeoutError"));
+  let stall = setTimeout(abandon, ms);
+  const whole = limits === undefined ? undefined : setTimeout(abandon, ms * limits);
+  return {
+    signal: controller.signal,
+    arrived() {
+      clearTimeout(stall);
+      stall = setTimeout(abandon, ms);
+    },
+    end() {
+      clearTimeout(stall);
+      if (whole !== undefined) clearTimeout(whole);
+    },
+  };
+}
+
 /**
  * Read one object and hash it chunk by chunk (`node:crypto`'s `createHash`, card D2 decision 22): never more than a
  * chunk in memory, whatever its size. For `public`, the body of a signed GET as it streams; for an R2 store, ranged
@@ -638,12 +665,9 @@ export async function hashStoreObject(env: StoreEnv, ref: StoreRef): Promise<Sto
   }
   const options = publicOptions(env);
   if (options === null) return { kind: "later" };
-  const stall = new AbortController();
-  const limit = derivativeRequestLimitMs();
-  const abandon = () => stall.abort(new DOMException("no bytes arrived in time", "TimeoutError"));
-  let timer = setTimeout(abandon, limit);
+  const limit = readLimit();
   try {
-    const response = await fetchS3Object(options, ref.key, { method: "GET", signal: stall.signal });
+    const response = await fetchS3Object(options, ref.key, { method: "GET", signal: limit.signal });
     if (response.status === 404) {
       await release(() => response.body);
       return { kind: "absent" };
@@ -659,15 +683,14 @@ export async function hashStoreObject(env: StoreEnv, ref: StoreRef): Promise<Sto
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
-        clearTimeout(timer);
-        timer = setTimeout(abandon, limit);
+        limit.arrived();
         size += value.byteLength;
         hash.update(value);
       }
     }
     return { kind: "ok", size, sha256: hash.digest("hex") };
   } finally {
-    clearTimeout(timer);
+    limit.end();
   }
 }
 
@@ -685,8 +708,8 @@ export type PublicTextRead =
 
 /**
  * Read one public `.json` or `.tsv` file once, hashing its bytes and checking them for a runner fact as they stream
- * (`runnerFactCheck`): never the whole file in memory, unless it is a small one. The whole read, its body included,
- * is abandoned after `DERIVATIVE_REQUEST_TIMEOUT_MS`.
+ * (`runnerFactCheck`): never the whole file in memory, unless it is a small one. The read is abandoned when nothing
+ * arrives for `DERIVATIVE_REQUEST_TIMEOUT_MS`, or once it has taken `CHECKED_READ_LIMITS` times that in all.
  * A refusal other than an absence, a body cut short of the length S3 stated (the runtime's own error), and a read
  * that is abandoned throw: nothing is known of the file, and the caller tries again. A body of another size than
  * expected is not read to its end.
@@ -701,46 +724,50 @@ export async function checkPublicText(
   }
   const options = publicOptions(env);
   if (options === null) return { kind: "later" };
-  const response = await fetchS3Object(options, ref.key, {
-    method: "GET",
-    signal: derivativeRequestSignal(),
-  });
-  if (response.status === 404) {
-    await release(() => response.body);
-    return { kind: "absent" };
-  }
-  if (!response.ok) {
-    await release(() => response.body);
-    throw new StoreReadError(response.status);
-  }
-  if (isContentEncoded(response.headers)) {
-    await release(() => response.body);
-    return { kind: "mismatch" };
-  }
-  const stated = objectSizeOf(response);
-  if (stated !== null && stated !== expected.size) {
-    await release(() => response.body);
-    return { kind: "mismatch" };
-  }
-  const hash = createHash("sha256");
-  const check = runnerFactCheck(ref.key, expected.size);
-  let size = 0;
-  if (response.body !== null) {
-    const reader = response.body.getReader();
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > expected.size) {
-        await reader.cancel().catch(() => undefined);
-        return { kind: "mismatch" };
-      }
-      hash.update(value);
-      check.push(value);
+  const limit = readLimit(CHECKED_READ_LIMITS);
+  try {
+    const response = await fetchS3Object(options, ref.key, { method: "GET", signal: limit.signal });
+    if (response.status === 404) {
+      await release(() => response.body);
+      return { kind: "absent" };
     }
+    if (!response.ok) {
+      await release(() => response.body);
+      throw new StoreReadError(response.status);
+    }
+    if (isContentEncoded(response.headers)) {
+      await release(() => response.body);
+      return { kind: "mismatch" };
+    }
+    const stated = objectSizeOf(response);
+    if (stated !== null && stated !== expected.size) {
+      await release(() => response.body);
+      return { kind: "mismatch" };
+    }
+    const hash = createHash("sha256");
+    const check = runnerFactCheck(ref.key, expected.size);
+    let size = 0;
+    if (response.body !== null) {
+      const reader = response.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        limit.arrived();
+        size += value.byteLength;
+        if (size > expected.size) {
+          await reader.cancel().catch(() => undefined);
+          return { kind: "mismatch" };
+        }
+        hash.update(value);
+        check.push(value);
+      }
+    }
+    if (size !== expected.size || hash.digest("hex") !== expected.sha256)
+      return { kind: "mismatch" };
+    return { kind: "checked", verdict: check.finish() };
+  } finally {
+    limit.end();
   }
-  if (size !== expected.size || hash.digest("hex") !== expected.sha256) return { kind: "mismatch" };
-  return { kind: "checked", verdict: check.finish() };
 }
 
 /**
@@ -755,4 +782,31 @@ export async function headPublicChecksum(
   const options = publicOptions(env);
   if (options === null) return { kind: "later" };
   return headDerivativeChecksum(options, key);
+}
+
+/**
+ * Whether S3 answers a request of this method for a public object: with the object (a GET asks for its first byte
+ * and waits for it) or with its absence. Any refusal, a broken connection and a time limit are no.
+ */
+export async function publicObjectAnswers(
+  env: StoreEnv,
+  key: string,
+  method: "GET" | "HEAD",
+): Promise<boolean> {
+  const options = publicOptions(env);
+  if (options === null) return false;
+  try {
+    const response = await fetchS3Object(options, key, {
+      method,
+      range: method === "GET" ? "bytes=0-0" : undefined,
+      signal: derivativeRequestSignal(),
+    });
+    const reader = response.ok ? response.body?.getReader() : undefined;
+    await reader?.read();
+    await (reader ?? response.body)?.cancel().catch(() => undefined);
+    // 416: the object is there and has no first byte.
+    return response.ok || response.status === 404 || response.status === 416;
+  } catch {
+    return false;
+  }
 }
