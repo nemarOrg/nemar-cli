@@ -2291,7 +2291,8 @@ async function unreadTurn(
   counts: DerivativeSyncCounts,
 ): Promise<void> {
   counts.errored++;
-  const last = row.last_attempt_at === null ? 0 : Date.parse(`${row.last_attempt_at.replace(" ", "T")}Z`);
+  const last =
+    row.last_attempt_at === null ? 0 : Date.parse(`${row.last_attempt_at.replace(" ", "T")}Z`);
   const spaced = Date.now() - last >= DIRECT_UNREAD_SPACING_MINUTES * 60_000;
   const counted = unread.reached && !progressed && spaced;
   const turns = progressed ? 0 : row.attempts + (counted ? 1 : 0);
