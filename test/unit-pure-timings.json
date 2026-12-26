@@ -1401,6 +1401,8 @@
     "test/backend-conformance.unit.test.ts": 15160,
     "test/backend-cli.test.ts": 7390,
     "test/backends.test.ts": 406,
+    "test/group-cli.test.ts": 22870,
+    "test/grant-cli.test.ts": 16290,
     "backend/test/backend-conformance.test.ts": 728,
     "backend/test/copy-lanes.test.ts": 24000,
     "backend/test/copy-lanes-approval.test.ts": 14000,
