@@ -110,7 +110,13 @@ describe("shared JSON writer over a pipe (#2879)", () => {
         } else if (spec.command[1] === "search") {
           expect(parsed.results as unknown[]).toHaveLength(200);
         } else {
-          expect(parsed.datasets).toEqual(datasets.map((d) => ({ ...d, backend: "nemar" })));
+          expect(parsed.datasets).toEqual(
+            datasets.map((d) => ({
+              ...d,
+              backend: "nemar",
+              origin: `http://127.0.0.1:${server.port}`,
+            })),
+          );
         }
       } finally {
         server.stop(true);
