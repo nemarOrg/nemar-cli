@@ -22,6 +22,7 @@ import {
   INDEX_FORMAT,
   INDEX_HEADER_MAX_BYTES,
   INDEX_MAX_SHARDS,
+  INDEX_READ_STALL_MS,
   INDEX_SHARD_MAX_BYTES,
   INDEX_SHARD_MAX_ENTRIES,
   ManifestIndexBuilder,
@@ -1415,6 +1416,51 @@ describe("review round 1: stalls, real 600-shard boundary, caps, and failure sem
     expect(state).toBeDefined();
     expect(JSON.parse(new TextDecoder().decode(state?.body)).status).toBe("failed");
   });
+
+  test("a stalled header or shard read falls back as broken within the read limit", async () => {
+    const base = new DrainingCache();
+    const target = { origin: ORIGIN, datasetId: DATASET, version: VERSION, etag: ETAG };
+    const built = await buildManifestPathIndex({
+      ...target,
+      cache: base,
+      readEdgeCopy: async () => ({ etag: ETAG, body: bytesStream(FIXTURE_BYTES) }),
+    });
+    expect(built).toBe("built");
+    const path = Object.keys(FIXTURE.files)[0];
+    const never = () => new Promise<Response | undefined>(() => {});
+    let bodyCancelled = false;
+    const stalledBody = async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull: () => new Promise<void>(() => {}),
+          cancel() {
+            bodyCancelled = true;
+          },
+        }),
+      );
+
+    for (const [part, reads, stall] of [
+      ["/header.json", 1, never],
+      ["/shard-", 2, never],
+      ["/shard-", 2, stalledBody],
+    ] as const) {
+      resetManifestPathIndexState();
+      const cache: PathIndexCache = {
+        match: (req) => (keyFor(req).includes(part) ? stall() : base.match(req)),
+        put: (req, res) => base.put(req, res),
+      };
+      const started = performance.now();
+      const result = await lookupIndexedFile({ ...target, cache, path });
+      expect(result.outcome, part).toBe("broken");
+      expect(result.timing.reads, part).toBe(reads);
+      expect(performance.now() - started).toBeLessThan(INDEX_READ_STALL_MS + 1000);
+    }
+
+    expect(bodyCancelled).toBe(true);
+
+    resetManifestPathIndexState();
+    expect((await lookupIndexedFile({ ...target, cache: base, path })).outcome).toBe("hit");
+  }, 15_000);
 
   test("never-resolving body read ends within deadline, cancels body, and writes failed", async () => {
     const cache = new DrainingCache();

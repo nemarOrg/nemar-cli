@@ -135,7 +135,7 @@ So the index is justified by the tail alone, and is built only if the index gate
   The decision is complete with the per-path answer cache (#2684, released in 0.10.68).
 - **What operators see in `Server-Timing`.**
   The `manifest` stage's `desc` gains `"index"` (the index answered) and `"answer"` (the per-path cache answered) beside `"memo"`, `"fresh"`, `"revalidated"` and `"rewrite"`.
-  An `index` stage appears whenever a lookup ran, with its duration and a `desc` of an outcome and the Cache API reads it took: `hit` (the index answered), `absent` (the path is not a key, so the scan answered), `none` (no header under this ETag yet), `refused` (a refusal header), or `broken` (a header or shard that was missing or did not parse), as in `desc="hit reads=1"`.
+  An `index` stage appears whenever a lookup ran, with its duration and a `desc` of an outcome and the Cache API reads it took: `hit` (the index answered), `absent` (the path is not a key, so the scan answered), `none` (no header under this ETag yet), `refused` (a refusal header), or `broken` (a shard that was missing, or a header or shard that did not parse or stalled for 1 second), as in `desc="hit reads=1"`.
   A request that handed a build to `waitUntil` adds `build;desc="scheduled"`.
 - **HEAD requests and the directory listing's prior-version comparison use `ResolvePathQuery` too,** so they pass through the same layers: a HEAD for a file can be answered by the index, and the comparison asks for a directory, which the index does not answer (`absent`), so it scans as today; the route change must test both.
 - **What a build costs, and when it pays.**
