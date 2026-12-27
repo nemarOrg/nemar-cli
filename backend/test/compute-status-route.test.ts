@@ -46,9 +46,12 @@ const NOTHING_WAITS = {
   unkeyed: 0,
   copying: 0,
   oldest_days: null,
+  oldest_dataset: null,
+  oldest_stamp: null,
   ineligible: 0,
   superseded: 0,
   copied: 0,
+  lost: 0,
 };
 const NO_TENANT = {
   ceiling: 20,

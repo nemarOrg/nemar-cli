@@ -725,19 +725,20 @@ function printStatus(res: ComputeStatusResponse): void {
     say(
       store.storing
         ? "  automatic storing: on"
-        : "  automatic storing: off (the owner's COMPUTE_DERIVATIVES_CRON; no alarm is raised for what waits)",
+        : "  automatic storing: off (it needs production, COMPUTE_DERIVATIVES_CRON at 1 and no maintenance; no alarm is raised for what waits)",
     );
     const waiting = store.unkeyed + store.copying;
     say(
       `  direct products waiting 3 days or more: ${waiting}${
         waiting === 0
           ? ""
-          : ` (${store.unkeyed} not started, ${store.copying} in progress), the oldest ${store.oldest_days ?? 0} days`
+          : ` (${store.unkeyed} not started, ${store.copying} in progress), the oldest ${store.oldest_days ?? 0} days (${plain(store.oldest_dataset ?? "unknown")}, stamp ${store.oldest_stamp ?? "unknown"})`
       }`,
     );
     say(
       `  also waiting, no alarm: ${store.ineligible} whose dataset does not qualify, ${store.superseded} of a superseded version, ${store.copied} that are copied`,
     );
+    say(`  lost in the last 30 days, their results expired before they were stored: ${store.lost}`);
   }
   const tenant = res.tenant;
   if (tenant !== undefined) {

@@ -521,10 +521,12 @@ export const ComputeStatusResponseSchema = z
      */
     reconciliation: z.object({ paused: z.boolean() }).passthrough().optional(),
     /**
-     * Whether the crons store derivatives (`COMPUTE_DERIVATIVES_CRON` is exactly "1"), and the finished products that
-     * have waited 3 days or more: those that went direct and should be stored (`unkeyed` with no row yet, `copying`
-     * with one, `oldest_days` the longest wait), and apart those that raise no alarm, `ineligible` (the dataset does not
+     * Whether the crons store derivatives here now (production, `COMPUTE_DERIVATIVES_CRON` exactly "1" and no
+     * maintenance mode), and the finished products that have waited 3 days or more: those that went direct and should be
+     * stored (`unkeyed` with no row yet, `copying` with one, `oldest_days` the longest wait and the dataset and stamp
+     * that have it), and apart those that raise no alarm, `ineligible` (the dataset does not
      * qualify), `superseded` (another version of the recipe is current) and `copied` (the product did not go direct).
+     * `lost`: the products of every kind that ended in the last 30 days because their results had expired.
      * Optional so a CLI that reads an older Worker still parses its answer.
      */
     derivative_store: z
@@ -533,9 +535,12 @@ export const ComputeStatusResponseSchema = z
         unkeyed: z.number(),
         copying: z.number(),
         oldest_days: z.number().nullable(),
+        oldest_dataset: z.string().nullable(),
+        oldest_stamp: z.number().nullable(),
         ineligible: z.number(),
         superseded: z.number(),
         copied: z.number(),
+        lost: z.number(),
       })
       .passthrough()
       .optional(),

@@ -260,17 +260,21 @@ describe("status", () => {
     expect(off.exitCode).toBe(0);
     expect(off.stdout.match(/automatic storing/g)).toHaveLength(1);
     expect(off.stdout).toContain(
-      "automatic storing: off (the owner's COMPUTE_DERIVATIVES_CRON; no alarm is raised for what waits)",
+      "automatic storing: off (it needs production, COMPUTE_DERIVATIVES_CRON at 1 and no maintenance; no alarm is raised for what waits)",
     );
     expect(off.stdout).toContain("direct products waiting 3 days or more: 0\n");
 
+    for (const over of [{ ENVIRONMENT: "staging" }, { MAINTENANCE_MODE: "read-only" }]) {
+      workerEnv = { COMPUTE_DERIVATIVES_CRON: "1", ...over };
+      expect((await runCli("admin", ["status"])).stdout).toContain("automatic storing: off");
+    }
     workerEnv = { COMPUTE_DERIVATIVES_CRON: "1" };
     const d1 = realD1(db);
     await seedEegDataset({ DB: d1 } as never, "nm040001", { owner: await seedUser(d1, {}) });
     for (const [n, stamp] of [
+      [3, "NULL"],
       [1, "'2026-01-01 00:00:00'"],
       [2, "'2026-01-01 00:00:00'"],
-      [3, "NULL"],
     ] as const) {
       liveJob(n, "pipeline");
       const id = `job_${String(n).padStart(24, "0")}`;
@@ -285,14 +289,33 @@ describe("status", () => {
         [`v1.0.${n}`, id],
       );
     }
+    const { id: oldest } = db
+      .query("SELECT id FROM compute_pipeline_stamps WHERE version = 'v1.0.2'")
+      .get() as { id: number };
+    // One more was lost: its results expired before anything stored it.
+    liveJob(4, "pipeline");
+    const gone = `job_${"4".padStart(24, "0")}`;
+    db.run(
+      "UPDATE compute_jobs SET state = 'finished', ended_at = datetime('now', '-40 days') WHERE id = ?",
+      [gone],
+    );
+    db.run(
+      `INSERT INTO compute_pipeline_stamps
+         (dataset_id, version, recipe, recipe_version, engine, attempt, state, job_id, input, derivative_skip,
+          derivative_skip_at)
+       VALUES ('nm040001', 'v1.0.4', 'nemar-floor', '1.0.0-b8', 'eegprep@0.3.1', 1, 'succeeded', ?, 'zarr',
+               'table_unreadable', datetime('now'))`,
+      [gone],
+    );
     const on = await runCli("admin", ["status"]);
     expect(on.stdout).toContain("automatic storing: on\n");
     expect(on.stdout).toContain(
-      "direct products waiting 3 days or more: 2 (2 not started, 0 in progress), the oldest 5 days",
+      `direct products waiting 3 days or more: 2 (2 not started, 0 in progress), the oldest 5 days (nm040001, stamp ${oldest})`,
     );
     expect(on.stdout).toContain(
       "also waiting, no alarm: 0 whose dataset does not qualify, 0 of a superseded version, 1 that are copied",
     );
+    expect(on.stdout).toContain("their results expired before they were stored: 1\n");
   });
 
   test("a Worker from before the tenant block prints no Tenant line", async () => {

@@ -1143,14 +1143,6 @@ const DATASET_FILTER_SQL = (alias: string, param: string): string =>
 const ROW_DATASET_SQL = (eligible: string): string =>
   `EXISTS (SELECT 1 FROM datasets d WHERE d.dataset_id = compute_derivatives.dataset_id AND ${eligible})`;
 
-/** The recipe, version and engine of every run of the current release's image or the candidate's (see below). */
-export const CURRENT_TUPLES_SQL = `SELECT c.recipe, c.recipe_version, c.engine
-       FROM compute_jobs cj JOIN compute_pipeline_stamps c ON c.job_id = cj.id
-      WHERE cj.image_digest IN (SELECT value FROM json_each((
-        SELECT json_extract(p.policy_json, '$.pipelines.release.images.cuda.digest',
-                            '$.pipelines.canary.candidate.digest')
-          FROM compute_policy p ORDER BY p.version DESC LIMIT 1)))`;
-
 /**
  * What a pass serves first (ADR 0123, amendment of 2026-12-26): 0 for work of the policy's current release, for work
  * of the canary candidate the policy binds and for a product that went direct (`direct`), 1 for any other, a
@@ -1166,7 +1158,12 @@ export const CURRENT_TUPLES_SQL = `SELECT c.recipe, c.recipe_version, c.engine
  */
 const SERVED_FIRST_SQL = (alias: string, direct: string): string =>
   `CASE WHEN ${direct} OR (${alias}.recipe, ${alias}.recipe_version, ${alias}.engine) IN (
-     ${CURRENT_TUPLES_SQL})
+     SELECT c.recipe, c.recipe_version, c.engine
+       FROM compute_jobs cj JOIN compute_pipeline_stamps c ON c.job_id = cj.id
+      WHERE cj.image_digest IN (SELECT value FROM json_each((
+        SELECT json_extract(p.policy_json, '$.pipelines.release.images.cuda.digest',
+                            '$.pipelines.canary.candidate.digest')
+          FROM compute_policy p ORDER BY p.version DESC LIMIT 1))))
    THEN 0 ELSE 1 END`;
 
 /** That stamp `s` has no derivative, no skip and no row of its key that is still being cleaned (see below). */

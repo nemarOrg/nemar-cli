@@ -107,7 +107,11 @@ import { declaredKey, readJobProduct } from "../src/services/compute-product-loc
 import { sha256Hex } from "../src/services/compute-records";
 import { signComputeToken } from "../src/services/compute-tokens";
 import { deleteDatasetCascade } from "../src/services/deletion";
-import { type StoreAge, runDirectStoreAgeCron } from "../src/services/direct-store-age";
+import {
+  type StoreAge,
+  readStoreAge,
+  runDirectStoreAgeCron,
+} from "../src/services/direct-store-age";
 import { deleteDatasetObjects, presignDerivativePut, s3OptionsFromEnv } from "../src/services/s3";
 import { hashApiKey } from "../src/services/token";
 import type { Bindings } from "../src/types/bindings";
@@ -4327,7 +4331,7 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
         days === null
           ? []
           : [
-              `[direct-store-age] storing=${off ? "off" : "on"} unkeyed=1 copying=0 oldest_days=${days} ineligible=0 superseded=0 copied=0`,
+              `[direct-store-age] storing=${off ? "off" : "on"} unkeyed=1 copying=0 oldest_days=${days} oldest_dataset=${job.id} oldest_stamp=${job.stampId} ineligible=0 superseded=0 copied=0 lost=0`,
             ],
       );
       expect(look.age?.oldest_days ?? null).toBe(failed === null ? days : null);
@@ -4367,6 +4371,17 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
         "j.ended_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-5 days')",
         "unkeyed",
       ],
+      ["an end in the future, made today", "j.ended_at = '2999-01-01T00:00:00Z'", null],
+      [
+        "an end in the future, made long ago",
+        "j.ended_at = '2999-01-01T00:00:00Z', created_at = datetime('now', '-9 days')",
+        "unkeyed",
+      ],
+      [
+        "an end a little ahead of this clock",
+        "j.ended_at = datetime('now', '+30 minutes'), created_at = datetime('now', '-9 days')",
+        null,
+      ],
       [
         "a runner's own clock, two days ago",
         "j.ended_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-2 days')",
@@ -4383,21 +4398,18 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
         "dataset_id = (SELECT dataset_id FROM compute_pipeline_stamps WHERE job_id = ?1)",
       ],
     } as const;
-    const wanted = { unkeyed: 0, copying: 0, ineligible: 0, superseded: 0, copied: 0 };
+    const wanted = { unkeyed: 0, copying: 0, ineligible: 0, superseded: 0, copied: 0, lost: 0 };
     const check = async (name: string) => {
       const { age } = await ageLook(env, { COMPUTE_DERIVATIVES_CRON: undefined });
-      const { storing: _s, oldest_days: _o, ...counts } = age as StoreAge;
+      const { unkeyed, copying, ineligible, superseded, copied, lost } = age as StoreAge;
+      const counts = { unkeyed, copying, ineligible, superseded, copied, lost };
       expect([name, counts]).toEqual([name, wanted]);
     };
-    // Rows that are copying count from when they were made; one that ended, or is dated to end, does not wait.
-    for (const [name, change, kind] of [
-      ["a row without progress", "created_at = datetime('now', '-4 days')", "copying"],
-      ["a row made today", "created_at = datetime('now', '-1 days')", null],
-      [
-        "a row dated to expire",
-        "created_at = datetime('now', '-4 days'), expires_at = datetime('now')",
-        null,
-      ],
+    // A row that is copying counts from the end of its job, whenever it was made; one dated to end does not wait.
+    for (const [name, days, change, kind] of [
+      ["a row without progress", 9, "created_at = datetime('now')", "copying"],
+      ["a row of a job that ended today", 1, "created_at = datetime('now', '-9 days')", null],
+      ["a row dated to expire", 9, "expires_at = datetime('now')", null],
     ] as const) {
       const { job } = await checkedJob(env, texts(4));
       await syncDerivatives(env, {
@@ -4407,7 +4419,7 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
         datasets: [job.id],
       });
       expect((await rowOf(env, job.stampId))?.state).toBe("copying");
-      await endedAgo(job, 24 * 9);
+      await endedAgo(job, 24 * days);
       await sql(env, `UPDATE compute_derivatives SET ${change} WHERE stamp_id = ?1`, job.stampId);
       if (kind !== null) wanted[kind]++;
       await check(name);
@@ -4448,7 +4460,9 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
     expect(await ageLook(env)).toMatchObject({
       failed: "DirectProductsWaiting",
       lines: [
-        expect.stringContaining("unkeyed=1 copying=0 oldest_days=10 ineligible=0 superseded=1"),
+        expect.stringContaining(
+          `unkeyed=1 copying=0 oldest_days=10 oldest_dataset=${newer.id} oldest_stamp=${newer.stampId} ineligible=0 superseded=1`,
+        ),
       ],
     });
     // The current one was stored: the older one alone is silent.
@@ -4459,6 +4473,139 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
     );
     expect(await ageLook(env)).toMatchObject({ failed: null, lines: [], age: { superseded: 1 } });
     expect(older.stampId).toBeLessThan(newer.stampId);
+  }, 30_000);
+
+  test("only a run of the release's own image supersedes a version: a canary's run never does, nor a policy with no release (MUTATION: let a candidate's run decide; count the candidate's own version as superseded)", async () => {
+    const env = envOf();
+    const made: Job[] = [];
+    for (const [version, digit] of [
+      ["1.0.0-b8", "a"],
+      ["1.0.0-b9", "b"],
+    ] as const) {
+      const { job } = await checkedJob(env, []);
+      await versionOf(job, version);
+      await image(job, digit);
+      await endedAgo(job, 24 * 10);
+      made.push(job);
+    }
+    const digest = (digit: string) => ({ digest: `sha256:${digit.repeat(64)}` });
+    const seen: [string, number, number][] = [];
+    for (const [name, release, candidate] of [
+      ["b8 rebuilt under an image with no run, one canary of b9", "c", "b"],
+      ["no release, one canary of b9", null, "b"],
+      ["b8 released, one canary of b9", "a", "b"],
+      ["b8 released, no canary", "a", null],
+    ] as const) {
+      const pipelines = {
+        ...(release === null ? {} : { release: { images: { cuda: digest(release) } } }),
+        ...(candidate === null ? {} : { canary: { candidate: digest(candidate) } }),
+      };
+      await sql(
+        env,
+        "INSERT INTO compute_policy (policy_json, set_by) VALUES (?1, ?2)",
+        JSON.stringify({ ...DEFAULT_COMPUTE_POLICY, pipelines }),
+        users.owner,
+      );
+      const { age, failed } = await ageLook(env, { COMPUTE_DERIVATIVES_CRON: undefined });
+      expect(failed).toBeNull();
+      seen.push([name, age?.unkeyed ?? -1, age?.superseded ?? -1]);
+    }
+    expect(seen).toEqual([
+      ["b8 rebuilt under an image with no run, one canary of b9", 2, 0],
+      ["no release, one canary of b9", 2, 0],
+      ["b8 released, one canary of b9", 2, 0],
+      ["b8 released, no canary", 1, 1],
+    ]);
+  }, 30_000);
+
+  test("the oldest is named, a row started again has the age of its new run, and storing is on only where it runs (MUTATION: name the newest; age by the row; say on by the switch alone)", async () => {
+    const env = envOf();
+    const [young, old] = [await checkedJob(env, []), await checkedJob(env, [])];
+    await endedAgo(young.job, 24 * 4);
+    await endedAgo(old.job, 24 * 5);
+    expect((await ageLook(env)).age).toMatchObject({
+      unkeyed: 2,
+      oldest_days: 5,
+      oldest_dataset: old.job.id,
+      oldest_stamp: old.job.stampId,
+    });
+    const on = async (over: Partial<Bindings>) =>
+      (await readStoreAge({ ...env, ...PRODUCTION, ...over })).storing;
+    expect([
+      await on({}),
+      await on({ ENVIRONMENT: "development" }),
+      await on({ MAINTENANCE_MODE: "read-only" }),
+      await on({ COMPUTE_DERIVATIVES_CRON: undefined }),
+    ]).toEqual([true, false, false, false]);
+
+    // A row that failed long ago is started again by a rerun that ended a day ago: a new life, and a new age.
+    const wrong = (path: string, bytes: Uint8Array) =>
+      path.endsWith("t001.json") ? enc('{"i":9}') : bytes;
+    const failed = await checkedJob(env, texts(2), wrong);
+    await endedAgo(failed.job, 24 * 5);
+    await syncDerivatives(env, { scope: "direct", datasets: [failed.job.id] });
+    expect((await rowOf(env, failed.job.stampId))?.state).toBe("failed");
+    const rerun = await runJob(env, {
+      id: failed.job.id,
+      rerun: true,
+      recipeVersion: CHECKED_VERSION,
+      runnerFile: "{}",
+      extra: texts(2),
+    });
+    await syncDerivatives(env, { scope: "direct", maxObjects: 3, datasets: [failed.job.id] });
+    expect((await rowOf(env, rerun.job.stampId))?.state).toBe("copying");
+    for (const [hours, copying] of [
+      [24, 0],
+      [24 * 4, 1],
+    ] as const) {
+      await endedAgo(rerun.job, hours);
+      expect((await ageLook(env)).age).toMatchObject({ unkeyed: 2, copying });
+    }
+  }, 30_000);
+
+  test("a product whose results expired before it was stored is counted as lost, a stamp and a row alike, for 30 days (MUTATION: drop either part; count whatever the age)", async () => {
+    const env = envOf();
+    const lost = async () => (await readStoreAge(env)).lost;
+    const emptied = async (job: Job) => {
+      const keys = await keysOf(fx.harness.results, `jobs/${job.jobId}/`);
+      await fx.harness.results.delete(keys);
+    };
+    const stamp = (await checkedJob(env, [])).job;
+    await endedAgo(stamp, 24 * 31);
+    expect((await ageLook(env)).failed).toBe("DirectProductsWaiting");
+    await emptied(stamp);
+    await syncDerivatives(env, { scope: "direct" });
+    expect(await ageLook(env)).toMatchObject({ failed: null, lines: [], age: { lost: 1 } });
+    // A copied row, half done when its results went.
+    const copied = (await runJob(envOf(OFF), { wait: true })).job;
+    await syncDerivatives(env, { scope: "copied", maxObjects: 3 });
+    await endedAgo(copied, 24 * 31);
+    await emptied(copied);
+    await syncDerivatives(env, { scope: "copied" });
+    expect((await rowOf(env, copied.stampId))?.failure).toBe("source_missing");
+    expect(await lost()).toBe(2);
+    // Files that are gone from a young job are a fault, not an expiry.
+    await endedAgo(copied, 24 * 5);
+    expect(await lost()).toBe(1);
+    await sql(
+      env,
+      "UPDATE compute_pipeline_stamps SET derivative_skip_at = datetime('now', '-31 days') WHERE id = ?1",
+      stamp.stampId,
+    );
+    await endedAgo(stamp, 24 * 70);
+    expect(await lost()).toBe(0);
+  }, 30_000);
+
+  test("on the day the switch goes on over an old backlog the look fails until the passes have caught up (MUTATION: age by the row)", async () => {
+    const env = envOf();
+    for (let n = 0; n < 12; n++) await endedAgo((await checkedJob(env, [])).job, 24 * 12);
+    const off = await ageLook(env, { COMPUTE_DERIVATIVES_CRON: undefined });
+    expect([off.failed, off.age?.unkeyed]).toEqual([null, 12]);
+    expect((await ageLook(env)).failed).toBe("DirectProductsWaiting");
+    await directPass(env, FULL);
+    expect((await ageLook(env)).failed).toBe("DirectProductsWaiting");
+    await directPass(env, RECENT);
+    expect(await ageLook(env)).toMatchObject({ failed: null, lines: [] });
   }, 30_000);
 
   test("a backlog of copied products, of the current version and an older one, raises nothing (MUTATION: count copied products as waiting)", async () => {
@@ -4484,9 +4631,12 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
         unkeyed: 0,
         copying: 0,
         oldest_days: null,
+        oldest_dataset: null,
+        oldest_stamp: null,
         ineligible: 0,
         superseded: 2,
         copied: 1,
+        lost: 0,
       },
     });
   }, 30_000);
