@@ -719,6 +719,26 @@ function printStatus(res: ComputeStatusResponse): void {
       "Reconciliation paused: compute is off, so the tenant sweep does not run (no final settlement against Expanse, no failed ACCESS report listing, and no following of jobs nobody reserved)",
     );
   }
+  const store = res.derivative_store;
+  if (store !== undefined) {
+    say("Derivative store");
+    say(
+      store.storing
+        ? "  automatic storing: on"
+        : "  automatic storing: off (the owner's COMPUTE_DERIVATIVES_CRON; no alarm is raised for what waits)",
+    );
+    const waiting = store.unkeyed + store.copying;
+    say(
+      `  direct products waiting 3 days or more: ${waiting}${
+        waiting === 0
+          ? ""
+          : ` (${store.unkeyed} not started, ${store.copying} in progress), the oldest ${store.oldest_days ?? 0} days`
+      }`,
+    );
+    say(
+      `  also waiting, no alarm: ${store.ineligible} whose dataset does not qualify, ${store.superseded} of a superseded version, ${store.copied} that are copied`,
+    );
+  }
   const tenant = res.tenant;
   if (tenant !== undefined) {
     const c = tenant.by_class;

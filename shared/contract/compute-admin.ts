@@ -521,6 +521,25 @@ export const ComputeStatusResponseSchema = z
      */
     reconciliation: z.object({ paused: z.boolean() }).passthrough().optional(),
     /**
+     * Whether the crons store derivatives (`COMPUTE_DERIVATIVES_CRON` is exactly "1"), and the finished products that
+     * have waited 3 days or more: those that went direct and should be stored (`unkeyed` with no row yet, `copying`
+     * with one, `oldest_days` the longest wait), and apart those that raise no alarm, `ineligible` (the dataset does not
+     * qualify), `superseded` (another version of the recipe is current) and `copied` (the product did not go direct).
+     * Optional so a CLI that reads an older Worker still parses its answer.
+     */
+    derivative_store: z
+      .object({
+        storing: z.boolean(),
+        unkeyed: z.number(),
+        copying: z.number(),
+        oldest_days: z.number().nullable(),
+        ineligible: z.number(),
+        superseded: z.number(),
+        copied: z.number(),
+      })
+      .passthrough()
+      .optional(),
+    /**
      * Counts of things that need a person to look, by fixed word. Each value today is a count and zero
      * means nothing waits; the value is not narrowed, so a key the Worker adds in another shape (open,
      * like every response here) does not break a released CLI, which prints only the positive counts.

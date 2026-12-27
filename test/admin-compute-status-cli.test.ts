@@ -31,6 +31,8 @@ import {
   makeComputeApp,
   seedComputeUsers,
 } from "../backend/test/helpers/compute-app";
+import { seedEegDataset } from "../backend/test/helpers/compute-pipeline-fixture";
+import { seedUser } from "../backend/test/helpers/compute-seed";
 import { freshDb, realD1 } from "../backend/test/helpers/d1";
 import { type TapisStandin, startTapisStandin } from "../backend/test/helpers/tapis-standin";
 import { DEFAULT_COMPUTE_POLICY } from "../shared/contract/compute";
@@ -77,6 +79,7 @@ const server = Bun.serve({
       body.access.resource_name_configured = undefined;
       body.prerequisites = undefined;
       body.reconciliation = undefined;
+      body.derivative_store = undefined;
       body.attention = undefined;
       body.tenant = undefined;
       body.storage.results_stored = undefined;
@@ -252,11 +255,52 @@ describe("status", () => {
     expect(r.stdout).not.toContain("results stored:");
   });
 
+  test("says once that automatic storing is off, and how many direct products wait (MUTATION: drop either line)", async () => {
+    const off = await runCli("admin", ["status"]);
+    expect(off.exitCode).toBe(0);
+    expect(off.stdout.match(/automatic storing/g)).toHaveLength(1);
+    expect(off.stdout).toContain(
+      "automatic storing: off (the owner's COMPUTE_DERIVATIVES_CRON; no alarm is raised for what waits)",
+    );
+    expect(off.stdout).toContain("direct products waiting 3 days or more: 0\n");
+
+    workerEnv = { COMPUTE_DERIVATIVES_CRON: "1" };
+    const d1 = realD1(db);
+    await seedEegDataset({ DB: d1 } as never, "nm040001", { owner: await seedUser(d1, {}) });
+    for (const [n, stamp] of [
+      [1, "'2026-01-01 00:00:00'"],
+      [2, "'2026-01-01 00:00:00'"],
+      [3, "NULL"],
+    ] as const) {
+      liveJob(n, "pipeline");
+      const id = `job_${String(n).padStart(24, "0")}`;
+      db.run(
+        "UPDATE compute_jobs SET state = 'finished', ended_at = datetime('now', ?) WHERE id = ?",
+        [`-${n + 3} days`, id],
+      );
+      db.run(
+        `INSERT INTO compute_pipeline_stamps
+           (dataset_id, version, recipe, recipe_version, engine, attempt, state, job_id, input, product_signed_until)
+         VALUES ('nm040001', ?, 'nemar-floor', '1.0.0-b8', 'eegprep@0.3.1', 1, 'succeeded', ?, 'zarr', ${stamp})`,
+        [`v1.0.${n}`, id],
+      );
+    }
+    const on = await runCli("admin", ["status"]);
+    expect(on.stdout).toContain("automatic storing: on\n");
+    expect(on.stdout).toContain(
+      "direct products waiting 3 days or more: 2 (2 not started, 0 in progress), the oldest 5 days",
+    );
+    expect(on.stdout).toContain(
+      "also waiting, no alarm: 0 whose dataset does not qualify, 0 of a superseded version, 1 that are copied",
+    );
+  });
+
   test("a Worker from before the tenant block prints no Tenant line", async () => {
     olderWorker = true;
     const r = await runCli("admin", ["status"]);
     expect(r.exitCode).toBe(0);
     expect(r.stdout).not.toContain("Tenant:");
+    expect(r.stdout).not.toContain("Derivative store");
     expect(r.stdout).not.toContain("results stored:");
   });
 

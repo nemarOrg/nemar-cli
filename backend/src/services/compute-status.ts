@@ -19,7 +19,8 @@
  *
  * `prerequisites` says, as presence booleans, what every launch needs besides the credential and the
  * buckets; `reconciliation.paused` says the tenant sweep is off with the compute switch; `attention` is
- * a record of counts (one row of `ATTENTION_COUNTS` each).
+ * a record of counts (one row of `ATTENTION_COUNTS` each). `derivative_store` says whether the owner's switch lets the
+ * crons store, and counts the finished products that have waited 3 days or more (`direct-store-age.ts`).
  *
  * `runtime_image` (round 1 of #2041) says whether the owner has set `COMPUTE_RUNTIME_IMAGE`, whether
  * what is set is a digest-pinned reference, and its digest: a `python` job is not submitted until it is
@@ -40,6 +41,7 @@ import { readRuntimeImage } from "./compute-runtime-image";
 import { computeS3 } from "./compute-s3";
 import { computeEnabled, computePipelinesDispatchEnabled } from "./compute-switches";
 import { type TenantFacts, tenantFacts, tenantOverCeiling } from "./compute-tenant";
+import { readStoreAge } from "./direct-store-age";
 import { mintTapisToken } from "./tapis/auth";
 import { tapisHealth } from "./tapis/client";
 import { tapisConfig } from "./tapis/config";
@@ -221,9 +223,10 @@ export async function computeStatus(
     platformGranted(env.DB, "pipelines"),
     readTenant(env.DB),
   ]);
-  const [attention, resultsStored] = await Promise.all([
+  const [attention, resultsStored, derivativeStore] = await Promise.all([
     attentionCounts(env.DB, tenant),
     storedResults(env.DB, tenant.policy),
+    readStoreAge(env),
   ]);
 
   return {
@@ -265,6 +268,7 @@ export async function computeStatus(
     },
     // The tenant sweep returns null while compute is off, which pauses what only it does.
     reconciliation: { paused: !computeOn },
+    derivative_store: { ...derivativeStore },
     attention,
     ...(tenant.facts === null ? {} : { tenant: tenant.facts }),
   };
