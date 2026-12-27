@@ -86,7 +86,9 @@ import {
   derivativesLogLine,
   runComputeDerivativesCron,
   runComputeDerivativesTickCron,
+  runComputeDirectStoringCron,
 } from "./services/compute-derivatives";
+import { DIRECT_STORE_CRON } from "./services/compute-direct-pass";
 import { holdReaperLogLine, reapExpiredHolds } from "./services/compute-hold-reaper";
 import {
   pipelineDispatchLogLine,
@@ -1183,6 +1185,34 @@ const workerHandlers = recordHandlerFailures({
             .catch((err) =>
               console.error(
                 `[compute-runner-feed] tick failed error=${err instanceof Error ? err.name : "unknown"}`,
+              ),
+            ),
+        );
+      }
+      return;
+    }
+    // The products that went straight into the public store (ADR 0175, amendment of 2026-12-26): keyed, verified
+    // where they are and stored, on their own invocation (production's DIRECT_STORE_CRON, every 15 minutes), whose
+    // memory, CPU and allowances the 30-minute tick could not share. It returns here, before the daily section.
+    // PRODUCTION-ONLY, and not in staging's triggers or DEV_CRON_ALLOWLIST: it writes to and deletes from the public
+    // bucket. It also refuses outside exact production on its own, and does nothing, not even a read of D1, unless
+    // the owner's COMPUTE_DERIVATIVES_CRON is exactly "1". Its bounds are in services/compute-direct-pass.ts. It makes
+    // no DOI and sends no mail. One line, only when it did something.
+    if (event.cron === DIRECT_STORE_CRON) {
+      if (isExactProduction(env)) {
+        ctx.waitUntil(
+          beat("compute-direct-store", () =>
+            runComputeDirectStoringCron(env, new Date(event.scheduledTime)),
+          )
+            .then((r) => {
+              const log = r ? derivativesLogLine(r, "direct") : null;
+              if (log?.level === "error") console.error(log.line);
+              else if (log) console.log(log.line);
+            })
+            .catch((err) =>
+              console.error(
+                "[compute-direct-store] pass failed:",
+                err instanceof Error ? err.name : typeof err,
               ),
             ),
         );

@@ -50,6 +50,7 @@ const BRANCH_TICKS: Readonly<Record<string, WorkerTick>> = {
   HELD_IMPORT_SWEEP_CRON: "import-release",
   RUNNER_FEED_CRON: "runner-feed",
   AVAILABILITY_REPORT_SWEEP_CRON: "availability-report",
+  DIRECT_STORE_CRON: "direct-store",
   AUTO_IMPORT_CRON: "30m",
 };
 /** The tick of everything outside a branch. */
