@@ -83,10 +83,13 @@ import {
   sweepComputeCancellations,
 } from "./services/compute-advance";
 import {
+  DirectPassFailed,
   derivativesLogLine,
   runComputeDerivativesCron,
   runComputeDerivativesTickCron,
+  runComputeDirectStoringCron,
 } from "./services/compute-derivatives";
+import { DIRECT_STORE_CRON } from "./services/compute-direct-pass";
 import { holdReaperLogLine, reapExpiredHolds } from "./services/compute-hold-reaper";
 import {
   pipelineDispatchLogLine,
@@ -107,6 +110,7 @@ import { fetchAndSyncDataPapers } from "./services/data-papers-sync";
 import { drainEmbeddingDirty, embedsNonPublic } from "./services/dataset-search";
 import { DEV_EPHEMERAL_BAND_END, DEV_EPHEMERAL_BAND_START } from "./services/datasetId";
 import { deleteDatasetCascade } from "./services/deletion";
+import { runDirectStoreAgeCron } from "./services/direct-store-age";
 import { reconcileReservedVersionDois } from "./services/doi-reconcile";
 import {
   getAdminEmailsForCategory,
@@ -1189,6 +1193,35 @@ const workerHandlers = recordHandlerFailures({
       }
       return;
     }
+    // The products that went straight into the public store (ADR 0175, amendment of 2026-12-26): keyed, verified
+    // where they are and stored, on their own invocation (production's DIRECT_STORE_CRON, every 15 minutes), because
+    // the 30-minute tick has no CPU time or allowances to spare for it. It returns here, before the daily section.
+    // PRODUCTION-ONLY, and not in staging's triggers or DEV_CRON_ALLOWLIST: it writes to and deletes from the public
+    // bucket. It also refuses outside exact production on its own, and does nothing, not even a read of D1, unless
+    // the owner's COMPUTE_DERIVATIVES_CRON is exactly "1". Its bounds are in services/compute-direct-pass.ts. It makes
+    // no DOI and sends no mail. One line, only when it did something. A pass that could not look at its work rejects,
+    // so its heartbeat says so, and the line of what it did all the same comes first.
+    if (event.cron === DIRECT_STORE_CRON) {
+      if (isExactProduction(env)) {
+        ctx.waitUntil(
+          beat("compute-direct-store", () =>
+            runComputeDirectStoringCron(env, new Date(event.scheduledTime)),
+          )
+            .then((r) => {
+              const log = r ? derivativesLogLine(r, "direct") : null;
+              if (log?.level === "error") console.error(log.line);
+              else if (log) console.log(log.line);
+            })
+            .catch((err) => {
+              const done =
+                err instanceof DirectPassFailed && derivativesLogLine(err.result, "direct");
+              if (done) console.error(done.line);
+              console.error("[compute-direct-store] pass failed:", errorDetail(err));
+            }),
+        );
+      }
+      return;
+    }
     // #1041 (epic #1044): drain datasets whose per-file availability report is stale, on its own
     // invocation (production's AVAILABILITY_REPORT_SWEEP_CRON) since #3300: its manifest read and
     // report write are the heaviest of the daily jobs, and in the shared 03:00 invocation they
@@ -1921,6 +1954,14 @@ const workerHandlers = recordHandlerFailures({
               err instanceof Error ? err.name : typeof err,
             ),
           ),
+      );
+      // The products that went direct and have waited 3 days or more to be stored (ADR 0175): one D1 read and at most
+      // one line, and a failed heartbeat of its own at 7 days while the owner's storing switch is on. Apart from the
+      // storing passes, so it says what they miss. PRODUCTION-ONLY, and it writes nothing.
+      ctx.waitUntil(
+        beat("direct-store-age", () => runDirectStoreAgeCron(env)).catch((err) =>
+          console.error("[direct-store-age] failed:", errorDetail(err)),
+        ),
       );
       // #969 (epic #967 Phase 2): reclassify falsely-complete imports, retry
       // incomplete/failed/quarantined ones, and blocklist + report ones whose

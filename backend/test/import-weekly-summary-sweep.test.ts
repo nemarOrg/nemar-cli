@@ -22,6 +22,7 @@ import { join } from "node:path";
 import { weeklyAttention } from "../../shared/contract/weekly-attention";
 import { NEUROBAGEL_STORE_CHECK } from "../src/services/anonymity-sweep";
 import { AVAILABILITY_REPORT_SWEEP_CRON } from "../src/services/availability-report";
+import { DIRECT_STORE_CRON } from "../src/services/compute-direct-pass";
 import { RUNNER_FEED_CRON } from "../src/services/compute-pipeline-runner-queue";
 import type { GitHubIssue } from "../src/services/github/issues";
 import { HEARTBEAT_REGISTRY } from "../src/services/heartbeat-registry";
@@ -1922,6 +1923,8 @@ describe("the weekly reliability ledger", () => {
     seedTick(db, RUNNER_FEED_CRON, "2026-11-29 05:40:00", 5, 12);
     // So does the availability report sweep (#3300).
     seedTick(db, AVAILABILITY_REPORT_SWEEP_CRON, "2026-11-29 03:50:00", 7, 14);
+    // And the direct store pass (ADR 0175).
+    seedTick(db, DIRECT_STORE_CRON, "2026-11-29 03:57:00", 3, 3);
 
     const report = await reportLedger(db);
     const body = report.renderedBody ?? "";
@@ -1949,6 +1952,9 @@ describe("the weekly reliability ledger", () => {
     );
     expect(weeklySectionOf(body, "D1 statements per tick")).toContain(
       `| \`${AVAILABILITY_REPORT_SWEEP_CRON}\` | 1 | 7 | 7 | 14 | 14 | 0 | 0 |`,
+    );
+    expect(weeklySectionOf(body, "D1 statements per tick")).toContain(
+      `| \`${DIRECT_STORE_CRON}\` | 1 | 3 | 3 | 3 | 3 | 0 | 0 |`,
     );
     expect(body).not.toContain("some D1 tick measurements could not be determined");
     expect(weeklySectionOf(body, "Credentials")).toContain("| Expiring | 1 |");

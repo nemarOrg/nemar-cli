@@ -13,6 +13,9 @@
  *    "1000 (Workers Paid) / 50 (Free)", and "a `db.batch()` call counts as a single query against it, not one
  *    query per statement". That page does not itself say whether a batch is one subrequest or several: not
  *    stated by Cloudflare.
+ *    Read again 2026-12-26, that row says "10,000 by default, configurable up to 10 million (Workers Paid) /
+ *    1,000 (Free)". The constant below stays at the older, lower figure, so what fits it fits both; raising it is a
+ *    decision of its own.
  *  - Where the old figure came from: the Workers page also has a row "Subrequests to internal services",
  *    1,000 on Free and "Matches configured limit (default 10,000)" on Paid. A comment that took 1,000 for
  *    this Worker's subrequest allowance read the Free column or the D1 query row; on Paid both subrequest
@@ -132,8 +135,9 @@
  *   look at moved datasets                 6, and more only for a dataset where something is wrong; one S3
  *                                          request for each 1,000 folders of the bucket once a dataset moved, and
  *                                          50 to GitHub (computed, `services/migration-entry.ts`)
+ *   age of the direct store                1 (`services/direct-store-age.ts`)
  *
- * Sum of the stated worst cases (computed, not measured): 673 + 300 + 125 + 108 + 105 + 41 + 61 + 6 = 1,419, before
+ * Sum of the stated worst cases (computed, not measured): 673 + 300 + 125 + 108 + 105 + 41 + 61 + 6 + 1 = 1,420, before
  * the extra tries, against D1_QUERIES_PER_INVOCATION (1,000). As on the
  * 30-minute tick, the stated bounds do not show the daily tick inside the D1 allowance; the measured
  * 740 calls is the evidence that it has fitted, and the untagged-merge sweep's share is new to it.
@@ -162,6 +166,22 @@
  * in workerd) under the isolate's 128 MB; every manifest read and list page has a 30 s timeout
  * (SCHEDULED_VERSION_READ_TIMEOUT_MS). After its candidates it runs one summary backfill pass, at most
  * AVAILABILITY_SUMMARY_PASS_D1_MAX (101) D1 queries. The candidates' own D1 statements are unstated.
+ *
+ * THE DIRECT STORE PASS'S OWN INVOCATION. `runComputeDirectStoringCron` (`services/compute-derivatives.ts`, ADR 0175,
+ * amendment of 2026-12-26) runs on DIRECT_STORE_CRON (`12,27,42,57 * * * *`), production only, in a branch of
+ * `scheduled()` that returns before any other job starts, and reads nothing unless `COMPUTE_DERIVATIVES_CRON` is
+ * exactly "1". Its worst case, computed by `directPassWorstCase()` in `services/compute-direct-pass.ts` and pinned by a
+ * test, in subrequests and the D1 queries among them:
+ *
+ *   part                                   most    subrequests   D1
+ *   the pass's own queries                 7                 7    7
+ *   stamps keyed                           10              170   60
+ *   rows worked on                         20              260   80
+ *   requests for files and listings        4,200         4,200    0
+ *   requests sent again                    300             300    0
+ *   groups of files, one write each        40               40   40
+ *   stored checkpoints resolved            30               60   60
+ *                                                        5,037  247
  *
  * A PUBLICATION'S PROMOTION. One `/approve` call of a staged dataset copies for about 20 seconds or 2,000
  * requests to S3 (`COPY_LIMITS` in `services/promotion-copy.ts`, a fifth of SUBREQUESTS_PER_INVOCATION,

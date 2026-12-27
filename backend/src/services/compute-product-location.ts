@@ -588,6 +588,23 @@ export function derivativeRecordsRef(row: LocatedDerivative, path: string): Stor
   return { store: "records", key: `${derivativeRecordsPrefix(locationFieldsOf(row))}${path}` };
 }
 
+/** What ends the key of a direct job's kept product list, after its folder's name. */
+export const PRODUCT_LIST_SUFFIX = ".product.json";
+
+/**
+ * Where a direct job's product list is kept from keying to storing (ADR 0175, `compute-product-list.ts`):
+ * `derivative-records/{dataset}/{folder}.product.json`, beside the folder's records prefix and never in it, because
+ * that prefix must list exactly the product's files. A copied row throws.
+ */
+export function productListRef(row: LocatedDerivative): StoreRef {
+  return { store: "records", key: productListKeyOf(derivativeRecordsPrefixOf(row)) };
+}
+
+/** The key of the list kept beside a records prefix (`derivative-records/{dataset}/{folder}/`). */
+export function productListKeyOf(recordsPrefix: string): string {
+  return `${recordsPrefix.slice(0, -1)}${PRODUCT_LIST_SUFFIX}`;
+}
+
 /** The public prefix of a row stored direct (`{dataset}/nemar-derivatives/{folder}/`). A copied row throws. */
 export function derivativePublicPrefixOf(row: LocatedDerivative): string {
   if (row.location !== null) throw new RangeError("a copied row has no public prefix");
@@ -609,7 +626,7 @@ export type StoreHash =
 /** The bytes one ranged read of an R2 object takes when it is hashed. */
 export const HASH_CHUNK_BYTES = 16 * 1024 * 1024;
 
-/** The most one checked read may take in all, in request limits: five minutes, so 64 MiB passes at 0.25 MB a second. */
+/** The most one checked read may take in all, in request limits: five minutes, so 128 MiB passes at 0.45 MB a second. */
 const CHECKED_READ_LIMITS = 5;
 
 /**
@@ -643,9 +660,13 @@ function readLimit(limits?: number): { signal: AbortSignal; arrived(): void; end
  * tests use, and a ranged read is the same bytes; the records bucket holds only a job's small runner file). A
  * refusal other than an absence throws, and so does a signed GET from which nothing arrives for
  * `DERIVATIVE_REQUEST_TIMEOUT_MS`: the limit is on the wait for the next bytes and not on the whole read, because the
- * file may be a gigabyte.
+ * file may be a gigabyte. `arrived` is told of the bytes of each piece as it comes, a read that fails included.
  */
-export async function hashStoreObject(env: StoreEnv, ref: StoreRef): Promise<StoreHash> {
+export async function hashStoreObject(
+  env: StoreEnv,
+  ref: StoreRef,
+  arrived: (bytes: number) => void = () => undefined,
+): Promise<StoreHash> {
   if (ref.store !== "public") {
     const bucket = storeBucket(env, ref.store);
     if (bucket === null) return { kind: "later" };
@@ -659,6 +680,7 @@ export async function hashStoreObject(env: StoreEnv, ref: StoreRef): Promise<Sto
       if (part === null) return { kind: "absent" };
       const bytes = new Uint8Array(await part.arrayBuffer());
       size += bytes.byteLength;
+      arrived(bytes.byteLength);
       hash.update(bytes);
     }
     return { kind: "ok", size, sha256: hash.digest("hex") };
@@ -685,6 +707,7 @@ export async function hashStoreObject(env: StoreEnv, ref: StoreRef): Promise<Sto
         if (done) break;
         limit.arrived();
         size += value.byteLength;
+        arrived(value.byteLength);
         hash.update(value);
       }
     }
@@ -708,16 +731,17 @@ export type PublicTextRead =
 
 /**
  * Read one public `.json` or `.tsv` file once, hashing its bytes and checking them for a runner fact as they stream
- * (`runnerFactCheck`): never the whole file in memory, unless it is a small one. The read is abandoned when nothing
+ * (`runnerFactCheck`): never the whole file in memory. The read is abandoned when nothing
  * arrives for `DERIVATIVE_REQUEST_TIMEOUT_MS`, or once it has taken `CHECKED_READ_LIMITS` times that in all.
  * A refusal other than an absence, a body cut short of the length S3 stated (the runtime's own error), and a read
  * that is abandoned throw: nothing is known of the file, and the caller tries again. A body of another size than
- * expected is not read to its end.
+ * expected is not read to its end. `arrived` is told of the bytes of each piece as it comes.
  */
 export async function checkPublicText(
   env: StoreEnv,
   ref: StoreRef,
   expected: { size: number; sha256: string },
+  arrived: (bytes: number) => void = () => undefined,
 ): Promise<PublicTextRead> {
   if (ref.store !== "public" || !/\.(json|tsv)$/.test(ref.key)) {
     throw new RangeError("not a public text file");
@@ -745,7 +769,7 @@ export async function checkPublicText(
       return { kind: "mismatch" };
     }
     const hash = createHash("sha256");
-    const check = runnerFactCheck(ref.key, expected.size);
+    const check = runnerFactCheck(ref.key);
     let size = 0;
     if (response.body !== null) {
       const reader = response.body.getReader();
@@ -754,6 +778,7 @@ export async function checkPublicText(
         if (done) break;
         limit.arrived();
         size += value.byteLength;
+        arrived(value.byteLength);
         if (size > expected.size) {
           await reader.cancel().catch(() => undefined);
           return { kind: "mismatch" };

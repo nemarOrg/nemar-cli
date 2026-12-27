@@ -769,6 +769,21 @@ describe("what is refused, and changes nothing", () => {
       { step: "refused", code: "runner_facts_public", job_id: d.jobId },
     ]);
   });
+
+  test("public text the check cannot read is refused as a runner fact is, before anything is written (MUTATION: refuse facts only)", async () => {
+    seams.NEMAR_SEPARATED_RECIPES = [{ recipe: "nemar-floor", recipe_version: CHECKED_VERSION }];
+    for (const text of ['{"a":1,"a":2}', '{"a":1']) {
+      const d = await legacy({
+        recordings: 1,
+        recipeVersion: CHECKED_VERSION,
+        extra: [["aa_first.json", enc(text)]],
+      });
+      const answer = await relocate(d.env, d.key);
+      expect([answer.status, answer.body.code]).toEqual([409, "runner_facts_public"]);
+      expect(answer.body).toMatchObject({ deleted: 0, done: true });
+      expect(await keysUnder(pub(), d.publicPrefix)).toEqual([]);
+    }
+  });
 });
 
 describe("the guarded switch and the promotion guard", () => {

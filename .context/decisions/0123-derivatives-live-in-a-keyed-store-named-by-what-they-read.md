@@ -273,4 +273,5 @@ At about 7 files a recording and 50 objects a tick, the older backlog alone is a
 
 **What stays.**
 The bounds of a pass are unchanged, and so is what they allow, 50 files a tick: the order is read inside the two statements that already select the work, so a pass makes no further D1 query or subrequest.
+The 50 files a tick hold for copied products only: a product that went direct is stored by a pass of its own, and the tick takes none (ADR 0175, amendment of 2026-12-26).
 No key, row, class or migration changes.

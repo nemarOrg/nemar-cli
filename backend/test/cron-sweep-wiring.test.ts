@@ -53,6 +53,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { AUTO_IMPORT_CRON } from "../src/services/auto-import";
 import { AVAILABILITY_REPORT_SWEEP_CRON } from "../src/services/availability-report";
+import { DIRECT_STORE_CRON } from "../src/services/compute-direct-pass";
 import { RUNNER_FEED_CRON } from "../src/services/compute-pipeline-runner-queue";
 import { HELD_IMPORT_SWEEP_CRON } from "../src/services/import-release";
 import { MESH_SYNC_CRON } from "../src/services/mesh/cron";
@@ -226,11 +227,15 @@ const SWEEP_WIRING: Record<
   // private bucket, so it is production-only, absent from DEV_CRON_ALLOWLIST and self-fenced to exact
   // production; with the bucket unbound it does nothing, and it reads no switch.
   runComputeDerivativesCron: "prod-only",
+  runDirectStoreAgeCron: "prod-only",
   // Card C2 of the floor-then-ICA plan (#2584, ADR 0148 decision 9): the derivative store's storing tick, a
   // smaller keying-and-copy pass every 30 minutes so a large product is stored in hours. It copies into and
   // deletes from the same private bucket, so it rides the 30-minute tick's production guard, is absent from
   // DEV_CRON_ALLOWLIST and is self-fenced to exact production.
   runComputeDerivativesTickCron: "tick-prod-only",
+  // ADR 0175, amendment of 2026-12-26: the direct pass, in an invocation of its own. It writes to and deletes from
+  // the public bucket, so it is production-only there, absent from DEV_CRON_ALLOWLIST and self-fenced.
+  runComputeDirectStoringCron: "own-cron-prod-only",
   sweepBlockedBidsValidationRequests: "all-envs",
   // The MeSH mirror's sync: its download and parse run in an invocation of their own
   // (production's "20 5 * * *"), not in the daily or 30-minute tick, whose subrequest budgets
@@ -289,6 +294,7 @@ const OWN_CRON_BRANCH: Record<string, { constant: string; guard: string }> = {
   runMeshSyncCron: { constant: "MESH_SYNC_CRON", guard: "!isNonProductionEnv" },
   sweepHeldImports: { constant: "HELD_IMPORT_SWEEP_CRON", guard: "!isNonProductionEnv" },
   runComputeRunnerFeedCron: { constant: "RUNNER_FEED_CRON", guard: "isExactProduction" },
+  runComputeDirectStoringCron: { constant: "DIRECT_STORE_CRON", guard: "isExactProduction" },
   runAvailabilityReportSweepCron: {
     constant: "AVAILABILITY_REPORT_SWEEP_CRON",
     guard: "!isNonProductionEnv",
@@ -301,6 +307,7 @@ const OWN_CRON_VALUE: Record<string, string> = {
   HELD_IMPORT_SWEEP_CRON,
   RUNNER_FEED_CRON,
   AVAILABILITY_REPORT_SWEEP_CRON,
+  DIRECT_STORE_CRON,
 };
 
 /** The committed triggers: production's `[triggers]` and staging's `[env.dev.triggers]`. */
@@ -1067,6 +1074,8 @@ describe("runCollaboratorReconcile is wired production-only, on the daily tick",
       RUNNER_FEED_CRON,
       // Dedicated production availability report sweep (#3300).
       AVAILABILITY_REPORT_SWEEP_CRON,
+      // Dedicated production direct pass (ADR 0175).
+      DIRECT_STORE_CRON,
     ]);
     expect(WRANGLER.env?.dev?.triggers?.crons).toEqual(["0 4 * * *"]);
   });

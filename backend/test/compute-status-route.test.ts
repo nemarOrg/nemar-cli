@@ -40,6 +40,19 @@ import { type TapisStandin, startTapisStandin } from "./helpers/tapis-standin";
 const handle = makeComputeApp();
 
 /** The tenant ceiling of a database with no policy and no job: the default, and nothing occupied. */
+/** The derivative store with the owner's switch off and nothing in it. */
+const NOTHING_WAITS = {
+  storing: false,
+  unkeyed: 0,
+  copying: 0,
+  oldest_days: null,
+  oldest_dataset: null,
+  oldest_stamp: null,
+  ineligible: 0,
+  superseded: 0,
+  copied: 0,
+  lost: 0,
+};
 const NO_TENANT = {
   ceiling: 20,
   occupied: 0,
@@ -179,6 +192,7 @@ describe("an unconfigured Worker", () => {
       runtime_image: { set: false, valid: false, digest: null },
       prerequisites: NO_PREREQUISITES,
       reconciliation: { paused: true },
+      derivative_store: NOTHING_WAITS,
       attention: {
         access_reports_failed: 0,
         cancel_pending_failed: 0,
@@ -236,6 +250,7 @@ describe("an unconfigured Worker", () => {
         runtime_image: { set: false, valid: false, digest: null },
         prerequisites: NO_PREREQUISITES,
         reconciliation: { paused: true },
+        derivative_store: NOTHING_WAITS,
         attention: {
           access_reports_failed: 0,
           cancel_pending_failed: 0,

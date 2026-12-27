@@ -521,6 +521,30 @@ export const ComputeStatusResponseSchema = z
      */
     reconciliation: z.object({ paused: z.boolean() }).passthrough().optional(),
     /**
+     * Whether the crons store derivatives here now (production, `COMPUTE_DERIVATIVES_CRON` exactly "1" and no
+     * maintenance mode), and the finished products that have waited 3 days or more: those that went direct and should be
+     * stored (`unkeyed` with no row yet, `copying` with one, `oldest_days` the longest wait and the dataset and stamp
+     * that have it), and apart those that raise no alarm, `ineligible` (the dataset does not
+     * qualify), `superseded` (another version of the recipe is current) and `copied` (the product did not go direct).
+     * `lost`: the products of every kind that ended in the last 30 days because their results had expired.
+     * Optional so a CLI that reads an older Worker still parses its answer.
+     */
+    derivative_store: z
+      .object({
+        storing: z.boolean(),
+        unkeyed: z.number(),
+        copying: z.number(),
+        oldest_days: z.number().nullable(),
+        oldest_dataset: z.string().nullable(),
+        oldest_stamp: z.number().nullable(),
+        ineligible: z.number(),
+        superseded: z.number(),
+        copied: z.number(),
+        lost: z.number(),
+      })
+      .passthrough()
+      .optional(),
+    /**
      * Counts of things that need a person to look, by fixed word. Each value today is a count and zero
      * means nothing waits; the value is not narrowed, so a key the Worker adds in another shape (open,
      * like every response here) does not break a released CLI, which prints only the positive counts.
@@ -1908,6 +1932,12 @@ export const DerivativeSyncResponseSchema = z
     datasets_purging: z.number().optional(),
     /** Object versions, delete markers and records objects of deleted datasets purged this pass (card D8). */
     objects_purged: z.number().optional(),
+    /** What a direct pass took (`pass: "direct"`): absent from any other, and from an older Worker. */
+    elapsed_ms: z.number().optional(),
+    requests: z.number().optional(),
+    retries: z.number().optional(),
+    read_bytes: z.number().optional(),
+    text_bytes: z.number().optional(),
   })
   .passthrough();
 
