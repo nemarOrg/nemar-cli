@@ -28,9 +28,9 @@ import {
 } from "./compute-product-location.js";
 
 /**
- * The most a list may take. A pass holds it, parsed, beside the files it checks: about ten times its size, and at the
- * row's end twice more as descriptions. The largest of the datasets sized on 2026-12-15 needs 4.7 MiB (3,522
- * recordings). A job whose list would be larger does not go direct (`decideProduct` in `compute-outputs.ts`).
+ * The most a list may take. A pass holds it, parsed, beside the files it checks, and at the row's end two descriptions
+ * made from it: a local `workerd` grew by about 7 times its size while files were checked, and by 16 at the end. The
+ * largest of the datasets sized on 2026-12-15 needs 4.7 MiB (3,522 recordings). A job whose list would be larger does not go direct (`decideProduct` in `compute-outputs.ts`).
  */
 export const PRODUCT_LIST_MAX_BYTES = 8 * 1024 * 1024;
 

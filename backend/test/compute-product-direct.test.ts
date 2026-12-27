@@ -3333,7 +3333,7 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
     expect((await rowOf(env, job.stampId))?.state).toBe("stored");
   }, 30_000);
 
-  test("a row that has no room to be listed keeps its place too (MUTATION: count the turn)", async () => {
+  test("a row that has no room to be listed keeps its place too, and one that was worked on does not (MUTATION: count the first turn; give every turn back)", async () => {
     const env = envOf();
     const first = await checkedJob(env, texts(4));
     await checkedJob(env, texts(4));
@@ -3346,6 +3346,24 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
       { state: "copying", copied: 0, waited: 1 },
       { state: "stored", copied: first.files.size, waited: 0 },
     ] as never);
+    // A turn that verified something is one, though files are left.
+    await sync(env, { max_objects: 3 });
+    const next = await env.DB.prepare(
+      "SELECT copied, last_attempt_at IS NULL AS waited FROM compute_derivatives WHERE state = 'copying'",
+    ).first();
+    expect(next).toEqual({ copied: 2, waited: 0 } as never);
+  }, 30_000);
+
+  test("the private runner file is read, and counted, as the public ones are (MUTATION: count none of it)", async () => {
+    const env = envOf();
+    const { job, files } = await checkedJob(env, texts(2));
+    let passes = 0;
+    while ((await rowOf(env, job.stampId))?.state !== "stored" && passes <= files.size) {
+      await syncDerivatives(env, { maxHashBytes: 1 });
+      passes++;
+    }
+    // With one byte to read, each file takes a pass of its own.
+    expect(passes).toBe(files.size);
   }, 30_000);
 
   test("a file whose digest its HEAD names is not read, and takes nothing of what a pass may read (MUTATION: count every file)", async () => {

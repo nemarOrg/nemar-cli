@@ -72,8 +72,9 @@ export const DIRECT_CHECK_MAX_BYTES = 128 * 1024 * 1024;
 
 /**
  * The public text one pass checks at most, all its rows together: one file of the largest size, so never two over half
- * of it. The check is what a pass spends its CPU on: 128 MiB take about 1.2 s as files are, and 2.2 s as the costliest
- * found, in a local `workerd`. The design counts five times that on Cloudflare, where a pass has 30 s.
+ * of it. The check is what a pass spends its CPU on. In a local `workerd`, a 128 MiB file takes about 1.0 s as files are
+ * and 1.9 s as the costliest found; text in small files, which the contract's own check reads whole, up to 45 ms a MiB,
+ * so 0.4 s for the most that 150 of them hold. The design counts five times that on Cloudflare, where a pass has 30 s.
  */
 export const DIRECT_CHECK_BYTES_PER_PASS = DIRECT_CHECK_MAX_BYTES;
 
