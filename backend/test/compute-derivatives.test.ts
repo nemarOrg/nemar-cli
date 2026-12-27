@@ -4190,6 +4190,11 @@ describe("the storing tick (card C2, ADR 0148 decision 9)", () => {
     expect(ran).toMatchObject({ available: true, created: 1, copied: 5, stored: 1 });
     const line = derivativesLogLine(ran as NonNullable<typeof ran>, "tick")?.line;
     expect(line).toContain("[compute-derivatives] pass=tick ");
+    // Only the daily pass counts the stamps that wait for their addresses (MUTATION: print it for any pass).
+    expect(line).not.toContain("awaiting_addresses");
+    expect(derivativesLogLine(ran as NonNullable<typeof ran>, "daily")?.line).toContain(
+      " awaiting_addresses=0 verified=",
+    );
     expect(line).toContain("stored=1");
   });
 
