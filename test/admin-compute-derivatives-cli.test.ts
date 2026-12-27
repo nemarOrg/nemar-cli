@@ -496,7 +496,13 @@ describe("promote", () => {
     expect(compute.stdout.replace(/\s+/g, " ")).toContain("derivative store");
     expect(compute.stdout).toContain("derivatives");
     const sync = await runCli("admin", ["sync", "--help"]);
-    expect(sync.stdout.replace(/\s+/g, " ")).toContain("at most 150");
+    expect(sync.stdout.replace(/\s+/g, " ")).toContain(
+      "1 to 150 (without it 100, and 4,000 with --direct)",
+    );
+    const more = await runCli("admin", ["sync", "--help-all"]);
+    expect(more.stdout.replace(/\s+/g, " ")).toContain(
+      "a number from 1 to 150. Without it 100, and with --direct 4,000.",
+    );
   });
 
   test("a derivative still under d/<key>/ is refused legacy_location, and show says its layout (MUTATION: drop the guard)", async () => {

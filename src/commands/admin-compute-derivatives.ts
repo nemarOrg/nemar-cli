@@ -238,7 +238,8 @@ With --direct it runs the direct pass instead, the one production runs every 15 
 uploaded straight into the public store, up to 4,000 files, 20 products and 10 new ones, no expiry and no deletion of
 anything but a product that fails. It also prints how long the pass took and what it read.
 
-  --max-objects <n>  objects copied or checked at most (default 100, at most 150); deleting has a bound of its own
+  --max-objects <n>  objects copied or checked at most, a number from 1 to 150. Without it 100, and with --direct
+                     4,000. Deleting has a bound of its own.
   --dataset <id>     key and store only this dataset; repeat for more (at most 50). Expiry, cleanup, the
                      orphan sweep and the deleted-dataset purge stay global.
 
@@ -460,7 +461,10 @@ interface SyncOptions {
 derivativesCommand
   .command("sync")
   .description("Run one bounded pass of the store")
-  .option("--max-objects <n>", "Objects copied at most (default 100, at most 150)")
+  .option(
+    "--max-objects <n>",
+    "Objects copied or checked at most, 1 to 150 (without it 100, and 4,000 with --direct)",
+  )
   .option(
     "--dataset <id>",
     "Key and store only this dataset (repeatable, at most 50)",
