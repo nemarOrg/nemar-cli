@@ -2018,7 +2018,9 @@ interface StampScan {
 export const DIRECT_SCAN_AUDIT_ACTION = "compute.derivative.direct_scan";
 const DIRECT_SCAN_ROW_SQL = `resource_type = 'compute_derivative' AND resource_id = 'direct-scan'
    AND action = '${DIRECT_SCAN_AUDIT_ACTION}'`;
-const READ_DIRECT_SCAN_SQL = `SELECT CAST(json_extract(details, '$.after') AS INTEGER) AS after FROM audit_log
+/** The place, NULL when the row does not hold one: a damaged row is no place, and the scan that ends removes it. */
+const READ_DIRECT_SCAN_SQL = `SELECT CASE WHEN json_valid(details) THEN
+   CASE json_type(details, '$.after') WHEN 'integer' THEN json_extract(details, '$.after') END END AS after FROM audit_log
  WHERE ${DIRECT_SCAN_ROW_SQL} ORDER BY id DESC LIMIT 1`;
 
 /** Leave the scan at `after` for the next pass, or, with null, end it. */
@@ -2958,10 +2960,12 @@ export async function syncDerivatives(
   // A scan of every direct stamp under way goes on, whatever the pass was asked for; one of named datasets is its own.
   const sweeps = direct && datasets === null;
   let place: number | null = null;
+  let damaged = false;
   if (sweeps) {
     try {
-      place =
-        (await db.prepare(READ_DIRECT_SCAN_SQL).first<{ after: number | null }>())?.after ?? null;
+      const kept = await db.prepare(READ_DIRECT_SCAN_SQL).first<{ after: number | null }>();
+      place = kept?.after ?? null;
+      damaged = kept !== null && place === null;
     } catch (err) {
       console.error(`[compute-derivatives] scan_place_failed error=${errorName(err)}`);
       counts.errored++;
@@ -3032,7 +3036,7 @@ export async function syncDerivatives(
         budgets.spent,
       );
       const next = more ? (last ?? place) : null;
-      if (sweeps && !recent && next !== place) await keepDirectScan(db, next);
+      if (sweeps && !recent && (damaged || next !== place)) await keepDirectScan(db, next);
     } catch (err) {
       console.error(`[compute-derivatives] scan_failed error=${errorName(err)}`);
       counts.errored++;

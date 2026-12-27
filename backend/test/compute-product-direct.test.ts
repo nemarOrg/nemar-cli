@@ -3961,6 +3961,42 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
     expect(await directPass(env, FULL)).toMatchObject({ examined: 10, stored: 10 });
   }, 60_000);
 
+  test("a place that cannot be read is no place: the pass is no failure, and the row is replaced by the next full page or gone with the scan (MUTATION: read it unchecked; leave it when the scan ends)", async () => {
+    const places = async (env: Bindings) =>
+      (
+        await env.DB.prepare(
+          "SELECT details FROM audit_log WHERE action = 'compute.derivative.direct_scan'",
+        ).all<{ details: string | null }>()
+      ).results.map((row) => row.details);
+    const damaged = async (env: Bindings, details: string | null) => {
+      await sql(env, "DELETE FROM audit_log WHERE action = 'compute.derivative.direct_scan'");
+      await sql(
+        env,
+        `INSERT INTO audit_log (action, resource_type, resource_id, details)
+         VALUES ('compute.derivative.direct_scan', 'compute_derivative', 'direct-scan', ?1)`,
+        details,
+      );
+    };
+    const env = envOf();
+    for (const details of ['{"after":', "", null, "{}", "[]", '{"after":"x"}', '{"after":null}']) {
+      // A recent pass works as if there were no place, and a scan that finds less than a page deletes the row.
+      await checkedJob(env, []);
+      await damaged(env, details);
+      expect([details, (await directPass(env, RECENT)).stored]).toEqual([details, 1]);
+      await directPass(env, FULL);
+      expect([details, await places(env)]).toEqual([details, []]);
+    }
+    // One that finds a whole page puts its own place there.
+    for (let n = 0; n < 11; n++) await checkedJob(env, []);
+    await damaged(env, '{"after":');
+    expect((await directPass(env, FULL)).stored).toBe(10);
+    const kept = await places(env);
+    expect(kept).toHaveLength(1);
+    expect(JSON.parse(kept[0] as string)).toEqual({ after: expect.any(Number) });
+    expect((await directPass(env, RECENT)).stored).toBe(1);
+    expect(await places(env)).toEqual([]);
+  }, 60_000);
+
   test("a backlog older than the window is worked off a page every pass and not a page an hour, by a manual pass too (MUTATION: forget the place of a scan)", async () => {
     const env = envOf();
     for (let n = 0; n < 35; n++) await checkedJob(env, []);
