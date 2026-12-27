@@ -94,6 +94,9 @@ export interface DirectReads {
   /** Those of them that are checked for a runner fact too. */
   text: number;
   readonly textMax: number;
+  /** The requests for its files and listings, those sent again not among them (`retries` counts those). */
+  requests: number;
+  readonly requestsMax: number;
 }
 
 /** A file of the product: its path in the derivative, its size and its SHA-256, as the manifest says. */
@@ -131,10 +134,18 @@ const isChecked = (path: string, checked: boolean): boolean =>
   checked && isCheckedText(path) && !isPrivate(path);
 
 /**
+ * The requests a file takes at most, without any that is sent again: a signal's HEAD; the GET of public text that is
+ * checked; a HEAD and a read for any other file, of either bucket.
+ */
+const directRequestsOf = (path: string, checked: boolean): number =>
+  isSignalFile(path) || isChecked(path, checked) ? 1 : 2;
+
+/**
  * Where the group that starts at `start` ends (exclusive): at most `most` files and `DIRECT_GROUP_FILES`, and at most
  * `DIRECT_GROUP_READ_BYTES` to read, a larger file in a group of its own. A file that would take the pass over what it
- * may read (`reads`) waits for another pass, unless it is the first that is read. Every file but a signal is taken for
- * one that is read, because only its HEAD says that it need not be.
+ * may read (`reads`) waits for another pass, unless it is the first that is read, and so does one the pass has no
+ * requests left for. Every file but a signal is taken for one that is read, because only its HEAD says that it need
+ * not be.
  */
 export function directGroupEnd(
   files: readonly DirectFile[],
@@ -146,8 +157,11 @@ export function directGroupEnd(
   let end = start;
   let bytes = 0;
   let text = 0;
+  let requests = reads.requests;
   for (; end < files.length && end - start < Math.min(most, DIRECT_GROUP_FILES); end++) {
     const file = files[end] as DirectFile;
+    requests += directRequestsOf(file.path, checked);
+    if (requests > reads.requestsMax) break;
     const signal = isSignalFile(file.path);
     const size = signal ? 0 : file.size;
     const read = reads.bytes + bytes;
@@ -201,6 +215,7 @@ async function withTries<T>(
   { size, text }: { size: number; text: boolean } = { size: 0, text: false },
 ): Promise<T> {
   const cost = method === "records" ? 2 : 1;
+  reads.requests += cost;
   for (let attempt = 1; ; attempt++) {
     let lost = 0;
     try {

@@ -9,6 +9,8 @@
  *                            cleanup of ended rows, no keying and no copying)
  *   `runComputeDerivativesTickCron`  the storing tick: production only, a smaller keying-and-copy pass every 30
  *                            minutes, and only when `COMPUTE_DERIVATIVES_CRON` is exactly "1"
+ *   `runComputeDirectStoringCron`  the direct pass: production only, on a trigger of its own every 15 minutes, under
+ *                            the same switch; it alone, the daily pass and a manual sync store a product that went direct
  *   `promoteDerivative`      `canary` to `catalog` (an administrator), `catalog` to `published` (the owner only),
  *                            and every ancestor its `parent_key` chain names to at least that class
  *   `takedownDerivative`     the owner only: date one `canary` or `catalog` row now, so the next pass ends it
@@ -160,6 +162,17 @@ import {
   TABLE_READ_MAX_BYTES,
 } from "./compute-derivative-constants.js";
 import {
+  DIRECT_PASS_FILES,
+  DIRECT_PASS_GROUPS,
+  DIRECT_PASS_REQUESTS,
+  DIRECT_PASS_RETRIES,
+  DIRECT_PASS_ROWS,
+  DIRECT_PASS_STAMPS,
+  DIRECT_PASS_WORK_MS,
+  DIRECT_RECENT_HOURS,
+  isFullDirectPass,
+} from "./compute-direct-pass.js";
+import {
   DIRECT_CHECK_BYTES_PER_PASS,
   type DirectReads,
   directGroupEnd,
@@ -176,7 +189,11 @@ import {
   pipelineEligibleSql,
 } from "./compute-pipeline-eligibility.js";
 import { resolveDecidedStored } from "./compute-pipeline-progress.js";
-import { TUPLE_MISMATCH_WORD } from "./compute-pipeline.js";
+import {
+  PIPELINES_ACCOUNT_SQL,
+  PIPELINES_ACCOUNT_USERNAME,
+  TUPLE_MISMATCH_WORD,
+} from "./compute-pipeline.js";
 import {
   type KeptProduct,
   type ProductFile,
@@ -1149,6 +1166,15 @@ const SERVED_FIRST_SQL = (alias: string, direct: string): string =>
           FROM compute_policy p ORDER BY p.version DESC LIMIT 1))))
    THEN 0 ELSE 1 END`;
 
+/** That stamp `s` has no derivative, no skip and no row of its key that is still being cleaned (see below). */
+const UNDECIDED_STAMP_SQL = `NOT EXISTS (SELECT 1 FROM compute_derivatives d WHERE d.stamp_id = s.id)
+   AND s.derivative_skip IS NULL
+   AND NOT EXISTS (SELECT 1 FROM compute_derivatives w
+     WHERE w.dataset_id = s.dataset_id AND w.version = s.version AND w.recipe = s.recipe
+       AND w.input = s.input AND w.state IN ('failed', 'expired')
+       AND w.recipe_version = s.recipe_version AND w.engine = s.engine AND w.input_digest = s.input_digest
+       AND w.retention = 'canary' AND w.copied > 0 AND w.taken_down_at IS NULL)`;
+
 /**
  * The stamps to decide: succeeded, with a finished job, no derivative of their own and no skip decided on the
  * stamp, not waiting on the cleanup of a failed or expired canary row of their tuple and input digest (whose
@@ -1158,24 +1184,52 @@ const SERVED_FIRST_SQL = (alias: string, direct: string): string =>
  * not the stamp, so a stamp of the same tuple and digest with another serving index also waits, for the same
  * bound, which is accepted rather than a read of every candidate's specification. And whose dataset STILL passes the pipeline eligibility predicate (one that was unpublished, withdrawn,
  * made anonymous or tombstoned after its job finished is neither keyed nor copied), the current release and direct
- * products first ({@link SERVED_FIRST_SQL}), then oldest first. `?1` the most to read, `?2` the dataset filter.
+ * products first ({@link SERVED_FIRST_SQL}), then oldest first. `?1` the most to read, `?2` the dataset filter. With
+ * `copiedOnly`, the storing tick's, the stamps whose product went direct are left to the direct pass, and the stamps are
+ * read before their jobs (`CROSS JOIN`), so a job is read only for one that has no derivative.
  */
 const candidateStampsSql = (
   eligible: string,
+  copiedOnly = false,
 ): string => `SELECT s.id, s.dataset_id, s.version, s.recipe, s.recipe_version, s.engine,
        s.input, s.job_id, s.input_digest, j.spec_digest, j.image_digest, s.parent_key, s.product_signed_until
-  FROM compute_pipeline_stamps s JOIN compute_jobs j ON j.id = s.job_id
- WHERE s.state = 'succeeded' AND j.state = 'finished'
+  FROM compute_pipeline_stamps s ${copiedOnly ? "CROSS JOIN" : "JOIN"} compute_jobs j ON j.id = s.job_id
+ WHERE s.state = 'succeeded' AND j.state = 'finished'${copiedOnly ? " AND s.product_signed_until IS NULL" : ""}
    AND ${ADDRESSES_EXPIRED_SQL("s")} AND ${DATASET_FILTER_SQL("s", "?2")}
-   AND NOT EXISTS (SELECT 1 FROM compute_derivatives d WHERE d.stamp_id = s.id)
-   AND s.derivative_skip IS NULL
-   AND NOT EXISTS (SELECT 1 FROM compute_derivatives w
-     WHERE w.dataset_id = s.dataset_id AND w.version = s.version AND w.recipe = s.recipe
-       AND w.input = s.input AND w.state IN ('failed', 'expired')
-       AND w.recipe_version = s.recipe_version AND w.engine = s.engine AND w.input_digest = s.input_digest
-       AND w.retention = 'canary' AND w.copied > 0 AND w.taken_down_at IS NULL)
+   AND ${UNDECIDED_STAMP_SQL}
    AND EXISTS (SELECT 1 FROM datasets d WHERE d.dataset_id = s.dataset_id AND ${eligible})
  ORDER BY ${SERVED_FIRST_SQL("s", "s.product_signed_until IS NOT NULL")}, s.id ASC LIMIT ?1`;
+
+/**
+ * The stamps the direct pass decides: the candidates' own rule, those whose product went direct only, oldest first.
+ * `?1` the most to read, `?2` the dataset filter. With `recent`, only those of jobs that ended in the last
+ * `DIRECT_RECENT_HOURS` hours, from the index of the pipelines account's (`?3`) jobs with results, a direct job's
+ * always being such a job: the join is written in that order (`CROSS JOIN`) so that nothing reads the table of stamps.
+ * A runner's `ended_at` is an ISO time, whose `T` sorts after the space of one D1 wrote, so of the window's first day
+ * every such job is in: more than the window, never less.
+ */
+const directStampsSql = (
+  eligible: string,
+  recent: boolean,
+): string => `SELECT s.id, s.dataset_id, s.version, s.recipe,
+       s.recipe_version, s.engine, s.input, s.job_id, s.input_digest, j.spec_digest, j.image_digest, s.parent_key,
+       s.product_signed_until
+  FROM ${
+    recent
+      ? "compute_jobs j CROSS JOIN compute_pipeline_stamps s"
+      : "compute_pipeline_stamps s CROSS JOIN compute_jobs j"
+  }
+ WHERE s.job_id = j.id AND s.state = 'succeeded' AND j.state = 'finished' AND s.product_signed_until IS NOT NULL${
+   recent
+     ? `
+   AND j.account_id = (${PIPELINES_ACCOUNT_SQL.replace("?1", "?3")}) AND j.results_bytes IS NOT NULL
+   AND j.ended_at >= datetime('now', '-${DIRECT_RECENT_HOURS} hours')`
+     : ""
+ }
+   AND ${ADDRESSES_EXPIRED_SQL("s")} AND ${DATASET_FILTER_SQL("s", "?2")}
+   AND ${UNDECIDED_STAMP_SQL}
+   AND EXISTS (SELECT 1 FROM datasets d WHERE d.dataset_id = s.dataset_id AND ${eligible})
+ ORDER BY s.id ASC LIMIT ?1`;
 
 /** The production text of the scan; an environment gets its own through {@link derivativeSql}. */
 export const CANDIDATE_STAMPS_SQL = candidateStampsSql(PIPELINE_ELIGIBLE_SQL);
@@ -1339,6 +1393,15 @@ export const CLEAN_ROWS_SQL = `SELECT key, copied, dataset_id, version, recipe, 
   FROM compute_derivatives
  WHERE ${CLEANED_BY_ROWS_SQL("compute_derivatives")} ORDER BY created_at ASC, key ASC LIMIT ?1`;
 
+/** What a pass keys and stores: every product, those that went direct, or those that are copied. */
+export type DerivativeScope = "all" | "direct" | "copied";
+
+const ROWS_OF_SCOPE_SQL: Readonly<Record<DerivativeScope, string>> = {
+  all: "",
+  direct: "location IS NULL AND ",
+  copied: "location IS NOT NULL AND ",
+};
+
 /**
  * Rows still copying that nothing has dated (a dated row is expiring, not copying): the current release's and those
  * stored direct first ({@link SERVED_FIRST_SQL}), and among equals the row that was worked on longest ago first (a
@@ -1348,20 +1411,28 @@ export const CLEAN_ROWS_SQL = `SELECT key, copied, dataset_id, version, recipe, 
  * their address, a dataset can be public and still not `eligible` (the rule keying uses), and while the row is copying
  * the orphan sweep leaves its folder alone, so a runner fact in it would otherwise stay public with no end. Only the
  * storing waits: once every file is checked, the row is not taken again until its dataset qualifies.
+ * The storing tick takes the copied rows only (`scope` `copied`). The direct pass takes the direct ones only, the row
+ * that has waited longest first, a new row since it was made: a row whose next file did not fit in what a pass may
+ * read has given its turn back (`GIVE_TURN_BACK_SQL`), so it comes before every row that had one, and before the new.
  * `list_sha256` is the digest of the product list kept for the row's own job, NULL when none was: read only for the rows
  * taken, in the order they were taken.
  */
 const copyingRowsSql = (
   eligible: string,
+  scope: DerivativeScope = "all",
 ): string => `SELECT r.*, (SELECT json_extract(a.details, '$.sha256') FROM audit_log a
     WHERE a.resource_type = 'compute_derivative' AND a.resource_id = r.key
       AND a.action = '${PRODUCT_LIST_AUDIT_ACTION}' AND json_extract(a.details, '$.job_id') = r.job_id
     ORDER BY a.id DESC LIMIT 1) AS list_sha256
   FROM (SELECT ${DERIVATIVE_COLUMNS} FROM compute_derivatives
  WHERE state = 'copying' AND expires_at IS NULL AND ${DATASET_FILTER_SQL("compute_derivatives", "?2")}
-   AND (location IS NOT NULL OR copied < object_count OR ${ROW_DATASET_SQL(eligible)})
- ORDER BY ${SERVED_FIRST_SQL("compute_derivatives", "location IS NULL")},
-          last_attempt_at IS NOT NULL, last_attempt_at ASC, created_at ASC, key ASC LIMIT ?1) r`;
+   AND ${ROWS_OF_SCOPE_SQL[scope]}(location IS NOT NULL OR copied < object_count OR ${ROW_DATASET_SQL(eligible)})
+ ORDER BY ${
+   scope === "direct"
+     ? "COALESCE(last_attempt_at, created_at) ASC, key ASC"
+     : `${SERVED_FIRST_SQL("compute_derivatives", "location IS NULL")},
+          last_attempt_at IS NOT NULL, last_attempt_at ASC, created_at ASC, key ASC`
+ } LIMIT ?1) r`;
 
 /** The production text of the scan; an environment gets its own through {@link derivativeSql}. */
 export const COPYING_ROWS_SQL = copyingRowsSql(PIPELINE_ELIGIBLE_SQL);
@@ -1550,7 +1621,11 @@ export function derivativeSql(env: PipelineEnv) {
   const dated = !isExactProduction(env);
   return {
     candidates: candidateStampsSql(eligible),
+    copiedCandidates: candidateStampsSql(eligible, true),
+    directCandidates: directStampsSql(eligible, false),
+    recentDirectCandidates: directStampsSql(eligible, true),
     copying: copyingRowsSql(eligible),
+    copyingOf: (scope: DerivativeScope): string => copyingRowsSql(eligible, scope),
     insert: insertDerivativeSql(eligible),
     restore: restoreKeySql(eligible),
     promoteCatalog: promoteCatalogSql(eligible),
@@ -1621,8 +1696,17 @@ export interface DerivativeSyncCounts {
   objects_purged: number;
 }
 
+/** What a direct pass took: its time, the requests its files and listings were counted at, and the bytes it read. */
+export interface DirectPassWork {
+  elapsed_ms: number;
+  requests: number;
+  retries: number;
+  read_bytes: number;
+  text_bytes: number;
+}
+
 export type DerivativeSyncResult =
-  | ({ available: true } & DerivativeSyncCounts)
+  | ({ available: true; work?: DirectPassWork } & DerivativeSyncCounts)
   | { available: false };
 
 const emptyCounts = (): DerivativeSyncCounts => ({
@@ -1668,6 +1752,10 @@ interface Budgets {
   retries: Budget;
   /** What the pass has read of its direct rows' files, and the most it may, all rows together. */
   reads: DirectReads;
+  /** The groups of files the pass may still verify, each one write to D1. */
+  groups: Budget;
+  /** Whether the pass's working time is over: it then starts no stamp, row or group. */
+  spent: () => boolean;
   deletes: Budget;
   /**
    * What a row that fails during the pass cleans: every failed or expired row with objects left (`all`, the
@@ -1893,6 +1981,12 @@ const restorable = (row: HeldRow): boolean =>
   row.retention === "canary" &&
   row.taken_down_at === null;
 
+/** Which statement finds the stamps a pass decides, and whether the stamps that wait for their addresses are counted. */
+interface StampScan {
+  of: "candidates" | "copiedCandidates" | "directCandidates" | "recentDirectCandidates";
+  countsWaiting: boolean;
+}
+
 /**
  * Decide up to `limit` stamps (at most `DERIVATIVE_STAMPS_PER_CALL`), each in its own try so one bad one cannot
  * hold the rest.
@@ -1905,14 +1999,24 @@ async function keyNewStamps(
   limit: number,
   /** The sync's dataset filter as the statements bind it: NULL, or a JSON array of ids. */
   datasets: string | null,
+  scan: StampScan,
+  spent: () => boolean,
 ): Promise<void> {
   const sql = derivativeSql(env);
-  // A direct job whose addresses may still write is not read at all; it is counted (card D2 decision 6).
-  const waiting = await db.prepare(AWAITING_ADDRESSES_SQL).bind(datasets).first<{ n: number }>();
-  counts.awaiting_addresses = waiting?.n ?? 0;
-  const candidates = (await db.prepare(sql.candidates).bind(limit, datasets).all<CandidateStamp>())
-    .results;
+  // A direct job whose addresses may still write is not read at all; it is counted (card D2 decision 6), but not by a
+  // scheduled storing pass: the count reads every succeeded stamp and its job.
+  if (scan.countsWaiting) {
+    const waiting = await db.prepare(AWAITING_ADDRESSES_SQL).bind(datasets).first<{ n: number }>();
+    counts.awaiting_addresses = waiting?.n ?? 0;
+  }
+  const candidates = (
+    await (scan.of === "recentDirectCandidates"
+      ? db.prepare(sql[scan.of]).bind(limit, datasets, PIPELINES_ACCOUNT_USERNAME)
+      : db.prepare(sql[scan.of]).bind(limit, datasets)
+    ).all<CandidateStamp>()
+  ).results;
   for (const stamp of candidates) {
+    if (spent()) break;
     counts.examined++;
     try {
       const decision = await keyStamp(stores, db, stamp);
@@ -2520,10 +2624,15 @@ async function storeDirectRow(
     // need more than what is left waits for a pass where it comes first; one that needs more than a whole pass
     // takes the pass (at most one object unit over, since the largest product needs 50, the tick's budget).
     const units = directListingUnits(files.length);
-    if (budgets.copies.left <= units && budgets.copies.left < budgets.copiesFull) {
+    // Two requests for each 1,000 files, and one file's two: a row that starts verifies something.
+    const requests = 2 * Math.max(1, Math.ceil(files.length / 1000));
+    const { reads } = budgets;
+    const listable = reads.requests === 0 || reads.requests + requests + 2 <= reads.requestsMax;
+    if (!listable || (budgets.copies.left <= units && budgets.copies.left < budgets.copiesFull)) {
       return giveTurnBack(db, row);
     }
     budgets.copies.left -= Math.min(units, budgets.copies.left - 1);
+    reads.requests += requests;
     const listedPublic = await listStoreObjects(stores.env, "public", product.product_location);
     const listedRecords = await listStoreObjects(stores.env, "records", product.product_records);
     if (listedPublic === null || listedRecords === null) {
@@ -2547,12 +2656,18 @@ async function storeDirectRow(
   let progressed = false;
   const { retries, reads } = budgets;
   const verifying = { env: stores.env, row, files, checked, retries, reads };
-  while (copied < files.length && budgets.copies.left > 0) {
+  while (
+    copied < files.length &&
+    budgets.copies.left > 0 &&
+    budgets.groups.left > 0 &&
+    !budgets.spent()
+  ) {
     // A file that the pass has no bytes left for waits for one that has, where its row comes before others that read.
     const most = row.attempts > 0 && !progressed ? 1 : budgets.copies.left;
     const end = directGroupEnd(files, copied, most, reads, checked);
     if (end === copied) break;
     budgets.copies.left -= end - copied;
+    budgets.groups.left--;
     const verdict = await verifyDirectGroup(verifying, copied, end);
     if (verdict.kind === "facts") {
       return failRunnerFacts(stores, db, row, verdict.count, budgets, counts);
@@ -2644,6 +2759,18 @@ async function failRunnerFacts(
 }
 
 export interface DerivativeSyncOptions {
+  /**
+   * What the pass keys and stores (`all` by default). `direct` is the direct pass's: only products that went direct,
+   * within its own bounds (`compute-direct-pass.ts`), which are then the defaults and the most of the options below,
+   * and never any retention.
+   */
+  scope?: DerivativeScope;
+  /** With the scope `direct`: look at the stamps of recently ended jobs only. Default false, every stamp. */
+  recentStamps?: boolean;
+  /** Count the direct products that wait for their addresses to expire (`awaiting_addresses`), a scan. Default true. */
+  countWaiting?: boolean;
+  /** The groups of files verified at most, each one write to D1; the direct pass's. */
+  maxGroups?: number;
   /** Objects copied at most this call. Default 100, at most `DERIVATIVE_MAX_OBJECTS`. */
   maxObjects?: number;
   /** Keys deleted at most this call, a budget of its own. Default and most `DERIVATIVE_DELETE_KEYS_PER_CALL`. */
@@ -2716,15 +2843,23 @@ export async function syncDerivatives(
     throw new RangeError(`a filtered sync names 1 to ${DERIVATIVE_SYNC_DATASETS_MAX} datasets`);
   }
   const datasets = options.datasets === undefined ? null : JSON.stringify([...options.datasets]);
-  const copies = bounded(
-    options.maxObjects,
-    DERIVATIVE_DEFAULT_MAX_OBJECTS,
-    DERIVATIVE_MAX_OBJECTS,
-  );
+  const scope = options.scope ?? "all";
+  const direct = scope === "direct";
+  const copies = direct
+    ? bounded(options.maxObjects, DIRECT_PASS_FILES, DIRECT_PASS_FILES)
+    : bounded(options.maxObjects, DERIVATIVE_DEFAULT_MAX_OBJECTS, DERIVATIVE_MAX_OBJECTS);
+  const startedAt = Date.now();
+  const retries = direct ? DIRECT_PASS_RETRIES : copies;
   const budgets: Budgets = {
     copies: { left: copies },
     copiesFull: copies,
-    retries: { left: copies },
+    retries: { left: retries },
+    groups: {
+      left: direct
+        ? bounded(options.maxGroups, DIRECT_PASS_GROUPS, DIRECT_PASS_GROUPS)
+        : Number.POSITIVE_INFINITY,
+    },
+    spent: () => direct && Date.now() - startedAt >= DIRECT_PASS_WORK_MS,
     reads: {
       bytes: 0,
       bytesMax: bounded(
@@ -2734,6 +2869,9 @@ export async function syncDerivatives(
       ),
       text: 0,
       textMax: DIRECT_CHECK_BYTES_PER_PASS,
+      requests: 0,
+      // Any other pass is bounded by its objects, four subrequests each (`derivativeTickWorstCase`).
+      requestsMax: direct ? DIRECT_PASS_REQUESTS : Number.POSITIVE_INFINITY,
     },
     deletes: {
       left: bounded(
@@ -2742,21 +2880,25 @@ export async function syncDerivatives(
         DERIVATIVE_DELETE_KEYS_PER_CALL,
       ),
     },
-    cleanup: options.retention === false ? "own" : "all",
+    cleanup: direct || options.retention === false ? "own" : "all",
   };
   const db = env.DB;
   const counts = emptyCounts();
-  const maxStamps = bounded(
-    options.maxStamps,
-    DERIVATIVE_STAMPS_PER_CALL,
-    DERIVATIVE_STAMPS_PER_CALL,
-  );
-  const retention = options.retention !== false;
-  const maxRows = bounded(
-    options.maxRows,
-    DERIVATIVE_ROWS_PER_CLEANUP,
-    DERIVATIVE_ROWS_PER_CLEANUP,
-  );
+  const mostStamps = direct ? DIRECT_PASS_STAMPS : DERIVATIVE_STAMPS_PER_CALL;
+  const maxStamps = bounded(options.maxStamps, mostStamps, mostStamps);
+  const retention = !direct && options.retention !== false;
+  const mostRows = direct ? DIRECT_PASS_ROWS : DERIVATIVE_ROWS_PER_CLEANUP;
+  const maxRows = bounded(options.maxRows, mostRows, mostRows);
+  const scan: StampScan = {
+    of: direct
+      ? options.recentStamps === true
+        ? "recentDirectCandidates"
+        : "directCandidates"
+      : scope === "copied"
+        ? "copiedCandidates"
+        : "candidates",
+    countsWaiting: scope !== "copied" && options.countWaiting !== false,
+  };
 
   // 1. What is due goes: the date passes (or the dataset was deleted), the row stays. Deleting has a budget
   //    of its own, so a large expiry cannot take the copies' turn.
@@ -2798,7 +2940,7 @@ export async function syncDerivatives(
   // 2. The stamps that have no derivative are decided, and a keyable one gets its row.
   if (keying) {
     try {
-      await keyNewStamps(env, stores, db, counts, maxStamps, datasets);
+      await keyNewStamps(env, stores, db, counts, maxStamps, datasets, scan, budgets.spent);
     } catch (err) {
       console.error(`[compute-derivatives] scan_failed error=${errorName(err)}`);
       counts.errored++;
@@ -2810,10 +2952,11 @@ export async function syncDerivatives(
   if (keying) {
     try {
       const text = derivativeSql(env);
-      const rows = (await db.prepare(text.copying).bind(maxRows, datasets).all<CopyingRow>())
-        .results;
+      const rows = (
+        await db.prepare(text.copyingOf(scope)).bind(maxRows, datasets).all<CopyingRow>()
+      ).results;
       for (const row of rows) {
-        if (budgets.copies.left < 1) break;
+        if (budgets.copies.left < 1 || budgets.groups.left < 1 || budgets.spent()) break;
         try {
           // A row whose product went direct is verified where it is; any other is copied (card D2).
           if (row.location === null) {
@@ -2867,9 +3010,21 @@ export async function syncDerivatives(
   //    checkpoint resolved now, as many as this pass can have decided, so the grid, the coverage and a run's
   //    detail (which never sync) read the decision at once; the stamp sync resolves any left over. It never
   //    throws: a row that cannot be resolved is logged and counted by it.
-  const stored = await resolveDecidedStored(db, maxStamps + maxRows);
-  counts.errored += stored.errored;
-  return { available: true, ...counts };
+  //    A direct pass that decided nothing has none to resolve.
+  const unkeyable = Object.values(counts.derivative_unkeyable).reduce((a, b) => a + (b ?? 0), 0);
+  if (!direct || counts.stored + counts.failed + counts.duplicate + unkeyable > 0) {
+    const stored = await resolveDecidedStored(db, maxStamps + maxRows);
+    counts.errored += stored.errored;
+  }
+  if (!direct) return { available: true, ...counts };
+  const work = {
+    elapsed_ms: Date.now() - startedAt,
+    requests: budgets.reads.requests,
+    retries: retries - budgets.retries.left,
+    read_bytes: budgets.reads.bytes,
+    text_bytes: budgets.reads.text,
+  };
+  return { available: true, ...counts, work };
 }
 
 /**
@@ -2903,6 +3058,8 @@ export async function runComputeDerivativesCron(
  * else by itself, and the tick places it in the production block. It runs only when `COMPUTE_DERIVATIVES_CRON`
  * is exactly "1" (the owner's switch, ADR 0123 amendment 2026-12-10); off, it does nothing at all, since it
  * never did retention, and storing is done with `POST /admin/compute/derivatives/sync`. Null when it did not run.
+ * It takes the products that are copied, and no product that went direct: those are the direct pass's
+ * (`runComputeDirectStoringCron`; ADR 0175, amendment of 2026-12-26).
  */
 export async function runComputeDerivativesTickCron(
   env: Bindings,
@@ -2910,6 +3067,7 @@ export async function runComputeDerivativesTickCron(
   if (!isExactProduction(env)) return null;
   if (env.COMPUTE_DERIVATIVES_CRON !== "1") return null;
   const result = await syncDerivatives(env, {
+    scope: "copied",
     maxObjects: DERIVATIVE_TICK_MAX_OBJECTS,
     maxStamps: DERIVATIVE_TICK_STAMPS,
     maxRows: DERIVATIVE_TICK_ROWS,
@@ -2919,12 +3077,32 @@ export async function runComputeDerivativesTickCron(
 }
 
 /**
- * The one log line of a pass, only when something happened: which pass (`tick` or `daily`) and counts, never a
- * key or a path.
+ * The direct pass (ADR 0175, amendment of 2026-12-26): keys and stores the products that went direct, on
+ * `DIRECT_STORE_CRON` and in an invocation of its own, within the bounds of `compute-direct-pass.ts`. Like the storing
+ * tick it does no retention, refuses anywhere but in exact production by itself, and runs only when
+ * `COMPUTE_DERIVATIVES_CRON` is exactly "1": otherwise it reads and does nothing. Null when it did not run.
+ */
+export async function runComputeDirectStoringCron(
+  env: Bindings,
+  at: Date = new Date(),
+): Promise<DerivativeSyncResult | null> {
+  if (!isExactProduction(env)) return null;
+  if (env.COMPUTE_DERIVATIVES_CRON !== "1") return null;
+  const result = await syncDerivatives(env, {
+    scope: "direct",
+    recentStamps: !isFullDirectPass(at),
+    countWaiting: false,
+  });
+  return result.available ? result : null;
+}
+
+/**
+ * The one log line of a pass, only when something happened: which pass (`tick`, `daily` or `direct`) and counts, never
+ * a key or a path. The direct pass says what it took too, and not how many stamps wait: it does not count them.
  */
 export function derivativesLogLine(
   result: DerivativeSyncResult,
-  pass: "tick" | "daily",
+  pass: "tick" | "daily" | "direct",
 ): { level: "error" | "log"; line: string } | null {
   if (!result.available) return null;
   const unkeyable = Object.values(result.derivative_unkeyable).reduce((a, b) => a + (b ?? 0), 0);
@@ -2955,10 +3133,14 @@ export function derivativesLogLine(
       `[compute-derivatives] pass=${pass} examined=${result.examined} created=${result.created} restored=${result.restored} duplicate=${result.duplicate} ` +
       `unkeyable=${unkeyable} copied=${result.copied} stored=${result.stored} failed=${result.failed} ` +
       `expired=${result.expired} deleted=${result.deleted} later=${result.later} errored=${result.errored} ` +
-      `awaiting_addresses=${result.awaiting_addresses} verified=${result.verified} ` +
+      `${pass === "direct" ? "" : `awaiting_addresses=${result.awaiting_addresses} `}verified=${result.verified} ` +
       `orphans_deleted=${result.orphans_deleted} orphans_waiting=${result.orphans_waiting} ` +
       `orphans_overdue=${result.orphans_overdue} orphans_undecided=${result.orphans_undecided} ` +
-      `datasets_purging=${result.datasets_purging} objects_purged=${result.objects_purged}`,
+      `datasets_purging=${result.datasets_purging} objects_purged=${result.objects_purged}${
+        result.work === undefined
+          ? ""
+          : ` elapsed_ms=${result.work.elapsed_ms} requests=${result.work.requests} retries=${result.work.retries} read_bytes=${result.work.read_bytes} text_bytes=${result.work.text_bytes}`
+      }`,
   };
 }
 
