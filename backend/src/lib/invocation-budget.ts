@@ -173,14 +173,14 @@
  * test, in subrequests and the D1 queries among them:
  *
  *   part                                   most    subrequests   D1
- *   the scans                              4                 4    4
- *   stamps keyed                           10              130   40
- *   rows worked on                         20              220   60
+ *   the pass's own queries                 7                 7    7
+ *   stamps keyed                           10              170   60
+ *   rows worked on                         20              260   80
  *   requests for files and listings        4,200         4,200    0
  *   requests sent again                    300             300    0
  *   groups of files, one write each        40               40   40
- *   stored checkpoints resolved            30              150  150
- *                                                        5,044  294
+ *   stored checkpoints resolved            30               60   60
+ *                                                        5,037  247
  *
  * A PUBLICATION'S PROMOTION. One `/approve` call of a staged dataset copies for about 20 seconds or 2,000
  * requests to S3 (`COPY_LIMITS` in `services/promotion-copy.ts`, a fifth of SUBREQUESTS_PER_INVOCATION,
