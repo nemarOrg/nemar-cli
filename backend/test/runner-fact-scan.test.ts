@@ -313,6 +313,43 @@ describe("a JSON file", () => {
     expect(added()).toBe(20_000);
   });
 
+  test("names built to share a hash under every key do not share a slot (MUTATION: drop the shift after each byte)", () => {
+    // Two blocks of 128 characters, each U+0000 or U+0001, whose difference is the product of (1 - k^(2^i)) for i < 7
+    // as a polynomial in the key k: 2^32 divides it for every odd k, so a hash that is only that polynomial is the same
+    // for both. 1,400 names are made of eleven such blocks each.
+    const blocks: [string, string] = ["", ""];
+    const states: [number, number] = [1, 1];
+    for (let i = 0; i < 128; i++) {
+      const sign = (i.toString(2).split("1").length - 1) % 2 === 1 ? -1 : 1;
+      const one = states[0] === sign ? 0 : 1;
+      blocks[one] += "\u0001";
+      blocks[1 - one] += "\u0000";
+      states[one] = -states[one];
+    }
+    const names = new OpenNames();
+    names.open();
+    for (let n = 0; n < 1400; n++) {
+      let name = "";
+      for (let k = 0; k < 11; k++) name += blocks[(n >> k) & 1];
+      const bytes = encode(name);
+      names.startName();
+      names.read(bytes, 0, bytes.length);
+      expect(names.add(false)).toBe(true);
+    }
+    // How far each name lies past the slot its hash points at: the names a lookup of it goes through.
+    const { table, hashes, slots, count } = names as unknown as Record<string, Int32Array> & {
+      count: number;
+    };
+    const mask = (table as Int32Array).length - 1;
+    let past = 0;
+    for (let n = 0; n < count; n++) {
+      past += (Number(slots?.[n]) - (Number(hashes?.[n]) & mask)) & mask;
+    }
+    // By chance it is about 500, with the table a third to a half full; all on one slot it would be 979,300.
+    expect(count).toBe(1400);
+    expect(past).toBeLessThan(5_000);
+  });
+
   test("names are compared by their bytes: among 600,000 some share a hash, and none is repeated (MUTATION: compare the hashes alone)", () => {
     const scan = new RunnerFactScan("x.json", 2 ** 30);
     const names = Array.from({ length: 600_000 }, (_, i) => `"${Math.sin(i + 1)}":0`);

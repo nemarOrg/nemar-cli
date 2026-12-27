@@ -13,9 +13,14 @@
  *
  * THE LOOKUP. One hash table with linear probing holds the names of every open object. Names leave it in the reverse
  * of the order they came in, so a slot can simply be emptied: nothing that is left was placed past it. The hash is
- * keyed at random, because whoever writes a file could otherwise choose names that all fall on one slot. It takes the
- * object's depth in, or one name in each of many nested objects would do the same; and since every step of it is one to
- * one, equal bytes with equal hashes are names of one object.
+ * keyed at random, so that whoever writes a file cannot tell which names fall on one slot. The key alone does not do
+ * that: with nothing but the product by it for each byte, two blocks of 128 bytes had the same hash under every key
+ * (their difference is a polynomial in the key that a high power of two always divides), and names made of such blocks
+ * took a lookup through all of them. The shift after each product breaks that form. It is no proof against every choice
+ * of names, as a cryptographic hash would be: only the comparison of the bytes decides a verdict, never the hash, so
+ * names that do collide cost time and nothing else.
+ * It takes the object's depth in, or one name in each of many nested objects would do the same; and since every step of
+ * it is one to one, equal bytes with equal hashes are names of one object.
  */
 
 /** Names up to this many bytes are copied byte by byte: a view for each of millions of them would be garbage too. */
@@ -119,6 +124,7 @@ export class OpenNames {
     for (let i = start; i < end; i++) {
       const c = bytes[i] as number;
       hash = Math.imul(hash ^ c, factor);
+      hash ^= hash >>> 15;
       // One for each character, two past U+FFFF: every byte but those that continue one.
       if ((c & 0xc0) !== 0x80) length += c >= 0xf0 ? 2 : 1;
     }
