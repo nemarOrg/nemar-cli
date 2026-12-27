@@ -271,7 +271,9 @@ A run on staging, beside the API's own traffic, does so before the owner sets th
 A job of its own on the daily tick, `direct-store-age`, counts the finished products that went direct and have waited 3 days or more to be stored (`backend/src/services/direct-store-age.ts`).
 It logs an error when there is one, and it fails, which the heartbeat check reports, while the oldest has waited 7 days.
 A job's results are kept 30 days by default (ADR 0118 decision 7), so 23 are left to act.
-A product waits from the end of its job, or from the making of its row once it has one.
+A product waits from the end of its job, with a row or without one; a row that a later run started again has that run's age.
+An end that cannot be read, or that is more than an hour in the future, is replaced by the job's creation.
+The error names the oldest product by its dataset and its stamp, never by a path.
 
 **Why not inside the storing passes.**
 It reads the tables by its own rule, so it sees what the passes pass over: a finished job whose stamp was never resolved, a stamp held behind a cleanup, a row that makes no progress.
@@ -281,14 +283,28 @@ And the direct pass runs every 15 minutes, so a failure it reported for an old p
 Three kinds are counted apart:
 
 - products whose dataset does not qualify now, which nothing may store;
-- products of a superseded recipe version, when another version of the recipe is the policy's current release or canary candidate, because they are left to expire or to be replaced.
-  Until a run is made from a new release's image nothing is superseded by it, so a promotion alone never quiets the look;
+- products of a superseded recipe version, because they are left to expire or to be replaced.
+  A version is superseded once the release's own image has a run of the recipe, unless it is that run's version or the canary candidate's.
+  A candidate's run never decides it, and with no release nothing is superseded, so neither a canary nor a promotion alone quiets the look;
 - products that did not go direct, which the 30-minute tick copies at its own pace.
 
-**With the storing switch off** (`COMPUTE_DERIVATIVES_CRON` not exactly "1") the look logs what waits and does not fail, because the owner chose it.
-`nemar admin compute status` says that automatic storing is off, and shows the same counts at any time.
+**Where the crons do not store because somebody chose so** (`COMPUTE_DERIVATIVES_CRON` not exactly "1", maintenance mode, not production) the look does not fail.
+With the switch off it still logs what waits; in maintenance mode it is paused itself.
+`nemar admin compute status` says then that automatic storing is off, and shows the same counts at any time.
+
+**Silence can mean lost.**
+Once a job's results have expired, 30 days after its end by default, the next pass finds them gone and ends the stamp or the row, and the product no longer waits: the look falls silent though nothing was stored.
+So the status also counts the products of every kind that ended in that way in the last 30 days, as `lost`.
+Only a new run brings such a product back.
+
+**On the day the switch is turned on over a backlog** the next daily look fails at once if a product has waited 7 days, because it counts from the end of the job and not from the switch.
+That is right and needs no action by itself: the passes key 960 products a day, and the failure ends with the first daily look that finds none of 7 days.
+Watch `direct products waiting` in the status fall from day to day.
+If it does not fall, look at the product the line names and at the heartbeat of `compute-direct-store`.
+The same can be seen, more briefly, when a dataset with old products qualifies again.
 
 **On the day it was written** it would have reported nothing: the 239 finished runs that were not stored (ADR 0123, amendment of this date) were all to be copied, 202 of them of the superseded `1.0.0-b6` and 37 of the current `1.0.0-b7`.
+Those the owner lets expire will be counted as `lost`, up to 239, for 30 days after each ends.
 
 **Cost.**
-One D1 query a day, and one for each reading of the status: 5,001 rows on a local database of 3,000 stamps with nothing waiting, 12,305 with those 239, and 30,000 with 239 direct rows and as many copied ones waiting.
+One D1 query a day, and one for each reading of the status: 10,007 rows on a local database of 3,000 stamps with nothing waiting, half of them for the lost ones, and 17,208 with those 239.
