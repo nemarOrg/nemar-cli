@@ -14,7 +14,16 @@
  * the table accepts, as `compute-derivatives.test.ts` does); NEMAR's own logic is never stood in for.
  */
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  setSystemTime,
+  test,
+} from "bun:test";
 import { createHash } from "node:crypto";
 import { AwsClient } from "aws4fetch";
 import { Miniflare } from "miniflare";
@@ -27,6 +36,11 @@ import { DEFAULT_COMPUTE_POLICY } from "../../shared/contract/compute";
 import { COMPUTE_JOB_TOKEN_HEADER } from "../../shared/contract/compute-launch";
 import { RUNNER_LEASE_HEADER } from "../../shared/contract/compute-runner";
 import { inputDigestV2, inputDigestV3 } from "../../shared/contract/derivatives";
+import worker from "../src/index";
+import {
+  D1_QUERIES_PER_INVOCATION,
+  SUBREQUESTS_PER_INVOCATION,
+} from "../src/lib/invocation-budget";
 import {
   buildPublicAccessPolicy,
   withExactDerivativeCarveOuts,
@@ -40,14 +54,32 @@ import {
   DIRECT_UNREAD_SPACING_MINUTES,
   DIRECT_UNREAD_TURNS,
   type DerivativeRow,
+  type DerivativeSyncOptions,
   ORPHAN_DAYS,
   PRODUCT_LIST_AUDIT_ACTION,
   TOUCH_ROW_SQL,
+  derivativeSql,
   derivativeTickWorstCase,
   derivativeTickWorstCaseD1,
+  derivativesLogLine,
   getDerivative,
+  runComputeDerivativesCron,
+  runComputeDerivativesTickCron,
+  runComputeDirectStoringCron,
   syncDerivatives,
 } from "../src/services/compute-derivatives";
+import {
+  DIRECT_PASS_FILES,
+  DIRECT_PASS_GROUPS,
+  DIRECT_PASS_REQUESTS,
+  DIRECT_PASS_RETRIES,
+  DIRECT_PASS_ROWS,
+  DIRECT_PASS_STAMPS,
+  DIRECT_PASS_WORK_MS,
+  DIRECT_STORE_CRON,
+  directPassWorstCase,
+  isFullDirectPass,
+} from "../src/services/compute-direct-pass";
 import {
   DIRECT_CHECK_BYTES_PER_PASS,
   DIRECT_ONE_BY_ONE_BYTES,
@@ -56,7 +88,11 @@ import {
 } from "../src/services/compute-direct-verify";
 import { readInputStores } from "../src/services/compute-input-stores";
 import { CHECKSUM_RUNNER_VERSION } from "../src/services/compute-outputs";
-import { dispatchPipelineJob, syncPipelineStamps } from "../src/services/compute-pipeline";
+import {
+  PIPELINES_ACCOUNT_USERNAME,
+  dispatchPipelineJob,
+  syncPipelineStamps,
+} from "../src/services/compute-pipeline";
 import {
   PRODUCT_LIST_MAX_BYTES,
   productListFits,
@@ -2038,6 +2074,7 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
 
   afterEach(() => {
     globalThis.fetch = ORIGINAL_FETCH;
+    setSystemTime();
     limits.NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS = undefined;
   });
 
@@ -3424,6 +3461,496 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
       expect((await stateOf(env, job)).state).toBe("stored");
     }
   }, 60_000);
+
+  // --- The direct pass, its trigger and its bounds (ADR 0175, amendment of 2026-12-26) ---
+
+  /**
+   * The network of a production-shaped pass. The test endpoint of the public bucket is dropped there, so a request
+   * goes to the bucket's own host: here it is signed again for the stand-in, and any other host is refused.
+   */
+  let network: typeof fetch | null = null;
+  function productionNetwork(): void {
+    if (network !== null && globalThis.fetch === network) return;
+    const inner = globalThis.fetch;
+    const host = `${PUBLIC_BUCKET}.s3.auto.amazonaws.com`;
+    const signer = new AwsClient({
+      accessKeyId: standin.accessKeyId,
+      secretAccessKey: standin.secretAccessKey,
+      service: "s3",
+      region: "auto",
+    });
+    network = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const url = new URL(request.url);
+      if (url.hostname === "127.0.0.1") return inner(request);
+      if (url.hostname !== host) throw new Error(`a request to ${url.hostname} was refused`);
+      const headers = new Headers(request.headers);
+      for (const name of ["authorization", "x-amz-date", "host"]) headers.delete(name);
+      const signed = await signer.sign(
+        `${standin.url}/${PUBLIC_BUCKET}${url.pathname}${url.search}`,
+        {
+          method: request.method,
+          headers,
+          body: request.body === null ? undefined : await request.arrayBuffer(),
+          signal: request.signal,
+        },
+      );
+      return inner(signed);
+    }) as typeof fetch;
+    globalThis.fetch = network;
+  }
+
+  /** Exact production with the owner's switch on: where the direct pass runs. */
+  const PRODUCTION: Partial<Bindings> = {
+    ENVIRONMENT: "production",
+    COMPUTE_DERIVATIVES_CRON: "1",
+  };
+  /** A time whose pass looks at recent jobs only, and one whose pass looks at every stamp. */
+  const RECENT = new Date("2026-12-26T05:12:00Z");
+  const FULL = new Date("2026-12-26T04:12:00Z");
+  const directPass = async (env: Bindings, at = RECENT) => {
+    productionNetwork();
+    const r = await runComputeDirectStoringCron({ ...env, ...PRODUCTION }, at);
+    if (!r?.available) throw new Error("the direct pass did not run");
+    return r;
+  };
+  const states = async (env: Bindings) =>
+    (
+      await env.DB.prepare(
+        "SELECT stamp_id, state, copied, location IS NULL AS direct FROM compute_derivatives ORDER BY stamp_id",
+      ).all<{ stamp_id: number; state: string; copied: number; direct: number }>()
+    ).results;
+
+  test("the direct pass runs in exact production with the switch at 1 and nowhere else, and then reads nothing at all (MUTATION: drop either fence)", async () => {
+    const env = envOf();
+    await checkedJob(env, texts(2));
+    const untouched = new Proxy({} as D1Database & R2Bucket, {
+      get() {
+        throw new Error("a binding was used");
+      },
+    });
+    for (const over of [
+      { ENVIRONMENT: "development" },
+      { ENVIRONMENT: "staging" },
+      { ENVIRONMENT: undefined },
+      { COMPUTE_DERIVATIVES_CRON: undefined },
+      { COMPUTE_DERIVATIVES_CRON: "true" },
+      { COMPUTE_DERIVATIVES_CRON: "1 " },
+    ] as Partial<Bindings>[]) {
+      const dark = {
+        ...env,
+        ...PRODUCTION,
+        ...over,
+        DB: untouched,
+        COMPUTE_RESULTS: untouched,
+        COMPUTE_RECORDS: untouched,
+      } as Bindings;
+      expect([over, await runComputeDirectStoringCron(dark, FULL)]).toEqual([over, null]);
+    }
+    expect(await states(env)).toEqual([]);
+  });
+
+  test("the trigger runs the direct pass and nothing else, and reports it (MUTATION: fall through to the daily jobs)", async () => {
+    const env = envOf();
+    const { job } = await checkedJob(env, texts(2));
+    productionNetwork();
+    const work: Promise<unknown>[] = [];
+    await worker.scheduled(
+      { cron: DIRECT_STORE_CRON, scheduledTime: RECENT.getTime() } as ScheduledEvent,
+      { ...env, ...PRODUCTION },
+      { waitUntil: (p: Promise<unknown>) => work.push(p) } as unknown as ExecutionContext,
+    );
+    await Promise.all(work);
+    expect((await rowOf(env, job.stampId))?.state).toBe("stored");
+    const beats = await env.DB.prepare(
+      "SELECT job_id, last_outcome FROM job_heartbeats ORDER BY job_id",
+    ).all();
+    expect(beats.results).toEqual([
+      { job_id: "compute-direct-store", last_outcome: "ok" },
+      { job_id: "tick-direct-store", last_outcome: "ok" },
+    ] as never);
+  }, 30_000);
+
+  test("the direct pass takes only products that went direct, the 30-minute tick only copied ones, and a manual sync both (MUTATION: drop the scope from either scan)", async () => {
+    productionNetwork();
+    const world = async () => {
+      const env = envOf();
+      const direct = await checkedJob(env, texts(2));
+      const copied = await runJob(envOf(OFF), { wait: true });
+      return { env, direct: direct.job.stampId, copied: copied.job.stampId };
+    };
+    const kinds = async (w: Awaited<ReturnType<typeof world>>) => {
+      const all = await states(w.env);
+      const of = (stamp: number) => all.find((row) => row.stamp_id === stamp)?.state ?? null;
+      return [of(w.direct), of(w.copied)];
+    };
+    const one = await world();
+    await directPass(one.env, FULL);
+    expect(await kinds(one)).toEqual(["stored", null]);
+    await runComputeDerivativesTickCron({ ...one.env, ...PRODUCTION });
+    expect(await kinds(one)).toEqual(["stored", "stored"]);
+
+    const other = await world();
+    await runComputeDerivativesTickCron({ ...other.env, ...PRODUCTION });
+    expect(await kinds(other)).toEqual([null, "stored"]);
+    // A direct row that is copying is left alone too, by the tick.
+    await sync(other.env, { max_objects: 3 });
+    const before = await states(other.env);
+    expect(before.find((row) => row.stamp_id === other.direct)?.state).toBe("copying");
+    await runComputeDerivativesTickCron({ ...other.env, ...PRODUCTION });
+    expect(await states(other.env)).toEqual(before);
+
+    // And a copied row that is copying, by the direct pass.
+    const third = await world();
+    await syncDerivatives(third.env, { scope: "copied", maxObjects: 3 });
+    expect(await kinds(third)).toEqual([null, "copying"]);
+    const copiedRow = async () =>
+      (await states(third.env)).find((row) => row.stamp_id === third.copied);
+    const left = await copiedRow();
+    await directPass(third.env, FULL);
+    expect(await copiedRow()).toEqual(left);
+    expect(await kinds(third)).toEqual(["stored", "copying"]);
+
+    const both = await world();
+    await sync(both.env);
+    expect(await kinds(both)).toEqual(["stored", "stored"]);
+    const daily = await world();
+    await runComputeDerivativesCron({ ...daily.env, ...PRODUCTION });
+    expect(await kinds(daily)).toEqual(["stored", "stored"]);
+  }, 60_000);
+
+  test("no stamp is missed: every four hours a pass looks at all of them, and the passes between find at least the jobs of the last hours (MUTATION: drop the full pass; narrow either scan)", async () => {
+    // The trigger's 96 passes of a day: six look at every stamp, four hours apart.
+    const [minutes] = DIRECT_STORE_CRON.split(" ") as [string];
+    const passes = Array.from({ length: 24 }, (_, hour) =>
+      minutes.split(",").map((minute) => new Date(Date.UTC(2026, 11, 26, hour, Number(minute)))),
+    ).flat();
+    expect(passes).toHaveLength(96);
+    expect(passes.filter(isFullDirectPass).map((at) => at.getUTCHours())).toEqual([
+      0, 4, 8, 12, 16, 20,
+    ]);
+
+    // What each scan finds of the same stamps, in every state a stamp can wait in.
+    const env = envOf();
+    const minutesAgo = (n: number) => `datetime('now', '-${n} minutes')`;
+    const iso = (n: number) => `strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-${n} minutes')`;
+    const cases: [name: string, change: string[], full: boolean, recent: boolean][] = [
+      ["ended just now", [], true, true],
+      ["ended five hours ago", [`j.ended_at = ${minutesAgo(300)}`], true, true],
+      ["ended five hours ago by a runner's clock", [`j.ended_at = ${iso(300)}`], true, true],
+      ["ended long ago", [`j.ended_at = ${minutesAgo(14 * 1440)}`], true, false],
+      ["ended long ago by a runner's clock", [`j.ended_at = ${iso(14 * 1440)}`], true, false],
+      ["addresses not expired", [`s.product_signed_until = ${minutesAgo(-30)}`], false, false],
+      ["addresses expired late", [`s.product_signed_until = ${minutesAgo(16)}`], true, true],
+      ["in the margin", [`s.product_signed_until = ${minutesAgo(14)}`], false, false],
+      ["results claimed by another account", ["j.account_id = NULL"], true, false],
+      ["dataset not eligible", ["d.modalities = 'ieeg'"], false, false],
+      [
+        "skipped",
+        ["s.derivative_skip = 'duplicate_key', derivative_skip_at = datetime('now')"],
+        false,
+        false,
+      ],
+      ["job not finished", ["j.state = 'failed', failure_code = 'timeout'"], false, false],
+      ["stamp not succeeded", ["s.state = 'failed', refusal_code = 'job_cancelled'"], false, false],
+      ["copied, not direct", ["s.product_signed_until = NULL"], false, false],
+    ];
+    const tables = {
+      j: ["compute_jobs", "id = ?1"],
+      s: ["compute_pipeline_stamps", "job_id = ?1"],
+      d: [
+        "datasets",
+        "dataset_id = (SELECT dataset_id FROM compute_pipeline_stamps WHERE job_id = ?1)",
+      ],
+    } as const;
+    const expected = { full: [] as number[], recent: [] as number[] };
+    for (const [, change, full, recent] of cases) {
+      const { job } = await checkedJob(env, []);
+      for (const set of change) {
+        const [table, where] = tables[set[0] as keyof typeof tables];
+        await sql(env, `UPDATE ${table} SET ${set.slice(2)} WHERE ${where}`, job.jobId);
+      }
+      if (full) expected.full.push(job.stampId);
+      if (recent) expected.recent.push(job.stampId);
+    }
+    const text = derivativeSql(env);
+    const found = async (query: string, ...binds: unknown[]) =>
+      (
+        await env.DB.prepare(query)
+          .bind(100, null, ...binds)
+          .all<{ id: number; product_signed_until: string | null }>()
+      ).results;
+    const every = await found(text.directCandidates);
+    expect(every.map((s) => s.id)).toEqual(expected.full);
+    // The full scan is the rule every other pass uses, for what went direct.
+    const ruled = (await found(text.candidates)).filter((s) => s.product_signed_until !== null);
+    expect(ruled.map((s) => s.id).sort((a, b) => a - b)).toEqual(expected.full);
+    const recent = await found(text.recentDirectCandidates, PIPELINES_ACCOUNT_USERNAME);
+    expect(recent.map((s) => s.id)).toEqual(expected.recent);
+  }, 60_000);
+
+  test("a stamp the recent passes no longer see is stored by the next full one: held behind a cleanup, its dataset back, ended long ago (MUTATION: look at recent jobs only)", async () => {
+    const env = envOf();
+    const wrong = (path: string, bytes: Uint8Array) =>
+      path.endsWith("t001.json") ? enc('{"i":9}') : bytes;
+    const old = async (job: Job) =>
+      sql(
+        env,
+        "UPDATE compute_jobs SET ended_at = datetime('now', '-3 days') WHERE id = ?1",
+        job.jobId,
+      );
+    const long = await checkedJob(env, texts(2));
+    await old(long.job);
+    const away = await checkedJob(env, texts(2));
+    await sql(env, "UPDATE datasets SET visibility = 'private' WHERE dataset_id = ?1", away.job.id);
+    // A run whose key a failed row still holds, with objects that are not cleaned yet; then its rerun.
+    const failed = await checkedJob(env, texts(2), wrong);
+    expect((await directPass(env)).failed).toBe(1);
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET copied = 5 WHERE stamp_id = ?1",
+      failed.job.stampId,
+    );
+    const rerun = await runJob(env, {
+      id: failed.job.id,
+      rerun: true,
+      recipeVersion: CHECKED_VERSION,
+      runnerFile: "{}",
+      extra: texts(2),
+    });
+    expect(await directPass(env, FULL)).toMatchObject({ created: 1, restored: 0, stored: 1 });
+    expect((await rowOf(env, long.job.stampId))?.state).toBe("stored");
+    // The cleanup is done and the dataset is public again, days later.
+    await sql(
+      env,
+      "UPDATE compute_derivatives SET copied = 0 WHERE stamp_id = ?1",
+      failed.job.stampId,
+    );
+    await sql(env, "UPDATE datasets SET visibility = 'public' WHERE dataset_id = ?1", away.job.id);
+    await old(away.job);
+    await old(rerun.job);
+    expect(await directPass(env)).toMatchObject({ examined: 0, stored: 0 });
+    expect(await directPass(env, FULL)).toMatchObject({ created: 1, restored: 1, stored: 2 });
+    expect((await rowOf(env, away.job.stampId))?.state).toBe("stored");
+    expect((await rowOf(env, rerun.job.stampId))?.state).toBe("stored");
+  }, 60_000);
+
+  test("the row that has waited longest comes first, one given its turn back before every newer one (MUTATION: rows never worked on first)", async () => {
+    const env = envOf();
+    const made: number[] = [];
+    for (const [created, last] of [
+      [5, null],
+      [90, 10],
+      [120, 60],
+      [40, null],
+    ] as const) {
+      const { job } = await checkedJob(env, texts(2));
+      await sync(env, { max_objects: 3 });
+      await sql(
+        env,
+        `UPDATE compute_derivatives SET created_at = datetime('now', '-${created} minutes'), last_attempt_at = ${
+          last === null ? "NULL" : `datetime('now', '-${last} minutes')`
+        } WHERE stamp_id = ?1`,
+        job.stampId,
+      );
+      made.push(job.stampId);
+    }
+    const rows = await env.DB.prepare(derivativeSql(env).copyingOf("direct"))
+      .bind(10, null)
+      .all<{ stamp_id: number }>();
+    expect(rows.results.map((row) => made.indexOf(row.stamp_id))).toEqual([2, 3, 1, 0]);
+  }, 30_000);
+
+  /** A direct pass with every subrequest and D1 query of it counted. */
+  async function measuredPass(env: Bindings, options: DerivativeSyncOptions = {}) {
+    const counts = { all: 0, d1: 0 };
+    const counting = <T extends object>(real: T, names: string[], d1 = false): T =>
+      new Proxy(real, {
+        get(target, name) {
+          const value = Reflect.get(target, name, target);
+          if (typeof value !== "function") return value;
+          return (...args: unknown[]) => {
+            if (names.includes(String(name))) {
+              counts.all++;
+              if (d1) counts.d1++;
+            }
+            return value.apply(target, args);
+          };
+        },
+      });
+    const buckets = ["head", "get", "put", "list", "delete"];
+    const before = standin.log.length;
+    const r = await syncDerivatives(
+      {
+        ...env,
+        DB: counting(env.DB, ["prepare"], true),
+        COMPUTE_RESULTS: counting(env.COMPUTE_RESULTS as R2Bucket, buckets),
+        COMPUTE_RECORDS: counting(env.COMPUTE_RECORDS as R2Bucket, buckets),
+        COMPUTE_DERIVATIVES: counting(env.COMPUTE_DERIVATIVES as R2Bucket, buckets),
+      },
+      { scope: "direct", ...options },
+    );
+    if (!r.available) throw new Error("the store is dark");
+    const all = counts.all + standin.log.length - before;
+    const worst = directPassWorstCase();
+    expect([all <= worst.subrequests, counts.d1 <= worst.d1]).toEqual([true, true]);
+    return { ...r, all, d1: counts.d1 };
+  }
+
+  test("a direct pass is counted at 5,044 subrequests and 294 D1 queries at most, inside its limits and an invocation's (MUTATION: raise a bound)", () => {
+    const worst = directPassWorstCase();
+    expect(worst).toEqual({ subrequests: 5_044, d1: 294 });
+    expect(worst.subrequests).toBeLessThanOrEqual(5_100);
+    expect(worst.d1).toBeLessThanOrEqual(300);
+    expect(worst.subrequests).toBeLessThan(SUBREQUESTS_PER_INVOCATION);
+    expect(worst.d1).toBeLessThan(D1_QUERIES_PER_INVOCATION);
+    expect([
+      DIRECT_PASS_FILES,
+      DIRECT_PASS_ROWS,
+      DIRECT_PASS_STAMPS,
+      DIRECT_PASS_REQUESTS,
+      DIRECT_PASS_RETRIES,
+      DIRECT_PASS_GROUPS,
+      DIRECT_PASS_WORK_MS,
+    ]).toEqual([4_000, 20, 10, 4_200, 300, 40, 150_000]);
+  });
+
+  test("a pass with nothing to do asks D1 twice and nothing else, one with work stays inside its counts (MUTATION: count the waiting stamps; resolve checkpoints every time)", async () => {
+    const env = envOf();
+    const options = { recentStamps: true, countWaiting: false };
+    expect(await measuredPass(env, options)).toMatchObject({ all: 2, d1: 2, examined: 0 });
+    for (let n = 0; n < 12; n++) await checkedJob(env, texts(3));
+    const first = await measuredPass(env, options);
+    expect([first.created, first.stored, first.errored]).toEqual([10, 10, 0]);
+    const second = await measuredPass(env, options);
+    expect([second.created, second.stored]).toEqual([2, 2]);
+    expect(await measuredPass(env, options)).toMatchObject({ all: 2, d1: 2 });
+  }, 60_000);
+
+  test("a product of more than 4,000 files is verified in groups over two passes, each inside its counts, its failed requests sent again within the allowance (MUTATION: drop the bound on files; take retries from nowhere)", async () => {
+    const env = envOf();
+    const { job, files } = await checkedJob(env, texts(4_100));
+    for (let i = 0; i < 40; i++) {
+      const name = `t${String(i * 90).padStart(3, "0")}.json`;
+      standin.failWith({ op: "GetObject", keyIncludes: name, status: 503 });
+    }
+    const flight = watchingRequests(0);
+    const first = await measuredPass(env);
+    globalThis.fetch = ORIGINAL_FETCH;
+    expect(flight.most).toBeLessThanOrEqual(5);
+    const units = Math.ceil((2 * Math.ceil(files.size / 1000)) / 4);
+    expect([first.verified, first.stored, first.errored]).toEqual([
+      DIRECT_PASS_FILES - units,
+      0,
+      0,
+    ]);
+    expect(first.work?.retries).toBeGreaterThan(30);
+    // The files' own requests: one each, two for the binary and the runner file, and two listings
+    // of each 1,000.
+    expect(first.work?.requests).toBe(first.verified + 2 + 2 * Math.ceil(files.size / 1000));
+    expect((await measuredPass(env)).stored).toBe(1);
+    expect(await stateOf(env, job)).toMatchObject({ state: "stored", copied: files.size });
+  }, 120_000);
+
+  test("a pass stops at its requests, its groups and its time, and goes on from there in the next (MUTATION: drop any of the three)", async () => {
+    // Files that take two requests each: no digest is signed, so each is asked for and read.
+    const env = envOf();
+    const extra = Array.from(
+      { length: 2_200 },
+      (_, i) => [`b${String(i).padStart(4, "0")}.bin`, enc(`${i}`)] as [string, Uint8Array],
+    );
+    const { job, files } = await runJob(env, { extra });
+    standin.log.length = 0;
+    const r = await measuredPass(env);
+    expect(r.work?.requests).toBeLessThanOrEqual(DIRECT_PASS_REQUESTS);
+    expect([r.verified, r.stored, r.errored]).toEqual([
+      (DIRECT_PASS_REQUESTS - 2 * Math.ceil(files.size / 1000)) / 2,
+      0,
+      0,
+    ]);
+    expect((await measuredPass(env)).stored).toBe(1);
+    expect((await rowOf(env, job.stampId))?.state).toBe("stored");
+
+    for (const bound of ["groups", "time"]) {
+      const jobs = [await checkedJob(env, texts(2)), await checkedJob(env, texts(2))];
+      const now = Date.now();
+      // One file of the first row takes the pass's whole working time.
+      if (bound === "time") {
+        watchingRequests(0, (key) => {
+          if (key.endsWith("t001.json")) setSystemTime(new Date(now + DIRECT_PASS_WORK_MS));
+        });
+      }
+      const some = await measuredPass(env, bound === "groups" ? { maxGroups: 1 } : {});
+      globalThis.fetch = ORIGINAL_FETCH;
+      setSystemTime();
+      expect([bound, some.created, some.stored]).toEqual([bound, 2, 1]);
+      await measuredPass(env);
+      const done = await Promise.all(jobs.map((j) => rowOf(env, j.job.stampId)));
+      expect(done.map((row) => row?.state)).toEqual(["stored", "stored"]);
+    }
+  }, 120_000);
+
+  test("two passes at once make one row, count each file once and store the product once (MUTATION: advance without the count that was read)", async () => {
+    const env = envOf();
+    const { job, files } = await checkedJob(env, texts(600));
+    watchingRequests(1);
+    const both = await Promise.all([directPass(env), directPass(env), sync(env)]);
+    globalThis.fetch = ORIGINAL_FETCH;
+    expect(both.map((r) => r.errored)).toEqual([0, 0, 0]);
+    expect(both.reduce((sum, r) => sum + (r.created ?? 0), 0)).toBe(1);
+    for (let pass = 0; pass < 4; pass++) await directPass(env);
+    expect(await states(env)).toEqual([
+      { stamp_id: job.stampId, state: "stored", copied: files.size, direct: 1 },
+    ]);
+  }, 60_000);
+
+  test("a dataset that stops being eligible after its product was keyed is not stored by the pass, and is once it qualifies again (MUTATION: drop the rule from the store)", async () => {
+    const env = envOf();
+    const { job, files } = await checkedJob(env, texts(4));
+    expect((await directPass({ ...env })).stored).toBe(1);
+    const other = await checkedJob(env, texts(4));
+    await syncDerivatives(env, { scope: "direct", maxObjects: 3 });
+    await sql(
+      env,
+      "UPDATE datasets SET visibility = 'private' WHERE dataset_id = ?1",
+      other.job.id,
+    );
+    for (let pass = 0; pass < 2; pass++) expect((await directPass(env, FULL)).stored).toBe(0);
+    expect(await stateOf(env, other.job)).toMatchObject({ state: "copying", copied: files.size });
+    await sql(env, "UPDATE datasets SET visibility = 'public' WHERE dataset_id = ?1", other.job.id);
+    expect((await directPass(env)).stored).toBe(1);
+    expect((await rowOf(env, job.stampId))?.state).toBe("stored");
+  }, 30_000);
+
+  test("a manual direct pass answers what it took and never expires or sweeps; the log says it without a count it did not make (MUTATION: run the plain sync)", async () => {
+    const env = envOf();
+    const { files } = await checkedJob(env, texts(3));
+    const copied = await runJob(envOf(OFF), { wait: true });
+    const r = (await sync(env, { pass: "direct" })) as Record<string, number>;
+    expect(r).toMatchObject({ stored: 1, verified: files.size, retries: 0, expired: 0 });
+    expect(r.text_bytes).toBeGreaterThan(0);
+    expect(r.read_bytes).toBeGreaterThan(r.text_bytes as number);
+    expect(r.requests).toBe(files.size + 2 + 2);
+    expect(r.elapsed_ms).toBeGreaterThanOrEqual(0);
+    expect(await rowOf(env, copied.job.stampId)).toBeNull();
+    const plain = (await sync(env)) as Record<string, number>;
+    expect(plain.elapsed_ms).toBeUndefined();
+    const { job } = await checkedJob(env, texts(1));
+    // A product whose addresses have not expired: a manual pass counts it, the trigger's does not look for it.
+    await runJob(env, { wait: true });
+    expect(await sync(env, { pass: "direct", max_objects: 3 })).toMatchObject({
+      awaiting_addresses: 1,
+    });
+    expect((await directPass(env)).awaiting_addresses).toBe(0);
+    await checkedJob(env, texts(1));
+    const line = derivativesLogLine(await directPass(env), "direct");
+    expect(line?.level).toBe("log");
+    expect(line?.line).toMatch(
+      /^\[compute-derivatives\] pass=direct .*stored=1 .* requests=\d+ retries=0 /,
+    );
+    expect(line?.line).not.toContain("awaiting_addresses");
+    expect(line?.line).not.toContain(job.id);
+  }, 30_000);
 });
 
 describe("the three readers read a direct job where its product went (card D2 decision 22)", () => {
