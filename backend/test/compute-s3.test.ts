@@ -32,6 +32,7 @@ import {
   objectKeyProblem,
   presignGet,
   presignPut,
+  presignRecordsPut,
 } from "../src/services/compute-s3";
 import {
   COMPUTE_RESET_BUDGET_MS,
@@ -353,6 +354,36 @@ describe("copyObject", () => {
       ),
     ).rejects.toMatchObject({ code: "copy_failed" });
     expect(await h.keys(h.records)).toEqual([src]);
+  });
+});
+
+describe("the records bucket's derivative prefix", () => {
+  const FOLDER = `derivative-records/nm000999/nemar-floor_1.0.0-b8_v1.0.3_zarr_${JOB}`;
+
+  test("only a PUT of a file in a job's folder is signed: no other address there, whichever signer is asked (MUTATION: drop the refusal; let any key of the prefix through)", async () => {
+    const s3 = client();
+    const signed = await presignRecordsPut(s3, `${FOLDER}/x_runner.json`, { expiresIn: 60 });
+    expect(new URL(signed.url).pathname).toBe(
+      `/${HARNESS_BUCKETS.records}/${FOLDER}/x_runner.json`,
+    );
+    const list = `${FOLDER}.product.json`;
+    for (const key of [list, `${list}/x`, "derivative-records/nm000999/x.json"]) {
+      for (const [how, address] of [
+        ["presignRecordsPut", () => presignRecordsPut(s3, key, { expiresIn: 60 })],
+        ["presignPut", () => presignPut(s3, "records", key, { expiresIn: 60 })],
+        ["presignGet", () => presignGet(s3, "records", key, { expiresIn: 60 })],
+      ] as const) {
+        const outcome = await address().then(
+          () => "signed",
+          (err: ComputeS3Error) => err.code,
+        );
+        expect([how, key, outcome]).toEqual([how, key, "key_invalid"]);
+      }
+    }
+    // The runner file is private too: it is written by an address and never read by one.
+    await expect(
+      presignGet(s3, "records", `${FOLDER}/x_runner.json`, { expiresIn: 60 }),
+    ).rejects.toMatchObject({ code: "key_invalid" });
   });
 });
 

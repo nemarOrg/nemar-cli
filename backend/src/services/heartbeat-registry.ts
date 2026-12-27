@@ -21,7 +21,7 @@
  * `everyMinutes + graceMinutes`. The admin list and weekly report evaluate a GitHub row at its pull
  * time while the pull is within heartbeat-check's cadence plus grace. After that they use read time.
  * The daily check and all evaluations of Worker and host entries use the current time.
- * Grace is 90 minutes for a 30-minute job, 6 hours for a daily one, a day for a weekly one and two days
+ * Grace is 90 minutes for a job of 30 minutes or less, 6 hours for a daily one, a day for a weekly one and two days
  * for a monthly one; a GitHub workflow or a host line gets the larger of 2 hours and a quarter of its
  * cadence. A monthly cadence is counted as 31 days, the longest month.
  *
@@ -36,7 +36,8 @@ export type WorkerTick =
   | "mesh"
   | "import-release"
   | "runner-feed"
-  | "availability-report";
+  | "availability-report"
+  | "direct-store";
 
 /** What every entry carries. */
 interface EntryBase {
@@ -110,6 +111,7 @@ export type HeartbeatEntry =
   | GithubWorkflowEntry
   | HostLineEntry;
 
+const QUARTER_HOUR = 15;
 const HALF_HOUR = 30;
 const HOUR = 60;
 const DAY = 1_440;
@@ -242,6 +244,20 @@ const ENTRIES: HeartbeatEntry[] = [
     environments: "production",
     wired: true,
   },
+
+  {
+    id: "tick-direct-store",
+    source: "worker",
+    // The direct pass's own trigger (ADR 0175, amendment of 2026-12-26), production's only.
+    crons: ["12,27,42,57 * * * *"],
+    everyMinutes: QUARTER_HOUR,
+    graceMinutes: workerGrace(QUARTER_HOUR),
+    environments: "production",
+    wired: true,
+  },
+
+  // `scheduled()`, the direct pass's trigger.
+  worker("compute-direct-store", "direct-store", "production", QUARTER_HOUR),
 
   // `scheduled()`, the MeSH mirror's trigger.
   worker("mesh-sync", "mesh"),

@@ -496,7 +496,13 @@ describe("promote", () => {
     expect(compute.stdout.replace(/\s+/g, " ")).toContain("derivative store");
     expect(compute.stdout).toContain("derivatives");
     const sync = await runCli("admin", ["sync", "--help"]);
-    expect(sync.stdout.replace(/\s+/g, " ")).toContain("at most 150");
+    expect(sync.stdout.replace(/\s+/g, " ")).toContain(
+      "1 to 150 (without it 100, and 4,000 with --direct)",
+    );
+    const more = await runCli("admin", ["sync", "--help-all"]);
+    expect(more.stdout.replace(/\s+/g, " ")).toContain(
+      "a number from 1 to 150. Without it 100, and with --direct 4,000.",
+    );
   });
 
   test("a derivative still under d/<key>/ is refused legacy_location, and show says its layout (MUTATION: drop the guard)", async () => {
@@ -529,6 +535,18 @@ describe("sync", () => {
     expect(r.stdout).toContain("orphans: deleted 0, waiting 0, overdue 0, undecided 0");
     // And the deleted-dataset purge's (card D8).
     expect(r.stdout).toContain("purge: datasets owing 0, objects purged 0");
+  });
+
+  test("--direct asks for the direct pass and prints what it took; no other sync does either (MUTATION: drop the option from the body)", async () => {
+    const r = await runCli("admin", ["sync", "--direct"]);
+    expect(r.exitCode).toBe(0);
+    expect(lastSyncBody).toEqual({ pass: "direct" });
+    expect(r.stdout).toMatch(
+      /took \d+\.\d s, 0 requests, 0 sent again; read 0 bytes, 0 of them text/,
+    );
+    const plain = await runCli("admin", ["sync"]);
+    expect(lastSyncBody).toEqual({});
+    expect(plain.stdout).not.toContain("took ");
   });
 
   test("it prints how many deleted datasets owe a purge (card D8; MUTATION: drop the purge line)", async () => {

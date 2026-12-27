@@ -114,6 +114,11 @@ test("the real admin router keeps its publication-queue writes under /publish/",
   }
 });
 
+test("the direct store pass, which writes to and deletes from the public store, pauses in maintenance", async () => {
+  expect(WORKER_JOBS).toContain("compute-direct-store");
+  expect(await ran(["compute-direct-store"], "read-only")).toEqual([]);
+});
+
 test("no job that sends publication mail or starts a screen is in the list", () => {
   for (const id of [
     "auto-deny-digest",

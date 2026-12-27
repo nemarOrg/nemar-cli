@@ -234,9 +234,16 @@ backlog of decided folders, of any age), how many of those are overdue (their jo
 pass has finished them) and how many products are undecided. The production cron runs
 the same pass once a day with 100; a development or staging Worker advances only through this command.
 
-  --max-objects <n>  objects copied or checked at most (default 100, at most 150); deleting has a bound of its own
+With --direct it runs the direct pass instead, the one production runs every 15 minutes: only products that jobs
+uploaded straight into the public store, up to 4,000 files, 20 products and 10 new ones, no expiry and no deletion of
+anything but a product that fails. It also prints how long the pass took and what it read.
+
+  --max-objects <n>  objects copied or checked at most, a number from 1 to 150. Without it 100, and with --direct
+                     4,000. Deleting has a bound of its own.
   --dataset <id>     key and store only this dataset; repeat for more (at most 50). Expiry, cleanup, the
                      orphan sweep and the deleted-dataset purge stay global.
+
+  --direct           run the direct pass
 
 Admin or owner. --json prints the Worker's answer as it is.
 
@@ -444,20 +451,32 @@ derivativesCommand
     },
   );
 
+interface SyncOptions {
+  maxObjects?: string;
+  dataset?: string[];
+  direct?: boolean;
+  json?: boolean;
+}
+
 derivativesCommand
   .command("sync")
   .description("Run one bounded pass of the store")
-  .option("--max-objects <n>", "Objects copied at most (default 100, at most 150)")
+  .option(
+    "--max-objects <n>",
+    "Objects copied or checked at most, 1 to 150 (without it 100, and 4,000 with --direct)",
+  )
   .option(
     "--dataset <id>",
     "Key and store only this dataset (repeatable, at most 50)",
     (value: string, previous: string[] = []) => [...previous, value],
   )
+  .option("--direct", "Run the direct pass: only products uploaded straight into the public store")
   .option("--json", "Print the Worker's answer as JSON")
   .addHelpText("after", SYNC_HELP)
-  .action(async (o: { maxObjects?: string; dataset?: string[]; json?: boolean }) => {
+  .action(async (o: SyncOptions) => {
     const json = o.json === true;
-    const body: { max_objects?: number; datasets?: string[] } = {};
+    const body: { max_objects?: number; datasets?: string[]; pass?: "direct" } = {};
+    if (o.direct === true) body.pass = "direct";
     if (o.dataset !== undefined) {
       const bad = o.dataset.find((id) => !COMPUTE_DATASET_ID_RE.test(id));
       if (bad !== undefined) {
@@ -498,6 +517,12 @@ derivativesCommand
       if (typeof res.awaiting_addresses === "number" || typeof res.verified === "number") {
         say(
           `  direct: verified ${res.verified ?? 0}, awaiting addresses ${res.awaiting_addresses ?? 0}`,
+        );
+      }
+      if (typeof res.elapsed_ms === "number") {
+        say(
+          `  took ${(res.elapsed_ms / 1000).toFixed(1)} s, ${res.requests ?? 0} requests, ${res.retries ?? 0} sent again; ` +
+            `read ${res.read_bytes ?? 0} bytes, ${res.text_bytes ?? 0} of them text`,
         );
       }
       // The orphan sweep's counts (card D4); a Worker from before it sends none.

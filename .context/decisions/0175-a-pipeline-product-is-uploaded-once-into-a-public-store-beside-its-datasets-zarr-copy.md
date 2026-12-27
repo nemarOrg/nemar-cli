@@ -51,6 +51,7 @@ A public bucket brings two constraints: some product files carry facts about the
    A file larger than one pass's 256 MiB read budget is hashed alone, in a pass of its own.
    A difference fails the row `upload_mismatch`, and its objects are left to decision 6.
    For a checked version, every public `.json` and `.tsv` file is also checked for a runner fact before the row is stored; one found fails the row and deletes its S3 objects in the same pass.
+   (Amended 2026-12-26, below: which pass does this, in what groups, and what it may read.)
 5. **Copies and legacy rows.**
    A job that uploaded to the results bucket is copied, as today, into the R2 derivative bucket at `d/{key}/`.
    An administrator's relocation moves a stored `d/` row into S3: each object is copied as it is and checked, and the old objects are deleted.
@@ -104,6 +105,7 @@ A public bucket brings two constraints: some product files carry facts about the
 - The results quota claim still counts a direct product's bytes, though they never sit in the results bucket: the claim is unchanged, so a person's share and the platform total count a product as before.
   (Amended 2026-12-10, card SIG1c, below: a direct product's files leave the claim.)
 - From a job's end to `stored` is about 75 minutes: keying waits out the last address's hour and the 15-minute margin, then the next sync verifies and publishes the product, with no copy; while the storing crons are off, that sync is an administrator's.
+  (Amended 2026-12-26, below: the next sync is now a pass every 15 minutes, so 75 to 90 minutes, and longer for a product of more than one pass.)
 - S3 storage, requests and egress are the Open Data bucket's, at list prices $0.023 per GB-month stored, $0.005 per 1,000 PUTs, $0.0004 per 1,000 GETs and $0.09 per GB of egress, the same exposure the Zarr serving copy has; the Open Data program's sponsorship may cover them.
 - Until a runner release sends the checksum, every file is read back and hashed, which costs a GET and its egress per file, and a job with a product file over 1 GiB is not direct.
 - Until the signals release only nemar-floor `1.0.0-b5` goes direct, and its public files carry the runner's thread counts and device facts; every other recipe version, nemar-ica `1.0.0-b5` included, is stored by today's copy and stays private.
@@ -192,3 +194,73 @@ A version is listed in a change of its own, on the evidence of a real product of
 **Not measured.**
 That Cloudflare R2 accepts the signed checksum on the private runner file's address into the records bucket (its release notes say its S3 interface takes a SHA-256 checksum on a `PUT`), and that S3 answers a real launcher's signed `PUT` as the test stand-in does.
 One direct job on staging shows both before the owner sets the switch in production.
+
+## Amendment 2026-12-26: a direct product is stored by a pass of its own, every 15 minutes
+
+**The trigger.**
+A direct product is keyed and stored by its own production-only trigger, `DIRECT_STORE_CRON` (`12,27,42,57 * * * *`), and never by the 30-minute tick, which now takes copied products only.
+The daily pass and an administrator's sync still take both kinds, and `POST /admin/compute/derivatives/sync` with `pass: "direct"` (`nemar admin compute derivatives sync --direct`) runs the direct pass by hand.
+The pass has a Worker invocation to itself, because the tick shares one invocation's processor time and allowances with sixteen other jobs.
+Its memory is not its own: the 128 MB belong to an isolate, which may serve other invocations at the same time, requests to the API among them.
+The bounds below keep a pass well under it, and the measurement on staging is to be made beside real traffic.
+It runs only in exact production and only while the owner's `COMPUTE_DERIVATIVES_CRON` is exactly "1"; otherwise it does nothing and reads nothing.
+It is paused in maintenance mode, as every job is that `MAINTENANCE_JOBS` does not name.
+It expires nothing and sweeps nothing: retention stays the daily pass's.
+
+**The bounds of a pass** (`backend/src/services/compute-direct-pass.ts`).
+A pass keys at most 10 stamps, works on at most 20 rows and verifies at most 4,000 files in at most 40 groups, with at most 4,200 requests for files and listings, five at a time, and 300 more to send failed ones again.
+It starts no further stamp, row or group after 150 seconds.
+At its worst it makes 5,037 subrequests, 247 of them D1 queries (`directPassWorstCase`, held by a test under 5,200 and 340, and compared with counted passes at the bounds of rows and of stamps).
+Rows are taken by how long they have waited, and a row the pass had no room for gets its place back.
+
+**Verifying.**
+A group is at most 250 files or 16 MiB, a larger file in a group of its own, and progress is recorded once a group.
+A file counts only after its size and SHA-256 match, and a runner fact anywhere in a group fails the row before anything else is decided.
+Every public `.json` and `.tsv` file of a checked version is checked as it streams, with the verdict of the contract's own check, and one over 64 KiB is read with no other such file beside it.
+A pass, of any kind, reads at most 128 MiB of checked text and 256 MiB in all, over all its rows, and always at least one file.
+Eligibility is checked when a stamp is keyed and again when its row is stored: a row is verified to its last file whatever became of its dataset, because its files are public by their address, and it is stored only while the dataset qualifies.
+
+**What goes direct.**
+A checked job goes direct when each of its public text files is at most 128 MiB; the former limit was on their sum.
+Its product list is kept in the records bucket from keying to storing, at most 6 MiB, so a keyed product does not depend on how long the results are kept.
+
+**How a stamp is found.**
+Most passes read the stamps of the pipelines account's jobs that ended in the last 6 hours, from the index of jobs with results: four rows of D1 for each such job and none of the stamps' table.
+That window alone could miss a stamp: one held back while its key's failed row is cleaned, one whose dataset qualifies again after days, one of a time when the trigger did not run, or more of them than the passes could take.
+So the first pass of every hour starts a scan of every stamp, by the rule that keys any other.
+A scan that finds a whole page of 10 stamps, or runs out of time, leaves its place for the next pass, which goes on from there whatever the hour, until a page is not full.
+The place is one row of the audit log, as the digest of a product list is, so there is no migration.
+So with U undecided stamps each is looked at within U/10 passes of the scan's start, rounded up, and a stamp that no pass can decide holds no other back.
+A manual direct pass takes the same turns.
+Addresses that expire late need no such care: none is signed after the job's `complete`, so the last one has expired, margin included, 75 minutes after the job ended at the latest, well inside the window.
+
+**A backlog, and the day the switches are turned on.**
+A backlog is keyed at 960 products a day: 900 in 0.9 days and 1,800 in 1.9.
+Its files take longer: at the 840 files a run of the `1.0.0-b7` runs (ADR 0123's figures: 37 runs, 4,400 recordings, 7 files each), 4,000 files a pass store 900 products in about 2 days and 1,800 in about 4.
+A product that ends its job meanwhile may wait for the scan to reach it, as long as the backlog takes to key.
+So turn on `COMPUTE_DERIVATIVES_CRON` before `COMPUTE_PRODUCT_DIRECT`, and there is no backlog.
+If products do wait on that day, nothing has to be done: the first scan starts within the hour.
+Until it has run out, look at the `pass=direct` lines (`created`, `stored`, `errored`) and at the heartbeat of `compute-direct-store`; `nemar admin compute derivatives sync --direct`, run between the passes, makes it faster.
+
+**A pass that fails says so.**
+When the store is not configured, or the stamps, the rows or the scan's place could not be read, the pass rejects, so its heartbeat is `failed`, after a line of what it did all the same.
+A product or a file that could not be read is counted (`errored`) and takes its next turn; that is not a failure of the pass.
+
+**Two passes at once are harmless.**
+A row is made under its key, and progress is recorded only from the count the pass had read, so the slower pass stops on that row.
+
+**Measured** on a local database of 1,001 datasets and 3,000 stamps, all stored, with 480 jobs a day (120 in the window, their end times in the runners' form), in rows of D1 read:
+
+| | a pass | passes a day | a day |
+|---|---|---|---|
+| the 30-minute tick, before | 20,002 | 48 | 960,000 |
+| the 30-minute tick, now | 3,004 | 48 | 144,000 |
+| the direct pass, recent jobs | 486 | 72 | 35,000 |
+| the direct pass, every stamp | 5,002 | 24 | 120,000 |
+
+So an idle day is about 299,000 rows where it was about 960,000.
+A day with a backlog reads less, because a page of a scan ends at its tenth undecided stamp: about 130 rows a pass for the scan and about 300 for 100 copying rows, so about 185,000 with the tick.
+
+**Not measured.**
+Nothing here was measured on Cloudflare: neither how long a pass takes against S3 nor the processor time and memory of a full one.
+A run on staging, beside the API's own traffic, does so before the owner sets the switches, and the bounds are lowered if it asks for it.

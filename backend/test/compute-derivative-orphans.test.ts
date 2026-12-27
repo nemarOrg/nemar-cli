@@ -1349,7 +1349,8 @@ describe("the sweep's bounds (the D3 advisor's ruling, card D4)", () => {
       expect([pass, r.errored, r.orphans_deleted]).toEqual([pass, 0, pass === 3 ? 1 : 0]);
       expect([pass, (await sweptAt(job)) !== null]).toEqual([pass, pass === 3]);
     }
-    expect(deleted).toEqual([1_000, 1_000, 500]);
+    // and the product list kept beside its records folder
+    expect(deleted).toEqual([1_000, 1_000, 501]);
     expect(versionsOf(job)).toEqual([]);
   }, 120_000);
 
@@ -1629,7 +1630,8 @@ describe("a deleted dataset's derivatives are purged, every version, but the pub
       purged.push(r.objects_purged as number);
       owing.push(r.datasets_purging as number);
     }
-    expect(purged).toEqual([1_000, 1_000, 500]);
+    // and the product list kept beside its records folder
+    expect(purged).toEqual([1_000, 1_000, 501]);
     expect(owing).toEqual([1, 1, 0]);
     expect(datasetVersions(FIXTURE)).toEqual([]);
     expect(await owedOf(env, FIXTURE)).toEqual([]);

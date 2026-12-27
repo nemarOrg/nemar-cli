@@ -146,8 +146,12 @@ mode = "smart"
 #   "50 3 * * *"   availability report sweep (AVAILABILITY_REPORT_SWEEP_CRON) --
 #                  production-only, its own invocation (#3300); it
 #                  returns before the daily section.
+#   "12,27,42,57 * * * *" direct store pass (ADR 0175, DIRECT_STORE_CRON) --
+#                  production-only, its own invocation; it does nothing
+#                  unless COMPUTE_DERIVATIVES_CRON is "1", and returns
+#                  before the daily section.
 [triggers]
-crons = ["0 3 * * *", "*/30 * * * *", "20 5 * * *", "15,45 * * * *", "10,40 * * * *", "50 3 * * *"]
+crons = ["0 3 * * *", "*/30 * * * *", "20 5 * * *", "15,45 * * * *", "10,40 * * * *", "50 3 * * *", "12,27,42,57 * * * *"]
 
 # D1 Database (SCCN account)
 [[d1_databases]]
