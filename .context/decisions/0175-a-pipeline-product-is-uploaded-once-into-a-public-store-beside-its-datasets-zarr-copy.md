@@ -264,3 +264,31 @@ A day with a backlog reads less, because a page of a scan ends at its tenth unde
 **Not measured.**
 Nothing here was measured on Cloudflare: neither how long a pass takes against S3 nor the processor time and memory of a full one.
 A run on staging, beside the API's own traffic, does so before the owner sets the switches, and the bounds are lowered if it asks for it.
+
+## Amendment 2026-12-26: a direct product that waits too long to be stored is reported
+
+**The look.**
+A job of its own on the daily tick, `direct-store-age`, counts the finished products that went direct and have waited 3 days or more to be stored (`backend/src/services/direct-store-age.ts`).
+It logs an error when there is one, and it fails, which the heartbeat check reports, while the oldest has waited 7 days.
+A job's results are kept 30 days by default (ADR 0118 decision 7), so 23 are left to act.
+A product waits from the end of its job, or from the making of its row once it has one.
+
+**Why not inside the storing passes.**
+It reads the tables by its own rule, so it sees what the passes pass over: a finished job whose stamp was never resolved, a stamp held behind a cleanup, a row that makes no progress.
+And the direct pass runs every 15 minutes, so a failure it reported for an old product would be written over by the next pass before the daily heartbeat check had read it.
+
+**What raises nothing.**
+Three kinds are counted apart:
+
+- products whose dataset does not qualify now, which nothing may store;
+- products of a superseded recipe version, when another version of the recipe is the policy's current release or canary candidate, because they are left to expire or to be replaced.
+  Until a run is made from a new release's image nothing is superseded by it, so a promotion alone never quiets the look;
+- products that did not go direct, which the 30-minute tick copies at its own pace.
+
+**With the storing switch off** (`COMPUTE_DERIVATIVES_CRON` not exactly "1") the look logs what waits and does not fail, because the owner chose it.
+`nemar admin compute status` says that automatic storing is off, and shows the same counts at any time.
+
+**On the day it was written** it would have reported nothing: the 239 finished runs that were not stored (ADR 0123, amendment of this date) were all to be copied, 202 of them of the superseded `1.0.0-b6` and 37 of the current `1.0.0-b7`.
+
+**Cost.**
+One D1 query a day, and one for each reading of the status: 5,001 rows on a local database of 3,000 stamps with nothing waiting, 12,305 with those 239, and 30,000 with 239 direct rows and as many copied ones waiting.
