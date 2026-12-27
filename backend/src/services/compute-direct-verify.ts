@@ -32,7 +32,6 @@
 
 import { isSignalFile } from "../../../shared/compute-recipes.js";
 import { isPrivate } from "../../../shared/contract/derivative-public-view.js";
-import { RUNNER_FACT_WHOLE_MAX_BYTES } from "../lib/runner-fact-scan.js";
 import {
   type LocatedDerivative,
   type StoreEnv,
@@ -54,6 +53,12 @@ export const DIRECT_GROUP_FILES = 250;
 
 /** The bytes a group reads at most, unless one larger file is a group of its own. Signals are not read. */
 export const DIRECT_GROUP_READ_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Text over this many bytes is checked one file at a time. A check holds the names of the objects that are open, at most
+ * `RUNNER_FACT_HELD_MAX_BYTES`, but never much more than the file has: five small ones at once hold next to nothing.
+ */
+export const DIRECT_ONE_BY_ONE_BYTES = 64 * 1024;
 
 /** The tries of one request, the first included. */
 export const DIRECT_TRIES = 3;
@@ -288,7 +293,7 @@ async function storeAnswers(
 
 /**
  * Verify the files `[start, end)` of a product, at most `DIRECT_IN_FLIGHT` at a time, and decide them together (see
- * the header). Text over `RUNNER_FACT_WHOLE_MAX_BYTES` that is checked as it streams is read one file at a time:
+ * the header). Text over `DIRECT_ONE_BY_ONE_BYTES` is read one file at a time:
  * what one such check holds is bounded, and an isolate has 128 MB for all of them.
  */
 export async function verifyDirectGroup(
@@ -303,7 +308,7 @@ export async function verifyDirectGroup(
   for (let index = start; index < end; index++) {
     const file = product.files[index] as DirectFile;
     const streams =
-      product.checked && isCheckedText(file.path) && file.size > RUNNER_FACT_WHOLE_MAX_BYTES;
+      product.checked && isCheckedText(file.path) && file.size > DIRECT_ONE_BY_ONE_BYTES;
     (streams && !isPrivate(file.path) ? streamed : others).push(index);
   }
   const findings = new Map<number, Finding>();

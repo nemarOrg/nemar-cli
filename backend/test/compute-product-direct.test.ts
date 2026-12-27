@@ -27,7 +27,6 @@ import { DEFAULT_COMPUTE_POLICY } from "../../shared/contract/compute";
 import { COMPUTE_JOB_TOKEN_HEADER } from "../../shared/contract/compute-launch";
 import { RUNNER_LEASE_HEADER } from "../../shared/contract/compute-runner";
 import { inputDigestV2, inputDigestV3 } from "../../shared/contract/derivatives";
-import { RUNNER_FACT_WHOLE_MAX_BYTES } from "../src/lib/runner-fact-scan";
 import {
   buildPublicAccessPolicy,
   withExactDerivativeCarveOuts,
@@ -51,6 +50,7 @@ import {
 } from "../src/services/compute-derivatives";
 import {
   DIRECT_CHECK_BYTES_PER_PASS,
+  DIRECT_ONE_BY_ONE_BYTES,
   type DirectReads,
   directGroupEnd,
 } from "../src/services/compute-direct-verify";
@@ -2032,7 +2032,7 @@ describe("derivative signals in the store and the outputs route (card SIG1c; ADR
 });
 
 describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
-  const LARGE = RUNNER_FACT_WHOLE_MAX_BYTES + 1;
+  const LARGE = DIRECT_ONE_BY_ONE_BYTES + 1;
   const limits = globalThis as { NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS?: unknown };
   const ORIGINAL_FETCH = globalThis.fetch;
 

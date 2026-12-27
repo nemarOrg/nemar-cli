@@ -731,7 +731,7 @@ export type PublicTextRead =
 
 /**
  * Read one public `.json` or `.tsv` file once, hashing its bytes and checking them for a runner fact as they stream
- * (`runnerFactCheck`): never the whole file in memory, unless it is a small one. The read is abandoned when nothing
+ * (`runnerFactCheck`): never the whole file in memory. The read is abandoned when nothing
  * arrives for `DERIVATIVE_REQUEST_TIMEOUT_MS`, or once it has taken `CHECKED_READ_LIMITS` times that in all.
  * A refusal other than an absence, a body cut short of the length S3 stated (the runtime's own error), and a read
  * that is abandoned throw: nothing is known of the file, and the caller tries again. A body of another size than
@@ -769,7 +769,7 @@ export async function checkPublicText(
       return { kind: "mismatch" };
     }
     const hash = createHash("sha256");
-    const check = runnerFactCheck(ref.key, expected.size);
+    const check = runnerFactCheck(ref.key);
     let size = 0;
     if (response.body !== null) {
       const reader = response.body.getReader();

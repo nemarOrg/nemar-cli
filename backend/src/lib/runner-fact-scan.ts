@@ -4,10 +4,13 @@
  * The contract parses the whole file, which costs about eight times its size in memory; one Worker isolate has
  * 128 MB, and a large dataset's `decisions.json` passes 13 MB.
  *
- * THE CONTRACT IS THE DEFINITION. This module holds no list and no rule of its own: the names come from the
- * contract's exports, a file of at most `RUNNER_FACT_WHOLE_MAX_BYTES` is given to `runnerFactProblems` itself, and
- * so is a table's header line whatever the table's size. What is written here is a strict JSON reader that must
- * agree with it on every input: `backend/test/runner-fact-scan.test.ts` compares the two on the fixtures and on
+ * ONE PATH FOR EVERY FILE. Whatever its size, a file the store or a relocation makes public is read here, a table's
+ * header too, so what a check holds and costs is bounded in one place. Nothing in the Worker calls
+ * `runnerFactProblems`.
+ *
+ * THE CONTRACT IS THE DEFINITION. This module holds no list of its own: the names come from the contract's exports.
+ * What is written here is a strict JSON reader, and the contract's rules of a header, that must agree with
+ * `runnerFactProblems` on every input: `backend/test/runner-fact-scan.test.ts` compares the two on the fixtures and on
  * seeded generated documents.
  *
  * IT FAILS CLOSED. The only way to a verdict is `finish()`, once, after the last byte; whatever is not a whole,
@@ -21,9 +24,9 @@
  */
 
 import {
+  RUNNER_FACT_COLUMNS,
   RUNNER_FACT_KEYS,
   RUNNER_FACT_PARENTED,
-  runnerFactProblems,
 } from "../../../shared/contract/derivative-public-view.js";
 import { OpenNames } from "./open-names.js";
 
@@ -38,13 +41,6 @@ export interface RunnerFactCheck {
   push(bytes: Uint8Array): void;
   finish(): RunnerFactVerdict;
 }
-
-/**
- * The largest file given whole to the contract's own check. A parsed document can take many times its bytes
- * (empty arrays do), and a caller may check a few small files at once, so it is kept near the size of a real
- * recording's record (36 KB).
- */
-export const RUNNER_FACT_WHOLE_MAX_BYTES = 64 * 1024;
 
 /**
  * The most memory, as `NAME_COST` and `OBJECT_COST` count it, that the names of the open objects may take in ONE
@@ -65,40 +61,16 @@ const OBJECT_COST = 256;
 /** The reason of a file whose open names pass the limit. */
 export const RUNNER_FACT_OVER_LIMIT = "over the limit";
 
-/** The verdict of the contract's own check of a whole file. */
-export function wholeRunnerFactVerdict(path: string, bytes: Uint8Array): RunnerFactVerdict {
-  const problems = runnerFactProblems(path, bytes);
-  if (problems.length === 0) return { kind: "clean" };
-  for (const problem of problems) {
-    if (problem.kind === "unreadable") return { kind: "unreadable", reason: problem.reason };
-  }
-  return { kind: "fact", count: problems.length };
+/** The check of the file at `path`, whatever its size. */
+export function runnerFactCheck(path: string): RunnerFactCheck {
+  return new RunnerFactScan(path);
 }
 
-/** The check of the file at `path`, which should hold `size` bytes: whole when it is small, else as it streams. */
-export function runnerFactCheck(path: string, size: number): RunnerFactCheck {
-  return size <= RUNNER_FACT_WHOLE_MAX_BYTES ? new WholeCheck(path) : new RunnerFactScan(path);
-}
-
-/** A small file, collected and given to the contract's check. */
-class WholeCheck implements RunnerFactCheck {
-  private readonly bytes = new ByteBuffer(RUNNER_FACT_WHOLE_MAX_BYTES);
-  private over = false;
-  private finished = false;
-
-  constructor(private readonly path: string) {}
-
-  push(bytes: Uint8Array): void {
-    if (this.finished) throw new Error("the check has finished");
-    if (!this.over && !this.bytes.append(bytes, 0, bytes.length)) this.over = true;
-  }
-
-  finish(): RunnerFactVerdict {
-    if (this.finished) throw new Error("the check has finished");
-    this.finished = true;
-    if (this.over) return { kind: "unreadable", reason: RUNNER_FACT_OVER_LIMIT };
-    return wholeRunnerFactVerdict(this.path, this.bytes.view());
-  }
+/** The verdict of a file whose bytes a caller holds. */
+export function runnerFactVerdict(path: string, bytes: Uint8Array): RunnerFactVerdict {
+  const check = runnerFactCheck(path);
+  check.push(bytes);
+  return check.finish();
 }
 
 /** Bytes collected in order, up to `max`. */
@@ -179,6 +151,36 @@ class Utf8Check {
   }
 }
 
+const encode = (name: string): Uint8Array => new TextEncoder().encode(name);
+
+const BYTE_ORDER_MARK = encode("\uFEFF");
+
+const sameBytes = (a: Uint8Array, b: Uint8Array): boolean =>
+  a.length === b.length && a.every((c, i) => c === b[i]);
+
+/**
+ * The verdict of a table's header line, as the contract has it: one byte order mark and one carriage return are not
+ * part of it, a column that starts with a quote makes it unreadable, and the listed columns are facts. Exported for its
+ * tests: the contract lists no column today.
+ */
+export function headerVerdict(
+  line: Uint8Array,
+  columns: readonly string[] = RUNNER_FACT_COLUMNS,
+): RunnerFactVerdict {
+  const facts = columns.map(encode);
+  const marked = sameBytes(line.subarray(0, BYTE_ORDER_MARK.length), BYTE_ORDER_MARK);
+  const start = marked ? BYTE_ORDER_MARK.length : 0;
+  const end = line.length > start && line[line.length - 1] === 0x0d ? line.length - 1 : line.length;
+  let count = 0;
+  for (let from = start, at = start; at <= end; at++) {
+    if (at < end && line[at] !== 0x09) continue;
+    if (line[from] === 0x22) return { kind: "unreadable", reason: "quoted header" };
+    if (facts.some((column) => sameBytes(column, line.subarray(from, at)))) count++;
+    from = at + 1;
+  }
+  return count === 0 ? { kind: "clean" } : { kind: "fact", count };
+}
+
 /** What the JSON reader expects next. */
 type Expect =
   | "value"
@@ -204,7 +206,6 @@ type Expect =
   | "sign"
   | "exponent";
 
-const encode = (name: string): Uint8Array => new TextEncoder().encode(name);
 /** The names that are a fact anywhere, by their length in bytes, and those that are one under a parent. */
 const FACT_NAMES: readonly (readonly Uint8Array[])[] = byLength(RUNNER_FACT_KEYS.map(encode));
 const PARENTED_NAMES = RUNNER_FACT_PARENTED.map(({ parent, member }) => ({
@@ -265,7 +266,7 @@ export class RunnerFactScan implements RunnerFactCheck {
   private headerEnded = false;
 
   constructor(
-    private readonly path: string,
+    path: string,
     private readonly heldMax: number = RUNNER_FACT_HELD_MAX_BYTES,
   ) {
     this.format = path.endsWith(".json") ? "json" : path.endsWith(".tsv") ? "tsv" : "other";
@@ -288,7 +289,7 @@ export class RunnerFactScan implements RunnerFactCheck {
     if (this.format === "other") return { kind: "clean" };
     if (!this.utf8.whole) return { kind: "unreadable", reason: "not UTF-8" };
     if (this.refused !== null) return { kind: "unreadable", reason: this.refused };
-    if (this.format === "tsv") return wholeRunnerFactVerdict(this.path, this.header.view());
+    if (this.format === "tsv") return headerVerdict(this.header.view());
     if (!this.documentEnded()) return { kind: "unreadable", reason: "not JSON" };
     if (this.repeated) return { kind: "unreadable", reason: "duplicate key" };
     return this.count === 0 ? { kind: "clean" } : { kind: "fact", count: this.count };

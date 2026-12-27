@@ -5,7 +5,21 @@
  * The same seed gives the same files, so a difference is reproduced from the seed it prints.
  */
 
-import { RUNNER_FACT_KEYS } from "../../../shared/contract/derivative-public-view.js";
+import {
+  RUNNER_FACT_KEYS,
+  runnerFactProblems,
+} from "../../../shared/contract/derivative-public-view.js";
+import type { RunnerFactVerdict } from "../../src/lib/runner-fact-scan";
+
+/** What the contract's own check says of a whole file: the expected value of every comparison. */
+export function contractVerdict(path: string, bytes: Uint8Array): RunnerFactVerdict {
+  const problems = runnerFactProblems(path, bytes);
+  if (problems.length === 0) return { kind: "clean" };
+  for (const problem of problems) {
+    if (problem.kind === "unreadable") return { kind: "unreadable", reason: problem.reason };
+  }
+  return { kind: "fact", count: problems.length };
+}
 
 /** A seeded source of numbers in [0, 1) (mulberry32). */
 export type Random = () => number;

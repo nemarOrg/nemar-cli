@@ -26,7 +26,7 @@ import {
   derivativePublicPrefix,
   derivativeRecordsPrefix,
 } from "../../shared/contract/derivatives.js";
-import { RUNNER_FACT_WHOLE_MAX_BYTES } from "../src/lib/runner-fact-scan";
+import { DIRECT_ONE_BY_ONE_BYTES } from "../src/services/compute-direct-verify";
 import {
   type LocatedDerivative,
   NO_PRIVATE_FULL,
@@ -422,7 +422,7 @@ describe("checkPublicText", () => {
     size: Buffer.byteLength(body),
     sha256: createHash("sha256").update(body).digest("hex"),
   });
-  /** A document with `member` at its end, over the size the contract's check is given whole. */
+  /** A document with `member` at its end, over the size that is read one file at a time. */
   const large = (member: string) =>
     `{"rows":[${Array.from({ length: 40_000 }, (_, i) => `{"n":${i},"s":"abc"}`).join()}],"${member}":1}`;
   const seams = globalThis as { NEMAR_DERIVATIVE_REQUEST_TIMEOUT_MS?: unknown };
@@ -481,7 +481,7 @@ describe("checkPublicText", () => {
 
   test("a small file and a large one answer the contract's verdict from one signed GET (MUTATION: push nothing to the check)", async () => {
     const env = envOf();
-    expect(Buffer.byteLength(large("a"))).toBeGreaterThan(RUNNER_FACT_WHOLE_MAX_BYTES);
+    expect(Buffer.byteLength(large("a"))).toBeGreaterThan(DIRECT_ONE_BY_ONE_BYTES);
     const cases: [string, string, unknown][] = [
       ["small.json", '{"a":1}', { kind: "clean" }],
       ["small-fact.json", '{"a":{"threads":1}}', { kind: "fact", count: 1 }],

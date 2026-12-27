@@ -124,7 +124,6 @@ import {
   publicDescription,
   publicDescriptionText,
   readDerivativeRelease,
-  runnerFactProblems,
 } from "../../../shared/contract/derivative-public-view.js";
 import {
   CANARY_DAYS,
@@ -151,6 +150,7 @@ import {
   auditLogParams,
   auditLogStatement,
 } from "../db/audit-log.js";
+import { runnerFactVerdict } from "../lib/runner-fact-scan.js";
 import type { Bindings } from "../types/bindings.js";
 import { VERSION_DOI_SQL } from "./anonymity.js";
 import { isDerivativesPrivate } from "./bucket-policy.js";
@@ -4156,7 +4156,7 @@ async function copyRelocated(
         rule === "checked" &&
         ref.store === "public" &&
         isCheckedText(file.path) &&
-        runnerFactProblems(file.path, source.bytes).length > 0
+        runnerFactVerdict(file.path, source.bytes).kind !== "clean"
       ) {
         return refuseRelocate("runner_facts_public");
       }

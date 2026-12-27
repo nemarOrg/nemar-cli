@@ -23,13 +23,14 @@ import {
 import { OpenNames } from "../src/lib/open-names";
 import {
   RUNNER_FACT_OVER_LIMIT,
-  RUNNER_FACT_WHOLE_MAX_BYTES,
   RunnerFactScan,
   type RunnerFactVerdict,
+  headerVerdict,
   runnerFactCheck,
-  wholeRunnerFactVerdict,
+  runnerFactVerdict,
 } from "../src/lib/runner-fact-scan";
 import {
+  contractVerdict,
   generatedFile,
   generatedLargeFile,
   generatedNamesFile,
@@ -51,7 +52,7 @@ function streamed(path: string, bytes: Uint8Array, length: number): RunnerFactVe
 
 /** Expect the contract's verdict to be `verdict`, and the streamed one to equal it however the file is cut. */
 function expectBoth(path: string, bytes: Uint8Array, verdict: RunnerFactVerdict): void {
-  expect(wholeRunnerFactVerdict(path, bytes)).toEqual(verdict);
+  expect(contractVerdict(path, bytes)).toEqual(verdict);
   for (const length of [1, 2, 3, 7, bytes.length + 1]) {
     expect([length, streamed(path, bytes, length)]).toEqual([length, verdict]);
   }
@@ -72,7 +73,7 @@ describe("the same verdict as the contract", () => {
         if (!entry.isFile() || !/\.(json|tsv)$/.test(entry.name)) continue;
         const path = join(entry.parentPath, entry.name);
         const bytes = new Uint8Array(readFileSync(path));
-        const whole = wholeRunnerFactVerdict(path, bytes);
+        const whole = contractVerdict(path, bytes);
         seen[whole.kind]++;
         for (const length of [61, 4096]) {
           expect([path, streamed(path, bytes, length)]).toEqual([path, whole]);
@@ -91,7 +92,7 @@ describe("the same verdict as the contract", () => {
     const seen: Record<string, number> = {};
     for (let n = 0; n < documents; n++) {
       const { path, bytes } = generatedFile(random);
-      const whole = wholeRunnerFactVerdict(path, bytes);
+      const whole = contractVerdict(path, bytes);
       const scan = new RunnerFactScan(path);
       for (const piece of pieces(random, bytes)) scan.push(piece);
       const verdict = scan.finish();
@@ -125,7 +126,7 @@ describe("the same verdict as the contract", () => {
     const seen: Record<string, number> = {};
     for (let n = 0; n < documents; n++) {
       const { path, bytes } = generatedNamesFile(random);
-      const whole = wholeRunnerFactVerdict(path, bytes);
+      const whole = contractVerdict(path, bytes);
       const scan = new RunnerFactScan(path);
       for (const piece of pieces(random, bytes)) scan.push(piece);
       const verdict = scan.finish();
@@ -149,7 +150,7 @@ describe("the same verdict as the contract", () => {
     }
   }, 600_000);
 
-  test("on seeded documents of 32 to 600 KiB, about the size where the stream takes over", () => {
+  test("on seeded documents of 32 to 600 KiB", () => {
     const seed = Number(process.env.RUNNER_FACT_SEED ?? 20261226);
     const documents = Number(process.env.RUNNER_FACT_LARGE_DOCUMENTS ?? 60);
     const random = seededRandom(seed);
@@ -157,9 +158,8 @@ describe("the same verdict as the contract", () => {
     for (let n = 0; n < documents; n++) {
       const size = 1024 * (32 + Math.floor(random() * (random() < 0.5 ? 64 : 568)));
       const { path, bytes } = generatedLargeFile(random, size);
-      const whole = wholeRunnerFactVerdict(path, bytes);
-      // as a caller reads it, and as a stream whatever its size
-      for (const check of [runnerFactCheck(path, bytes.length), new RunnerFactScan(path)]) {
+      const whole = contractVerdict(path, bytes);
+      for (const check of [runnerFactCheck(path)]) {
         for (const piece of pieces(random, bytes, 65536)) check.push(piece);
         const verdict = check.finish();
         if (!Bun.deepEquals(verdict, whole)) {
@@ -394,6 +394,25 @@ describe("a table", () => {
     expectBoth("x.tsv", encode(""), CLEAN);
   });
 
+  test("a listed column is a fact wherever it stands, without its mark or its carriage return, and only whole (MUTATION: keep either; compare a part)", () => {
+    for (const [line, count] of [
+      ["path\tdevice", 1],
+      ["\uFEFFdevice\tpath\r", 1],
+      ["path\tdevice\r", 1],
+      ["device\tdevice\tthreads", 3],
+      ["\uFEFF\uFEFFdevice", 0],
+      ["path\tdevices\tdevic\tDevice\t device", 0],
+      ["path\tdevice\r\r", 0],
+      ["", 0],
+      ["\r", 0],
+    ] as const) {
+      expect([line, headerVerdict(encode(line), ["device", "threads"])]).toEqual([
+        line,
+        count === 0 ? CLEAN : fact(count),
+      ]);
+    }
+  });
+
   test("a later line that is not UTF-8 makes it unreadable (MUTATION: stop at the header's end)", () => {
     expectBoth("x.tsv", bytesOf("path\na\n", [0xc3], "\n"), unreadable("not UTF-8"));
   });
@@ -525,34 +544,43 @@ describe("what it holds", () => {
   });
 });
 
-describe("runnerFactCheck", () => {
-  test("gives a small file to the contract and reads a larger one as it streams (MUTATION: move the bound)", () => {
-    const fits = runnerFactCheck("x.json", RUNNER_FACT_WHOLE_MAX_BYTES);
-    const larger = runnerFactCheck("x.json", RUNNER_FACT_WHOLE_MAX_BYTES + 1);
-    expect(fits).not.toBeInstanceOf(RunnerFactScan);
-    expect(larger).toBeInstanceOf(RunnerFactScan);
-    for (const check of [fits, larger]) {
-      for (const piece of pieces(seededRandom(2), encode('{"a":[{"threads":1}]}'))) {
-        check.push(piece);
-      }
-      expect(check.finish()).toEqual(fact(1));
-    }
+describe("one path for every file", () => {
+  test("nothing in the Worker gives a file whole to the contract's check, which holds many times its size (MUTATION: call it anywhere under backend/src)", () => {
+    const root = join(ROOT, "backend/src");
+    const callers = readdirSync(root, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith(".ts"))
+      .map((entry) => join(entry.parentPath, entry.name))
+      .filter((path) => {
+        const code = readFileSync(path, "utf8").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+        return code.includes("runnerFactProblems");
+      });
+    expect(callers).toEqual([]);
   });
 
-  test("a small file that grows past the bound is unreadable (MUTATION: check the part that fits)", () => {
-    const check = runnerFactCheck("x.json", 2);
-    check.push(encode("{}"));
-    check.push(new Uint8Array(RUNNER_FACT_WHOLE_MAX_BYTES).fill(0x20));
-    expect(check.finish()).toEqual(unreadable(RUNNER_FACT_OVER_LIMIT));
+  test("a file is given its verdict the same way whatever its size, streamed or held (MUTATION: parse the small ones)", () => {
+    const parse = JSON.parse;
+    const seen: RunnerFactVerdict[] = [];
+    try {
+      JSON.parse = () => {
+        throw new Error("a file was parsed whole");
+      };
+      for (const pad of [0, 200_000]) {
+        const bytes = encode(`{"a":[{"threads":1}]}${" ".repeat(pad)}`);
+        const check = runnerFactCheck("x.json");
+        for (const piece of pieces(seededRandom(2), bytes, 4096)) check.push(piece);
+        seen.push(check.finish(), runnerFactVerdict("x.json", bytes));
+      }
+    } finally {
+      JSON.parse = parse;
+    }
+    expect(seen).toEqual([fact(1), fact(1), fact(1), fact(1)]);
   });
 
   test("a check answers once and takes nothing after (MUTATION: drop the guard)", () => {
-    for (const size of [2, RUNNER_FACT_WHOLE_MAX_BYTES + 1]) {
-      const check = runnerFactCheck("x.json", size);
-      check.push(encode("{}"));
-      expect(check.finish()).toEqual(CLEAN);
-      expect(() => check.push(encode(" "))).toThrow("finished");
-      expect(() => check.finish()).toThrow("finished");
-    }
+    const check = runnerFactCheck("x.json");
+    check.push(encode("{}"));
+    expect(check.finish()).toEqual(CLEAN);
+    expect(() => check.push(encode(" "))).toThrow("finished");
+    expect(() => check.finish()).toThrow("finished");
   });
 });
