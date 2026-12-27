@@ -162,7 +162,6 @@ import {
 import {
   DIRECT_CHECK_BYTES_PER_PASS,
   type DirectReads,
-  countDirectReads,
   directGroupEnd,
   findDirectFacts,
   verifyDirectGroup,
@@ -1373,6 +1372,10 @@ export const COPYING_ROWS_SQL = copyingRowsSql(PIPELINE_ELIGIBLE_SQL);
  * works on the old run's files, and what that pass found says nothing of the new one's.
  */
 
+/** Give a direct row its place back after a turn that did nothing. `?1` key, `?2` its job, `?3` its turn before. */
+export const GIVE_TURN_BACK_SQL = `UPDATE compute_derivatives SET last_attempt_at = ?3
+ WHERE key = ?1 AND job_id = ?2 AND state = 'copying' AND location IS NULL`;
+
 /** A row's turn: when the sync last worked on it. `?1` key, `?2` its job. */
 export const TOUCH_ROW_SQL = `UPDATE compute_derivatives SET last_attempt_at = datetime('now')
  WHERE key = ?1 AND state = 'copying' AND job_id = ?2`;
@@ -2362,6 +2365,14 @@ const isCheckedText = (path: string): boolean => path.endsWith(".json") || path.
 export const DIRECT_UNREAD_TURNS = 96;
 export const DIRECT_UNREAD_SPACING_MINUTES = 10;
 
+/**
+ * A turn in which a direct row did nothing, because rows before it had left the pass no budget for it, is not one: the
+ * row keeps the place it had, so it is not sent behind every other for having waited.
+ */
+async function giveTurnBack(db: D1Database, row: DerivativeRow): Promise<void> {
+  await db.prepare(GIVE_TURN_BACK_SQL).bind(row.key, row.job_id, row.last_attempt_at).run();
+}
+
 /** End a row stored direct `failed` (its objects left to the orphan sweep), and say so. */
 async function failDirectRow(
   db: D1Database,
@@ -2509,7 +2520,9 @@ async function storeDirectRow(
     // need more than what is left waits for a pass where it comes first; one that needs more than a whole pass
     // takes the pass (at most one object unit over, since the largest product needs 50, the tick's budget).
     const units = directListingUnits(files.length);
-    if (budgets.copies.left <= units && budgets.copies.left < budgets.copiesFull) return;
+    if (budgets.copies.left <= units && budgets.copies.left < budgets.copiesFull) {
+      return giveTurnBack(db, row);
+    }
     budgets.copies.left -= Math.min(units, budgets.copies.left - 1);
     const listedPublic = await listStoreObjects(stores.env, "public", product.product_location);
     const listedRecords = await listStoreObjects(stores.env, "records", product.product_records);
@@ -2540,7 +2553,6 @@ async function storeDirectRow(
     const end = directGroupEnd(files, copied, most, reads, checked);
     if (end === copied) break;
     budgets.copies.left -= end - copied;
-    countDirectReads(reads, files.slice(copied, end), checked);
     const verdict = await verifyDirectGroup(verifying, copied, end);
     if (verdict.kind === "facts") {
       return failRunnerFacts(stores, db, row, verdict.count, budgets, counts);
@@ -2565,7 +2577,10 @@ async function storeDirectRow(
       return failDirectRow(db, row, "upload_mismatch", counts);
     }
   }
-  if (copied < files.length) return;
+  if (copied < files.length) {
+    if (!progressed) await giveTurnBack(db, row);
+    return;
+  }
 
   // Publish: the full description beside the runner file, the public one in the folder, then the row.
   const text = await describe(stores, db, row, files, null, product);

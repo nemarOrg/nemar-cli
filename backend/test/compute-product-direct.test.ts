@@ -57,7 +57,12 @@ import {
 import { readInputStores } from "../src/services/compute-input-stores";
 import { CHECKSUM_RUNNER_VERSION } from "../src/services/compute-outputs";
 import { dispatchPipelineJob, syncPipelineStamps } from "../src/services/compute-pipeline";
-import { writeProductList } from "../src/services/compute-product-list";
+import {
+  PRODUCT_LIST_MAX_BYTES,
+  productListFits,
+  productListText,
+  writeProductList,
+} from "../src/services/compute-product-list";
 import { declaredKey, readJobProduct } from "../src/services/compute-product-location";
 import { sha256Hex } from "../src/services/compute-records";
 import { signComputeToken } from "../src/services/compute-tokens";
@@ -1477,6 +1482,39 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
     }
   }, 60_000);
 
+  test("(r1) a job whose list of files is over 8 MiB goes to the results bucket, and one within it direct (MUTATION: drop the limit; measure it in characters)", async () => {
+    checkedLists();
+    // Paths of 500 characters, about 610 bytes a file in the list: 13,000 files are under 8 MiB and 14,500 over.
+    const long = (files: number) =>
+      new Map(
+        Array.from(
+          { length: files },
+          (_, i) => [`product/${`${i}`.padEnd(480, "x")}.bin`, 1] as const,
+        ),
+      );
+    expect((await sentTo(long(13_000))).all).toEqual(DIRECT);
+    expect((await sentTo(long(14_500))).all).toEqual([HARNESS_BUCKETS.results]);
+    // The limit itself, in bytes and not in characters.
+    const product = {
+      product_location: "a/",
+      product_records: "b/",
+      product_rule: "checked",
+    } as const;
+    const listed = (path: string) => [{ path, size: 1, sha256: "0".repeat(64) }];
+    const empty = productListText({ product, files: [{ source: "", ...listed("")[0] }] as never });
+    const room = PRODUCT_LIST_MAX_BYTES - empty.text.length;
+    for (const [path, fits] of [
+      ["x".repeat(room), true],
+      ["x".repeat(room + 1), false],
+      ["é".repeat(room / 2 + 1), false],
+    ] as [string, boolean][]) {
+      expect([path.slice(0, 1), productListFits(product, listed(path))]).toEqual([
+        path.slice(0, 1),
+        fits,
+      ]);
+    }
+  }, 120_000);
+
   test("(r2) with the switch off, or a version nobody listed, a job of any size goes to the results bucket (MUTATION: skip the switch; default the rule)", async () => {
     const listed = [{ recipe: "nemar-floor", recipe_version: CHECKED_VERSION }];
     for (const [name, separated, env, version] of [
@@ -1838,6 +1876,23 @@ describe("derivative signals in the store and the outputs route (card SIG1c; ADR
         [last, BZX_BYTES],
       ],
     });
+    // The other files again, through addresses that sign no checksum: S3 holds no digest of them, so they are read.
+    for (const [path, bytes] of files) {
+      const name = path.slice("product/".length);
+      if (path === RUNNER_FILE || name.endsWith(".bzx")) continue;
+      const unsigned = await presignDerivativePut(
+        s3OptionsFromEnv(env),
+        `${publicPrefix(job)}${name}`,
+        { expiresIn: 60 },
+      );
+      const put = await fetch(unsigned.url, {
+        method: "PUT",
+        headers: unsigned.headers,
+        body: bytes,
+      });
+      await put.text();
+      expect(put.status).toBe(200);
+    }
     standin.log.length = 0;
     let passes = 0;
     let row: Row | null = null; // the first pass keys the stamp and makes the row
@@ -2994,10 +3049,10 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
   const listText = async (job: Job) =>
     new TextDecoder().decode((await keptList(job)) as Uint8Array);
 
-  test("a list D1 has the digest of is still not used when it names another folder or is over 64 MiB (MUTATION: drop either check)", async () => {
+  test("a list D1 has the digest of is still not used when it names another folder or is over 8 MiB (MUTATION: drop either check)", async () => {
     for (const [what, forged] of [
       ["another folder", (t: string, job: Job) => t.replaceAll(`${job.id}/`, "nm000001/")],
-      ["over 64 MiB", (t: string) => t.padEnd(64 * 1024 * 1024 + 1)],
+      ["over 8 MiB", (t: string) => t.padEnd(PRODUCT_LIST_MAX_BYTES + 1)],
     ] as [string, (text: string, job: Job) => string][]) {
       const env = envOf();
       const { job } = await checkedJob(env, texts(8));
@@ -3014,7 +3069,7 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
     const env = envOf();
     const { job } = await checkedJob(env, texts(8));
     expect((await sync(env, { max_objects: 4 })).verified).toBe(3);
-    await forgeList(env, job, (await listText(job)).padEnd(64 * 1024 * 1024));
+    await forgeList(env, job, (await listText(job)).padEnd(PRODUCT_LIST_MAX_BYTES));
     await resultsExpired(job);
     expect((await sync(env)).stored).toBe(1);
   }, 60_000);
@@ -3200,6 +3255,15 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
     }
     const asked: number[] = [];
     const states: string[][] = [];
+    const turns = async () =>
+      (
+        await env.DB.prepare("SELECT state, last_attempt_at FROM compute_derivatives").all<{
+          state: string;
+          last_attempt_at: string | null;
+        }>()
+      ).results
+        .map((row) => `${row.state} ${row.last_attempt_at === null ? "no turn" : "a turn"}`)
+        .sort();
     for (let pass = 0; pass < 2; pass++) {
       const flight = watchingRequests(0);
       standin.log.length = 0;
@@ -3212,6 +3276,8 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
       const now = await Promise.all(jobs.map((job) => stateOf(env, job)));
       expect(now.map((s) => s.attempts)).toEqual([0, 0]);
       states.push(now.map((s) => s.state).sort());
+      // The row that waited keeps its place: it had no turn, as the pass did nothing for it.
+      if (pass === 0) expect(await turns()).toEqual(["copying no turn", "stored a turn"]);
     }
     expect(asked).toEqual([1, 1]);
     expect(states).toEqual([
@@ -3264,6 +3330,34 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
     globalThis.fetch = ORIGINAL_FETCH;
     expect([seen.asked, broken]).toMatchObject([1, { verified: 0, errored: 1 }]);
     expect((await sync(env)).stored).toBe(1);
+    expect((await rowOf(env, job.stampId))?.state).toBe("stored");
+  }, 30_000);
+
+  test("a row that has no room to be listed keeps its place too (MUTATION: count the turn)", async () => {
+    const env = envOf();
+    const first = await checkedJob(env, texts(4));
+    await checkedJob(env, texts(4));
+    // One unit for the first row's listings, one for each of its files, and one left: not enough to list the second.
+    await sync(env, { max_objects: first.files.size + 2 });
+    const rows = await env.DB.prepare(
+      "SELECT state, copied, last_attempt_at IS NULL AS waited FROM compute_derivatives ORDER BY state",
+    ).all();
+    expect(rows.results).toEqual([
+      { state: "copying", copied: 0, waited: 1 },
+      { state: "stored", copied: first.files.size, waited: 0 },
+    ] as never);
+  }, 30_000);
+
+  test("a file whose digest its HEAD names is not read, and takes nothing of what a pass may read (MUTATION: count every file)", async () => {
+    seams.NEMAR_CHECKSUM_RUNNER_VERSION = "2.0.0";
+    const env = envOf();
+    const extra = Array.from(
+      { length: 6 },
+      (_, i) => [`b${i}.bin`, enc(`file ${i}`)] as [string, Uint8Array],
+    );
+    const { job } = await runJob(env, { launcherVersion: "2.0.0", extra });
+    const r = await syncDerivatives(env, { maxHashBytes: 1 });
+    expect(r).toMatchObject({ stored: 1, errored: 0 });
     expect((await rowOf(env, job.stampId))?.state).toBe("stored");
   }, 30_000);
 

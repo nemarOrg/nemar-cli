@@ -77,7 +77,10 @@ export const DIRECT_CHECK_MAX_BYTES = 128 * 1024 * 1024;
  */
 export const DIRECT_CHECK_BYTES_PER_PASS = DIRECT_CHECK_MAX_BYTES;
 
-/** What a pass has read of direct files, every row and every failed read counted, and the most it may. */
+/**
+ * What a pass has read of direct files, all its rows and every failed read counted, and the most it may. Only what
+ * arrives is counted: nothing for a file whose HEAD names its digest.
+ */
 export interface DirectReads {
   /** Every byte that is hashed. */
   bytes: number;
@@ -104,7 +107,7 @@ export interface DirectProduct {
   checked: boolean;
   /** The requests this pass may still send again. */
   retries: { left: number };
-  /** What this pass has read; the caller counts a group's files before it is verified (`countDirectReads`). */
+  /** What this pass has read, counted as it arrives. */
   reads: DirectReads;
 }
 
@@ -124,7 +127,8 @@ const isChecked = (path: string, checked: boolean): boolean =>
 /**
  * Where the group that starts at `start` ends (exclusive): at most `most` files and `DIRECT_GROUP_FILES`, and at most
  * `DIRECT_GROUP_READ_BYTES` to read, a larger file in a group of its own. A file that would take the pass over what it
- * may read (`reads`) waits for another pass, unless it is the first that is read.
+ * may read (`reads`) waits for another pass, unless it is the first that is read. Every file but a signal is taken for
+ * one that is read, because only its HEAD says that it need not be.
  */
 export function directGroupEnd(
   files: readonly DirectFile[],
@@ -152,19 +156,6 @@ export function directGroupEnd(
   return end;
 }
 
-/** Count the files of a group as read by the pass: their sizes, signals none. */
-export function countDirectReads(
-  reads: DirectReads,
-  files: readonly DirectFile[],
-  checked: boolean,
-): void {
-  for (const file of files) {
-    if (isSignalFile(file.path)) continue;
-    reads.bytes += file.size;
-    if (isChecked(file.path, checked)) reads.text += file.size;
-  }
-}
-
 /** Whether a request that failed so may succeed if it is sent again now. A time limit that passed is not tried again. */
 function mayPass(err: unknown): boolean {
   if (err instanceof StoreReadError || err instanceof DerivativeHeadError) {
@@ -190,8 +181,8 @@ class UnansweredError extends Error {
 /**
  * `request`, sent again after a short random pause while it may pass, there are tries and the pass has retries, each
  * as many requests as a read of that method takes. Notes the method in `answered` when it is answered.
- * `request` says what arrives. What a read that failed had read is counted for the pass, as text too with `text`, and
- * the read is not begun again when that takes the pass over what it may read: its CPU is spent all the same.
+ * `request` says what arrives, which is counted for the pass, as text too with `text`. A read of `size` bytes that broke
+ * is not begun again when that would take the pass over what it may read: the CPU of what it had read is spent.
  */
 async function withTries<T>(
   {
@@ -201,7 +192,7 @@ async function withTries<T>(
   }: { retries: { left: number }; answered: Set<Method>; reads: DirectReads },
   method: Method,
   request: (arrived: (bytes: number) => void) => Promise<T>,
-  text = false,
+  { size, text }: { size: number; text: boolean } = { size: 0, text: false },
 ): Promise<T> {
   const cost = method === "records" ? 2 : 1;
   for (let attempt = 1; ; attempt++) {
@@ -209,13 +200,15 @@ async function withTries<T>(
     try {
       const answer = await request((bytes) => {
         lost += bytes;
+        reads.bytes += bytes;
+        if (text) reads.text += bytes;
       });
       answered.add(method);
       return answer;
     } catch (err) {
-      reads.bytes += lost;
-      if (text) reads.text += lost;
-      const over = lost > 0 && (reads.bytes > reads.bytesMax || reads.text > reads.textMax);
+      const over =
+        lost > 0 &&
+        (reads.bytes + size > reads.bytesMax || (text && reads.text + size > reads.textMax));
       if (attempt >= DIRECT_TRIES || retries.left < cost || over || !mayPass(err)) {
         throw new UnansweredError(method, err);
       }
@@ -248,7 +241,7 @@ async function verifyFile(
         tries,
         "GET",
         (arrived) => checkPublicText(env, ref, file, arrived),
-        true,
+        { size: file.size, text: true },
       );
       if (read.kind === "later") throw notConfigured("GET");
       if (read.kind !== "checked") return MISMATCH;
@@ -265,7 +258,10 @@ async function verifyFile(
   // make up for it (ADR 0176 decision 8).
   if (isSignalFile(file.path)) return MISMATCH;
   const method = ref.store === "public" ? "GET" : "records";
-  const read = await withTries(tries, method, (arrived) => hashStoreObject(env, ref, arrived));
+  const read = await withTries(tries, method, (arrived) => hashStoreObject(env, ref, arrived), {
+    size: file.size,
+    text: false,
+  });
   if (read.kind === "later") throw notConfigured(method);
   return read.kind === "absent" ? MISMATCH : sameFile(file, read);
 }
@@ -364,7 +360,6 @@ export async function findDirectFacts(
     const end = directGroupEnd(files, at, budget.left, product.reads, product.checked);
     if (end === at) return 0;
     budget.left -= end - at;
-    countDirectReads(product.reads, files.slice(at, end), product.checked);
     const verdict = await verifyDirectGroup(rest, at, end);
     if (verdict.kind === "facts") return verdict.count;
     at = end;
