@@ -1482,9 +1482,9 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
     }
   }, 60_000);
 
-  test("(r1) a job whose list of files is over 8 MiB goes to the results bucket, and one within it direct (MUTATION: drop the limit; measure it in characters)", async () => {
+  test("(r1) a job whose list of files is over 6 MiB goes to the results bucket, and one within it direct (MUTATION: drop the limit; measure it in characters)", async () => {
     checkedLists();
-    // Paths of 500 characters, about 610 bytes a file in the list: 13,000 files are under 8 MiB and 14,500 over.
+    // Paths of 500 characters, about 610 bytes a file in the list: 9,500 files are under 6 MiB and 11,000 over.
     const long = (files: number) =>
       new Map(
         Array.from(
@@ -1492,8 +1492,8 @@ describe("a pipeline product goes straight into the public store (card D2)", () 
           (_, i) => [`product/${`${i}`.padEnd(480, "x")}.bin`, 1] as const,
         ),
       );
-    expect((await sentTo(long(13_000))).all).toEqual(DIRECT);
-    expect((await sentTo(long(14_500))).all).toEqual([HARNESS_BUCKETS.results]);
+    expect((await sentTo(long(9_500))).all).toEqual(DIRECT);
+    expect((await sentTo(long(11_000))).all).toEqual([HARNESS_BUCKETS.results]);
     // The limit itself, in bytes and not in characters.
     const product = {
       product_location: "a/",
@@ -3049,10 +3049,10 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
   const listText = async (job: Job) =>
     new TextDecoder().decode((await keptList(job)) as Uint8Array);
 
-  test("a list D1 has the digest of is still not used when it names another folder or is over 8 MiB (MUTATION: drop either check)", async () => {
+  test("a list D1 has the digest of is still not used when it names another folder or is over 6 MiB (MUTATION: drop either check)", async () => {
     for (const [what, forged] of [
       ["another folder", (t: string, job: Job) => t.replaceAll(`${job.id}/`, "nm000001/")],
-      ["over 8 MiB", (t: string) => t.padEnd(PRODUCT_LIST_MAX_BYTES + 1)],
+      ["over 6 MiB", (t: string) => t.padEnd(PRODUCT_LIST_MAX_BYTES + 1)],
     ] as [string, (text: string, job: Job) => string][]) {
       const env = envOf();
       const { job } = await checkedJob(env, texts(8));
