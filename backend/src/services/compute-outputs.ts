@@ -50,7 +50,8 @@
  * carved out of the bucket policy (`isDerivativesPrivate`), D6's `directRule` lists the recipe version, the folder
  * can be derived, and the size rules hold (a file over 1 GiB, and a derivative signal `.bzx` of any size, only with a
  * signed checksum, ADR 0176 decision 8; a `checked` job's public
- * `.json` and `.tsv` files at most `DIRECT_CHECK_MAX_BYTES` each). Anything else goes to the results bucket as before. The
+ * `.json` and `.tsv` files at most `DIRECT_CHECK_MAX_BYTES` each, and the list of its files at most
+ * `PRODUCT_LIST_MAX_BYTES`). Anything else goes to the results bucket as before. The
  * decision is written into `declared.json` (`product_location`, `product_records`, `product_rule`), which a replay
  * and every reader then follow, and the stamp's `product_signed_until` is raised to the addresses' expiry BEFORE
  * any address is signed, so the store's keying waits out every address it handed (decision 3). Every key is
@@ -103,6 +104,7 @@ import { DIRECT_CHECK_MAX_BYTES } from "./compute-direct-verify.js";
 import { type ComputeJobRow, TERMINAL_STATES_SQL, getJob } from "./compute-jobs.js";
 import { pipelineEligibleSql } from "./compute-pipeline-eligibility.js";
 import { getPolicy } from "./compute-policy.js";
+import { productListFits } from "./compute-product-list.js";
 import {
   type JobProduct,
   jobOutputRef,
@@ -310,7 +312,7 @@ const isText = (path: string): boolean => path.endsWith(".json") || path.endsWit
 async function decideProduct(
   env: Bindings,
   job: ComputeJobRow,
-  outputs: readonly { path: string; size: number }[],
+  outputs: readonly { path: string; size: number; sha256: string }[],
   checksums: boolean,
 ): Promise<JobProduct | null> {
   if (!productDirectEnabled(env)) return null;
@@ -369,7 +371,14 @@ async function decideProduct(
       return null;
     }
   }
-  return { product_location, product_records, product_rule: rule };
+  const decided: JobProduct = { product_location, product_records, product_rule: rule };
+  // Every pass over the row parses the list of its files (`compute-product-list.ts`), so that has a limit too.
+  const files = product.map((o) => ({
+    path: o.path.slice(RECIPE_PRODUCT_OUTPUT_PREFIX.length),
+    size: o.size,
+    sha256: o.sha256,
+  }));
+  return productListFits(decided, files) ? decided : null;
 }
 
 export type OutputsResult =

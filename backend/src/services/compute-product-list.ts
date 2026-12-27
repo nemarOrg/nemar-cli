@@ -26,7 +26,13 @@ import {
   productListRef,
   readStoreObject,
 } from "./compute-product-location.js";
-import { OUTPUTS_BODY_CEILING_BYTES } from "./compute-records.js";
+
+/**
+ * The most a list may take. A pass holds it, parsed, beside the files it checks: about ten times its size, and at the
+ * row's end twice more as descriptions. The largest of the datasets sized on 2026-12-15 needs 4.7 MiB (3,522
+ * recordings). A job whose list would be larger does not go direct (`decideProduct` in `compute-outputs.ts`).
+ */
+export const PRODUCT_LIST_MAX_BYTES = 8 * 1024 * 1024;
 
 export const PRODUCT_LIST_FORMAT = "nemar.product-list.v1";
 
@@ -58,6 +64,15 @@ export function productListText(kept: KeptProduct): { text: string; sha256: stri
   return { text, sha256 };
 }
 
+/** Whether the list of a product is within its limit. `files` is each file's path in the product, size and SHA-256. */
+export function productListFits(
+  product: JobProduct,
+  files: readonly { path: string; size: number; sha256: string }[],
+): boolean {
+  const { text } = productListText({ product, files: files.map((f) => ({ source: "", ...f })) });
+  return new TextEncoder().encode(text).length <= PRODUCT_LIST_MAX_BYTES;
+}
+
 /** Write a list; R2 refuses bytes that are not of that digest. */
 export async function writeProductList(
   records: R2Bucket,
@@ -72,7 +87,7 @@ export async function writeProductList(
 
 /**
  * The list kept for a row, or null when there is none whose bytes have the digest D1 holds for the row and its job
- * (`sha256`): missing, cut, changed or over 64 MiB. A bucket that cannot be read throws.
+ * (`sha256`): missing, cut, changed or over the limit. A bucket that cannot be read throws.
  */
 export async function readProductList(
   records: R2Bucket,
@@ -82,7 +97,7 @@ export async function readProductList(
   const read = await readStoreObject(
     { COMPUTE_RECORDS: records },
     productListRef(row),
-    OUTPUTS_BODY_CEILING_BYTES,
+    PRODUCT_LIST_MAX_BYTES,
   );
   if (read.kind !== "ok") return null;
   if (createHash("sha256").update(read.bytes).digest("hex") !== sha256) return null;
