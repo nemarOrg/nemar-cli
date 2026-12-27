@@ -73,6 +73,11 @@
  *    size and SHA-256 where it is, checks a `checked` version for runner facts, writes the full description to the
  *    records prefix and the public one to the folder, and stores it. Its cleanup deletes every S3 version and delete
  *    marker under the folder and the records prefix. A results job is copied as before (the rollback path).
+ *  - A DIRECT PRODUCT'S LIST IS KEPT FROM KEYING TO STORING (`compute-product-list.ts`). What a row's files are checked
+ *    against is written to the private records bucket before the row is made, its digest into D1 with the row, and it
+ *    is deleted when the row is stored, when an ended row is cleaned (`cleanRow`), when an orphaned folder is swept and
+ *    when a deleted dataset is purged. A row keyed before lists were kept, and one whose list was lost, is read from
+ *    the results bucket (`directProduct`).
  *  - A DIRECT PRODUCT THAT NEVER BECOMES A STORED DERIVATIVE IS SWEPT (card D4; ADR 0175 decision 6). The daily pass
  *    and a manual sync (never the storing tick) delete, in bounded batches and by version id, the public folder and
  *    records prefix of a direct job whose fate was decided and that ended `ORPHAN_DAYS` ago, unless a copying or
@@ -155,8 +160,9 @@ import {
   TABLE_READ_MAX_BYTES,
 } from "./compute-derivative-constants.js";
 import {
+  DIRECT_CHECK_BYTES_PER_PASS,
+  type DirectReads,
   directGroupEnd,
-  directReadBytes,
   findDirectFacts,
   verifyDirectGroup,
 } from "./compute-direct-verify.js";
@@ -171,6 +177,14 @@ import {
 } from "./compute-pipeline-eligibility.js";
 import { resolveDecidedStored } from "./compute-pipeline-progress.js";
 import { TUPLE_MISMATCH_WORD } from "./compute-pipeline.js";
+import {
+  type KeptProduct,
+  type ProductFile,
+  namesFolderOf,
+  productListText,
+  readProductList,
+  writeProductList,
+} from "./compute-product-list.js";
 import {
   type JobProduct,
   type LocatedDerivative,
@@ -188,6 +202,8 @@ import {
   legacyDerivativeLocation,
   legacyDerivativeLocationSql,
   listStoreObjects,
+  productListKeyOf,
+  productListRef,
   publicStoreOptions,
   readJobProduct,
   readStoreObject,
@@ -225,6 +241,14 @@ import {
 } from "./s3.js";
 
 // --- Words and bounds ---------------------------------------------------------------------------------------
+
+/**
+ * The audit action a direct row's insert or restore writes in its own batch, only when it made the row: `resource_type`
+ * 'compute_derivative', `resource_id` the key, and in its details the job and the SHA-256 of the product list kept for
+ * it (`compute-product-list.ts`). A later pass reads there what the list must be (`copyingRowsSql`). It is in the audit
+ * log because that needs no migration and nothing prunes it.
+ */
+export const PRODUCT_LIST_AUDIT_ACTION = "compute.derivative.list_kept";
 
 /** What a call copies at most when it is not told: each object is one unit. */
 export const DERIVATIVE_DEFAULT_MAX_OBJECTS = 100;
@@ -301,12 +325,15 @@ export const DERIVATIVE_TICK_SUBREQUEST_CEILING = 300;
  *     stored-checkpoint scan, 1 each;
  *   a stamp: its declaration when its product went direct (1, card D2), its specification (1), recordings table
  *     (2), record (2) and manifest (2) read, then the insert and the read of the row that holds its key, and at
- *     the dearest (no holder) the dataset read and the skip: 12;
+ *     the dearest (no holder) the dataset read and the skip: 12 (a direct one's table and record are 1 each, and
+ *     its product list is written before the insert, 1: 11, and 12 with a per-store file read);
  *   a copying row: its turn and its manifest (3), and its end at the dearest, the description (the record 2, the
  *     version 1, the put 1), the store 1 and a late object dropped (2): 10 (a failure is 4: the statement, and a
  *     listing, a delete and a count of its own key). A row stored direct (card D2 decision 19) costs no more: its
- *     turn, its declaration and its manifest (4), and at its end the description (the record 1, the version 1,
- *     the two puts 2) and the store 1: 9 (a turn that ends at an unread file instead asks the store for another
+ *     turn and its product list (2; for a row keyed with none its declaration and its manifest instead, 4), and at
+ *     its end the description (the record 1, the version 1, the two puts 2), the store 1 and the list deleted 1 (none
+ *     to delete for a row keyed with none): 9 at most (a turn that finds the list lost reads the declaration and the
+ *     manifest, writes it again and ends: 6; a turn that ends at an unread file instead asks the store for another
  *     file and counts itself: 2); a runner-fact failure instead ends the row and deletes one batch
  *     of its public versions (the statement, a version listing, a delete and the count: 4), the rest left to the
  *     daily cleanup; its two listings (two calls per 1,000 objects) are charged to the object budget
@@ -619,16 +646,6 @@ function storesOf(env: Bindings): Stores | null {
 
 // --- The product ----------------------------------------------------------------------------------------------
 
-/** One file of a job's product: where it is in the results bucket, and where it goes under the key. */
-export interface ProductFile {
-  /** The manifest's path, `product/<relative path>`. */
-  source: string;
-  /** The path under the derivative's location (d/<key>/). */
-  path: string;
-  size: number;
-  sha256: string;
-}
-
 type ProductRead = { kind: "ok"; files: ProductFile[] } | { kind: "absent" } | { kind: "invalid" };
 
 const compareCodeUnits = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -700,8 +717,8 @@ type Keying =
       bytes: number;
       /** The stores a version 3 run left unread, when there are any: a partial derivative. Null otherwise. */
       unreadStores: number | null;
-      /** Whether the job's product went direct (card D2): its row is inserted with a NULL location. */
-      direct: boolean;
+      /** For a job whose product went direct (card D2: its row is inserted with a NULL location), its list; else null. */
+      direct: { target: LocatedDerivative; list: { text: string; sha256: string } } | null;
     }
   | { kind: "unkeyable"; word: UnkeyableWord; field?: string }
   | { kind: "later" };
@@ -1049,7 +1066,10 @@ export async function keyStamp(
       objectCount: files.files.length,
       bytes,
       unreadStores,
-      direct: product !== null,
+      direct:
+        product === null
+          ? null
+          : { target, list: productListText({ product, files: files.files }) },
     };
   } catch (err) {
     if (err instanceof DerivativeContractError) return unkeyable("key_invalid", err.field);
@@ -1328,14 +1348,20 @@ export const CLEAN_ROWS_SQL = `SELECT key, copied, dataset_id, version, recipe, 
  * their address, a dataset can be public and still not `eligible` (the rule keying uses), and while the row is copying
  * the orphan sweep leaves its folder alone, so a runner fact in it would otherwise stay public with no end. Only the
  * storing waits: once every file is checked, the row is not taken again until its dataset qualifies.
+ * `list_sha256` is the digest of the product list kept for the row's own job, NULL when none was: read only for the rows
+ * taken, in the order they were taken.
  */
 const copyingRowsSql = (
   eligible: string,
-): string => `SELECT ${DERIVATIVE_COLUMNS} FROM compute_derivatives
+): string => `SELECT r.*, (SELECT json_extract(a.details, '$.sha256') FROM audit_log a
+    WHERE a.resource_type = 'compute_derivative' AND a.resource_id = r.key
+      AND a.action = '${PRODUCT_LIST_AUDIT_ACTION}' AND json_extract(a.details, '$.job_id') = r.job_id
+    ORDER BY a.id DESC LIMIT 1) AS list_sha256
+  FROM (SELECT ${DERIVATIVE_COLUMNS} FROM compute_derivatives
  WHERE state = 'copying' AND expires_at IS NULL AND ${DATASET_FILTER_SQL("compute_derivatives", "?2")}
    AND (location IS NOT NULL OR copied < object_count OR ${ROW_DATASET_SQL(eligible)})
  ORDER BY ${SERVED_FIRST_SQL("compute_derivatives", "location IS NULL")},
-          last_attempt_at IS NOT NULL, last_attempt_at ASC, created_at ASC, key ASC LIMIT ?1`;
+          last_attempt_at IS NOT NULL, last_attempt_at ASC, created_at ASC, key ASC LIMIT ?1) r`;
 
 /** The production text of the scan; an environment gets its own through {@link derivativeSql}. */
 export const COPYING_ROWS_SQL = copyingRowsSql(PIPELINE_ELIGIBLE_SQL);
@@ -1345,6 +1371,10 @@ export const COPYING_ROWS_SQL = copyingRowsSql(PIPELINE_ELIGIBLE_SQL);
  * can fail, be cleaned and be started again by a later run of its key (`RESTORE_KEY_SQL`) while a slow pass still
  * works on the old run's files, and what that pass found says nothing of the new one's.
  */
+
+/** Give a direct row its place back after a turn that did nothing. `?1` key, `?2` its job, `?3` its turn before. */
+export const GIVE_TURN_BACK_SQL = `UPDATE compute_derivatives SET last_attempt_at = ?3
+ WHERE key = ?1 AND job_id = ?2 AND state = 'copying' AND location IS NULL`;
 
 /** A row's turn: when the sync last worked on it. `?1` key, `?2` its job. */
 export const TOUCH_ROW_SQL = `UPDATE compute_derivatives SET last_attempt_at = datetime('now')
@@ -1622,6 +1652,9 @@ interface Budget {
   left: number;
 }
 
+/** A row as the copying scan reads it, with the digest of the product list kept for its job. */
+type CopyingRow = DerivativeRow & { list_sha256: string | null };
+
 /** The two budgets of a call: objects copied, and keys deleted (a budget of its own, see the header). */
 interface Budgets {
   copies: Budget;
@@ -1633,8 +1666,8 @@ interface Budgets {
    * subrequests an object is counted at (`derivativeTickWorstCase`).
    */
   retries: Budget;
-  /** The bytes a pass reads to hash a direct row's files (`DIRECT_HASH_BYTES_PER_PASS` unless a caller says). */
-  hashBytes: number;
+  /** What the pass has read of its direct rows' files, and the most it may, all rows together. */
+  reads: DirectReads;
   deletes: Budget;
   /**
    * What a row that fails during the pass cleans: every failed or expired row with objects left (`all`, the
@@ -1679,20 +1712,23 @@ async function deleteDirectSome(
   return deleteFolderSome(
     stores,
     derivativePublicPrefixOf(row),
-    records ? derivativeRecordsPrefixOf(row) : null,
+    derivativeRecordsPrefixOf(row),
+    !records,
     budget,
   );
 }
 
 /**
  * One batch of a folder's deletes, by its prefixes: the versions and delete markers of the public prefix by version
- * id, or, once its listing is empty, the objects of the records prefix (none when `records` is null). A version page
- * that is empty but truncated is not an empty folder (review round 1, finding 6): it deletes nothing and is not done.
+ * id, or, once its listing is empty, the objects of the records prefix and the product list kept beside it (the list
+ * alone with `keepRecords`). A version page that is empty but truncated is not an empty folder (review round 1, finding
+ * 6): it deletes nothing and is not done.
  */
 async function deleteFolderSome(
   stores: Stores,
   publicPrefix: string,
-  records: string | null,
+  recordsPrefix: string,
+  keepRecords: boolean,
   budget: Budget,
 ): Promise<{ deleted: number; done: boolean }> {
   const options = publicStoreOptions(stores.env);
@@ -1707,8 +1743,13 @@ async function deleteFolderSome(
     return { deleted: listed.versions.length, done: false };
   }
   if (listed.truncated) return { deleted: 0, done: false };
-  if (records === null) return { deleted: 0, done: true };
-  return deleteSome(stores.records, records, budget);
+  if (keepRecords) {
+    await stores.records.delete(productListKeyOf(recordsPrefix));
+    return { deleted: 0, done: true };
+  }
+  // Without its last slash the prefix names the folder's files and the list beside it, and nothing else: a folder ends
+  // in its job's id, whose length is fixed.
+  return deleteSome(stores.records, recordsPrefix.slice(0, -1), budget);
 }
 
 /**
@@ -1898,9 +1939,28 @@ async function keyNewStamps(
         continue;
       }
       const map = resolved.kind === "map" ? resolved.map : null;
-      let inserted: D1Result;
+      // The list first: a row never stands without the list it was made with. A list no row was made for is deleted
+      // with its folder by the orphan sweep, and only once the stamp's fate is decided (`ORPHAN_DECIDED_SQL`): until
+      // then the next pass keys the stamp again and writes the same list.
+      const direct = decision.direct;
+      if (direct !== null) await writeProductList(stores.records, direct.target, direct.list);
+      const listAudit =
+        direct === null
+          ? []
+          : [
+              db.prepare(AUDIT_IF_PREVIOUS_CHANGED_SQL).bind(
+                ...auditLogParams({
+                  userId: null,
+                  action: PRODUCT_LIST_AUDIT_ACTION,
+                  resourceType: "compute_derivative",
+                  resourceId: decision.key,
+                  details: JSON.stringify({ job_id: stamp.job_id, sha256: direct.list.sha256 }),
+                }),
+              ),
+            ];
+      let inserted: D1Result | undefined;
       try {
-        inserted = await db
+        const insert = db
           .prepare(sql.insert)
           .bind(
             decision.key,
@@ -1922,16 +1982,16 @@ async function keyNewStamps(
             checkpointMapOf(map),
             stamp.parent_key,
             decision.unreadStores,
-            decision.direct ? 1 : 0,
-          )
-          .run();
+            direct === null ? 0 : 1,
+          );
+        [inserted] = await db.batch([insert, ...listAudit]);
       } catch (err) {
         // Another call made this stamp's own row between the read and the insert: it is made, not an error.
         if (!looksUnique(err, "stamp_id")) throw err;
         counts.duplicate++;
         continue;
       }
-      if ((inserted.meta?.changes ?? 0) > 0) {
+      if ((inserted?.meta?.changes ?? 0) > 0) {
         counts.created++;
         continue;
       }
@@ -1967,8 +2027,9 @@ async function keyNewStamps(
               checkpointMapOf(map),
               stamp.parent_key,
               held.stamp_id,
-              decision.direct ? 1 : 0,
+              direct === null ? 0 : 1,
             ),
+          ...listAudit,
           db.prepare(RESTORE_SKIP_OLD_SQL).bind(decision.key, stamp.id, held.stamp_id),
           db.prepare(RESTORE_REPOINT_SQL).bind(decision.key, stamp.id, held.stamp_id),
         ]);
@@ -2279,7 +2340,10 @@ async function copyRow(
 
 // --- Storing a row whose product went direct (card D2) ---------------------------------------------------------
 
-/** The bytes one pass hashes at most (card D2 decision 7); a larger file is hashed alone, in a pass of its own. */
+/**
+ * The bytes one pass reads of its direct rows' files at most (card D2 decision 7), all rows together; a larger file is
+ * the only one its pass reads. The public text among them has a smaller limit (`DIRECT_CHECK_BYTES_PER_PASS`).
+ */
 export const DIRECT_HASH_BYTES_PER_PASS = 256 * 1024 * 1024;
 
 /**
@@ -2300,6 +2364,14 @@ const isCheckedText = (path: string): boolean => path.endsWith(".json") || path.
  */
 export const DIRECT_UNREAD_TURNS = 96;
 export const DIRECT_UNREAD_SPACING_MINUTES = 10;
+
+/**
+ * A turn in which a direct row did nothing, because rows before it had left the pass no budget for it, is not one: the
+ * row keeps the place it had, so it is not sent behind every other for having waited.
+ */
+async function giveTurnBack(db: D1Database, row: DerivativeRow): Promise<void> {
+  await db.prepare(GIVE_TURN_BACK_SQL).bind(row.key, row.job_id, row.last_attempt_at).run();
+}
 
 /** End a row stored direct `failed` (its objects left to the orphan sweep), and say so. */
 async function failDirectRow(
@@ -2347,11 +2419,61 @@ async function unreadTurn(
 }
 
 /**
+ * What a direct row's files are checked against. The list kept at its keying, when D1 holds the digest of one and the
+ * bytes are of that digest. Otherwise the job's declaration and manifest in the results bucket: for a row keyed before
+ * lists were kept that is the answer, as it was then; for a row whose list was lost they are taken only if they give
+ * the very list D1 holds the digest of, which is then written again and the row waits for its next turn (`later`).
+ * Neither is taken if it names another folder than the row's.
+ * A word when neither is there or neither is right: nothing can say what the files should be, so the row ends, never
+ * stored, and the orphan sweep deletes its files. The word is `source_missing` when there was nothing to compare, and
+ * `upload_mismatch` for a declaration of another folder; the cleanup and the sweep do the same for both. A store that
+ * cannot be read throws, and the row waits.
+ */
+async function directProduct(
+  stores: Stores,
+  row: CopyingRow,
+): Promise<KeptProduct | "later" | DerivativeFailure> {
+  if (row.list_sha256 !== null) {
+    const kept = await readProductList(stores.records, row, row.list_sha256);
+    if (kept !== null && namesFolderOf(kept.product, row)) return kept;
+  }
+  const product = await readJobProduct(stores.env, row.job_id);
+  if (product === null) return "source_missing";
+  if (!namesFolderOf(product, row)) return "upload_mismatch";
+  const manifest = await readProductFiles(stores.results, row.job_id);
+  if (manifest.kind !== "ok") return "source_missing";
+  const found = { product, files: manifest.files };
+  if (row.list_sha256 === null) return found;
+  const list = productListText(found);
+  if (list.sha256 !== row.list_sha256) return "source_missing";
+  await writeProductList(stores.records, row, list);
+  console.warn(`[compute-derivatives] product_list_rewritten key=${row.key.slice(0, 12)}`);
+  return "later";
+}
+
+/**
+ * Delete the list kept for a row that is stored. One can stay behind in three ways: this delete fails, which is logged
+ * and the row stands; the previous release, which knows no list, stored the row; or a slow pass that was keying the
+ * same stamp wrote the list after another pass had stored the row and deleted it. It is private, and it goes with the
+ * row's expiry or the dataset's purge.
+ */
+async function dropProductList(stores: Stores, row: CopyingRow): Promise<void> {
+  if (row.list_sha256 === null) return;
+  try {
+    await stores.records.delete(productListRef(row).key);
+  } catch (err) {
+    console.error(
+      `[compute-derivatives] product_list_left key=${row.key.slice(0, 12)} error=${errorName(err)}`,
+    );
+  }
+}
+
+/**
  * Verify and publish a row whose product went direct (card D2 decision 7), within the budget: no byte is copied.
  * At its first turn (`copied = 0`) its public folder and records prefix together must list exactly the manifest's
  * product files at their sizes; then the files, in manifest order from `copied`, are verified in groups
  * (`verifyDirectGroup` in `compute-direct-verify.ts`, which says how each kind of file is checked), one object unit of
- * the budget a file and at most `Budgets.hashBytes` a turn, and each group's verified files are counted in one
+ * the budget a file and no more bytes than the pass has left (`Budgets.reads`), and each group's verified files are counted in one
  * statement. When every file holds, the full `derivative.json` goes to the records prefix and the public one to the
  * folder, and the row is stored. A difference fails the row `upload_mismatch` with `copied = 0` (the cleanup never selects it; its objects
  * are the orphan sweep's, card D4). A runner fact fails it `runner_facts_public` with its count of objects left
@@ -2371,7 +2493,7 @@ async function unreadTurn(
 async function storeDirectRow(
   stores: Stores,
   db: D1Database,
-  row: DerivativeRow,
+  row: CopyingRow,
   budgets: Budgets,
   counts: DerivativeSyncCounts,
   storeSql: string,
@@ -2382,18 +2504,13 @@ async function storeDirectRow(
     counts.later++;
     return;
   }
-  // The job's declaration says where its product went and by which rule; it must be this row's folder.
-  const product = await readJobProduct(stores.env, row.job_id);
-  if (
-    product === null ||
-    product.product_location !== derivativePublicPrefixOf(row) ||
-    product.product_records !== derivativeRecordsPrefixOf(row)
-  ) {
-    return failDirectRow(db, row, "upload_mismatch", counts);
+  const kept = await directProduct(stores, row);
+  if (kept === "later") {
+    counts.later++;
+    return;
   }
-  const manifest = await readProductFiles(stores.results, row.job_id);
-  if (manifest.kind !== "ok") return failDirectRow(db, row, "source_missing", counts);
-  const files = manifest.files;
+  if (typeof kept === "string") return failDirectRow(db, row, kept, counts);
+  const { product, files } = kept;
   if (files.length !== row.object_count) return failDirectRow(db, row, "upload_mismatch", counts);
   const checked = product.product_rule === "checked";
 
@@ -2403,7 +2520,9 @@ async function storeDirectRow(
     // need more than what is left waits for a pass where it comes first; one that needs more than a whole pass
     // takes the pass (at most one object unit over, since the largest product needs 50, the tick's budget).
     const units = directListingUnits(files.length);
-    if (budgets.copies.left <= units && budgets.copies.left < budgets.copiesFull) return;
+    if (budgets.copies.left <= units && budgets.copies.left < budgets.copiesFull) {
+      return giveTurnBack(db, row);
+    }
     budgets.copies.left -= Math.min(units, budgets.copies.left - 1);
     const listedPublic = await listStoreObjects(stores.env, "public", product.product_location);
     const listedRecords = await listStoreObjects(stores.env, "records", product.product_records);
@@ -2425,16 +2544,15 @@ async function storeDirectRow(
     }
   }
 
-  let read = 0;
   let progressed = false;
-  const verifying = { env: stores.env, row, files, checked, retries: budgets.retries };
+  const { retries, reads } = budgets;
+  const verifying = { env: stores.env, row, files, checked, retries, reads };
   while (copied < files.length && budgets.copies.left > 0) {
-    // A file over the pass's read budget is read alone, in a pass of its own.
+    // A file that the pass has no bytes left for waits for one that has, where its row comes before others that read.
     const most = row.attempts > 0 && !progressed ? 1 : budgets.copies.left;
-    const end = directGroupEnd(files, copied, most, read, budgets.hashBytes);
+    const end = directGroupEnd(files, copied, most, reads, checked);
     if (end === copied) break;
     budgets.copies.left -= end - copied;
-    read += directReadBytes(files.slice(copied, end));
     const verdict = await verifyDirectGroup(verifying, copied, end);
     if (verdict.kind === "facts") {
       return failRunnerFacts(stores, db, row, verdict.count, budgets, counts);
@@ -2454,12 +2572,15 @@ async function storeDirectRow(
     if (verdict.unread !== null) {
       if (!(await unreadTurn(db, row, verdict.unread, progressed, counts))) return;
       // The row ends. A fact in a file nobody looked at must still delete the product now, not in the sweep's time.
-      const facts = await findDirectFacts(verifying, copied + 1, budgets.copies, budgets.hashBytes);
+      const facts = await findDirectFacts(verifying, copied + 1, budgets.copies);
       if (facts > 0) return failRunnerFacts(stores, db, row, facts, budgets, counts);
       return failDirectRow(db, row, "upload_mismatch", counts);
     }
   }
-  if (copied < files.length) return;
+  if (copied < files.length) {
+    if (!progressed) await giveTurnBack(db, row);
+    return;
+  }
 
   // Publish: the full description beside the runner file, the public one in the folder, then the row.
   const text = await describe(stores, db, row, files, null, product);
@@ -2475,8 +2596,10 @@ async function storeDirectRow(
     "application/json",
   );
   const stored = await db.prepare(storeSql).bind(row.key, row.job_id).run();
-  if ((stored.meta?.changes ?? 0) > 0) counts.stored++;
-  else {
+  if ((stored.meta?.changes ?? 0) > 0) {
+    counts.stored++;
+    await dropProductList(stores, row);
+  } else {
     counts.later++;
     console.warn(
       `[compute-derivatives] direct_not_stored key=${row.key.slice(0, 12)} dataset=${row.dataset_id}`,
@@ -2602,11 +2725,16 @@ export async function syncDerivatives(
     copies: { left: copies },
     copiesFull: copies,
     retries: { left: copies },
-    hashBytes: bounded(
-      options.maxHashBytes,
-      DIRECT_HASH_BYTES_PER_PASS,
-      DIRECT_HASH_BYTES_PER_PASS,
-    ),
+    reads: {
+      bytes: 0,
+      bytesMax: bounded(
+        options.maxHashBytes,
+        DIRECT_HASH_BYTES_PER_PASS,
+        DIRECT_HASH_BYTES_PER_PASS,
+      ),
+      text: 0,
+      textMax: DIRECT_CHECK_BYTES_PER_PASS,
+    },
     deletes: {
       left: bounded(
         options.maxDeletes,
@@ -2682,7 +2810,7 @@ export async function syncDerivatives(
   if (keying) {
     try {
       const text = derivativeSql(env);
-      const rows = (await db.prepare(text.copying).bind(maxRows, datasets).all<DerivativeRow>())
+      const rows = (await db.prepare(text.copying).bind(maxRows, datasets).all<CopyingRow>())
         .results;
       for (const row of rows) {
         if (budgets.copies.left < 1) break;
@@ -4520,7 +4648,8 @@ async function sweepStamp(
       const batch = await deleteFolderSome(
         stores,
         folder.public,
-        still.keep_records === 1 ? null : folder.records,
+        folder.records,
+        still.keep_records === 1,
         budget,
       );
       counts.deleted += batch.deleted;
