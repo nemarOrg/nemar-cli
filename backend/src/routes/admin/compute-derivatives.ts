@@ -176,7 +176,8 @@ const takedownBody = z
 
 /**
  * The body of a sync: nothing, or how many objects it may copy or delete, and the datasets it keys and stores
- * (card D2 decision 12: 1 to 50 ids, each once; expiry and cleanup stay global).
+ * (card D2 decision 12: 1 to 50 ids, each once; expiry and cleanup stay global). `pass: "direct"` runs the direct pass
+ * instead (ADR 0175, amendment of 2026-12-26), as its trigger does but over every stamp, and answers what it took.
  */
 const syncBody = z
   .object({
@@ -187,6 +188,7 @@ const syncBody = z
       .max(DERIVATIVE_SYNC_DATASETS_MAX)
       .refine((ids) => new Set(ids).size === ids.length, { message: "each dataset once" })
       .optional(),
+    pass: z.literal("direct").optional(),
   })
   .strict();
 
@@ -250,9 +252,11 @@ export function registerComputeDerivativeAdminRoutes(admin: AdminRouter): void {
       const result = await syncDerivatives(c.env, {
         maxObjects: body.data.max_objects,
         ...(body.data.datasets === undefined ? {} : { datasets: body.data.datasets }),
+        ...(body.data.pass === undefined ? {} : { scope: body.data.pass }),
       });
       if (!result.available) return refuseDerivative(c, "derivatives_unavailable");
-      const { available: _available, ...counts } = result;
+      const { available: _available, work, ...rest } = result;
+      const counts = { ...rest, ...work };
       // Counts only: what a sync did, never a key or a path.
       await auditLogStatement(c.env.DB, {
         userId: c.get("user").id,

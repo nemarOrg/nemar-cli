@@ -1908,6 +1908,12 @@ export const DerivativeSyncResponseSchema = z
     datasets_purging: z.number().optional(),
     /** Object versions, delete markers and records objects of deleted datasets purged this pass (card D8). */
     objects_purged: z.number().optional(),
+    /** What a direct pass took (`pass: "direct"`): absent from any other, and from an older Worker. */
+    elapsed_ms: z.number().optional(),
+    requests: z.number().optional(),
+    retries: z.number().optional(),
+    read_bytes: z.number().optional(),
+    text_bytes: z.number().optional(),
   })
   .passthrough();
 

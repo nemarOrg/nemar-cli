@@ -531,6 +531,18 @@ describe("sync", () => {
     expect(r.stdout).toContain("purge: datasets owing 0, objects purged 0");
   });
 
+  test("--direct asks for the direct pass and prints what it took; no other sync does either (MUTATION: drop the option from the body)", async () => {
+    const r = await runCli("admin", ["sync", "--direct"]);
+    expect(r.exitCode).toBe(0);
+    expect(lastSyncBody).toEqual({ pass: "direct" });
+    expect(r.stdout).toMatch(
+      /took \d+\.\d s, 0 requests, 0 sent again; read 0 bytes, 0 of them text/,
+    );
+    const plain = await runCli("admin", ["sync"]);
+    expect(lastSyncBody).toEqual({});
+    expect(plain.stdout).not.toContain("took ");
+  });
+
   test("it prints how many deleted datasets owe a purge (card D8; MUTATION: drop the purge line)", async () => {
     // A deleted dataset (no dataset row) whose record waits for an address that is still live: owed, not purged yet.
     await fx
