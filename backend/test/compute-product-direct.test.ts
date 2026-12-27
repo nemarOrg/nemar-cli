@@ -107,6 +107,7 @@ import { declaredKey, readJobProduct } from "../src/services/compute-product-loc
 import { sha256Hex } from "../src/services/compute-records";
 import { signComputeToken } from "../src/services/compute-tokens";
 import { deleteDatasetCascade } from "../src/services/deletion";
+import { type StoreAge, runDirectStoreAgeCron } from "../src/services/direct-store-age";
 import { deleteDatasetObjects, presignDerivativePut, s3OptionsFromEnv } from "../src/services/s3";
 import { hashApiKey } from "../src/services/token";
 import type { Bindings } from "../src/types/bindings";
@@ -4218,6 +4219,240 @@ describe("a direct product is verified in groups (ADR 0175 decision 4)", () => {
     );
     expect(line?.line).not.toContain("awaiting_addresses");
     expect(line?.line).not.toContain(job.id);
+  }, 30_000);
+
+  // --- The age alarm (services/direct-store-age.ts) ---
+
+  /** The look in exact production, with the lines it logged and the word it failed with. */
+  async function ageLook(env: Bindings, over: Partial<Bindings> = {}) {
+    const lines: string[] = [];
+    const spy = spyOn(console, "error").mockImplementation((line: string) => void lines.push(line));
+    try {
+      const age = await runDirectStoreAgeCron({ ...env, ...PRODUCTION, ...over });
+      return { age, failed: null, lines };
+    } catch (err) {
+      return { age: null, failed: (err as Error).name, lines };
+    } finally {
+      spy.mockRestore();
+    }
+  }
+  const endedAgo = (job: Job, hours: number) =>
+    sql(
+      job.env,
+      `UPDATE compute_jobs SET ended_at = datetime('now', '-${hours} hours') WHERE id = ?1`,
+      job.jobId,
+    );
+  /** Make the runs of `job`'s image the policy's current release. */
+  const releaseOf = async (job: Job) => {
+    const { image_digest } = (await job.env.DB.prepare(
+      "SELECT image_digest FROM compute_jobs WHERE id = ?1",
+    )
+      .bind(job.jobId)
+      .first<{ image_digest: string }>()) as { image_digest: string };
+    const pipelines = { release: { images: { cuda: { digest: image_digest } } } };
+    await sql(
+      job.env,
+      "INSERT INTO compute_policy (policy_json, set_by) VALUES (?1, ?2)",
+      JSON.stringify({ ...DEFAULT_COMPUTE_POLICY, pipelines }),
+      users.owner,
+    );
+  };
+  const image = (job: Job, digit: string) =>
+    sql(
+      job.env,
+      "UPDATE compute_jobs SET image_digest = ?1 WHERE id = ?2",
+      `sha256:${digit.repeat(64)}`,
+      job.jobId,
+    );
+  const versionOf = (job: Job, version: string) =>
+    sql(
+      job.env,
+      "UPDATE compute_pipeline_stamps SET recipe_version = ?1 WHERE id = ?2",
+      version,
+      job.stampId,
+    );
+
+  test("a direct product is said at 3 days and fails the look at 7, and with the storing switch off it is said and nothing fails (MUTATION: move either bound; fail whatever the switch)", async () => {
+    const env = envOf();
+    const { job } = await checkedJob(env, texts(1));
+    for (const [hours, off, days, failed] of [
+      [71, false, null, null],
+      [73, false, 3, null],
+      [167, false, 6, null],
+      [169, false, 7, "DirectProductsWaiting"],
+      [71, true, null, null],
+      [73, true, 3, null],
+      [24 * 40, true, 40, null],
+    ] as const) {
+      await endedAgo(job, hours);
+      const look = await ageLook(env, off ? { COMPUTE_DERIVATIVES_CRON: undefined } : {});
+      expect([hours, off, look.failed]).toEqual([hours, off, failed]);
+      expect(look.lines).toEqual(
+        days === null
+          ? []
+          : [
+              `[direct-store-age] storing=${off ? "off" : "on"} unkeyed=1 copying=0 oldest_days=${days} ineligible=0 superseded=0 copied=0`,
+            ],
+      );
+      expect(look.age?.oldest_days ?? null).toBe(failed === null ? days : null);
+    }
+  }, 30_000);
+
+  test("the look runs in exact production only, and elsewhere reads nothing (MUTATION: drop the fence)", async () => {
+    const untouched = new Proxy({} as D1Database, {
+      get() {
+        throw new Error("the database was used");
+      },
+    });
+    for (const ENVIRONMENT of ["development", "staging", undefined]) {
+      const env = { ...envOf(), ...PRODUCTION, ENVIRONMENT, DB: untouched };
+      expect(await runDirectStoreAgeCron(env)).toBeNull();
+    }
+  });
+
+  test("the look sees what the storing passes pass over, and counts apart what may not be stored (MUTATION: drop any term)", async () => {
+    const env = envOf();
+    type Count = "unkeyed" | "copying" | "ineligible" | "superseded" | "copied" | null;
+    const cases: [name: string, change: string | null, kind: Count][] = [
+      ["a stamp nobody keyed", null, "unkeyed"],
+      [
+        "a job whose addresses never expired",
+        "s.product_signed_until = '2999-01-01 00:00:00'",
+        "unkeyed",
+      ],
+      ["a dataset that does not qualify", "d.visibility = 'private'", "ineligible"],
+      ["a product that was not direct", "s.product_signed_until = NULL", "copied"],
+      ["a skip", "s.derivative_skip = 'duplicate_key', derivative_skip_at = datetime('now')", null],
+      ["a failed stamp", "s.state = 'failed', refusal_code = 'job_cancelled'", null],
+      ["a failed job", "j.state = 'failed', failure_code = 'timeout'", null],
+      ["a swept folder", "s.product_swept_at = datetime('now')", null],
+      [
+        "a runner's own clock",
+        "j.ended_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-5 days')",
+        "unkeyed",
+      ],
+      [
+        "a runner's own clock, two days ago",
+        "j.ended_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-2 days')",
+        null,
+      ],
+      // Last, because the stamp sync of another job would resolve it.
+      ["a finished job whose stamp was never resolved", "s.state = 'dispatched'", "unkeyed"],
+    ];
+    const tables = {
+      j: ["compute_jobs", "id = ?1"],
+      s: ["compute_pipeline_stamps", "job_id = ?1"],
+      d: [
+        "datasets",
+        "dataset_id = (SELECT dataset_id FROM compute_pipeline_stamps WHERE job_id = ?1)",
+      ],
+    } as const;
+    const wanted = { unkeyed: 0, copying: 0, ineligible: 0, superseded: 0, copied: 0 };
+    const check = async (name: string) => {
+      const { age } = await ageLook(env, { COMPUTE_DERIVATIVES_CRON: undefined });
+      const { storing: _s, oldest_days: _o, ...counts } = age as StoreAge;
+      expect([name, counts]).toEqual([name, wanted]);
+    };
+    // Rows that are copying count from when they were made; one that ended, or is dated to end, does not wait.
+    for (const [name, change, kind] of [
+      ["a row without progress", "created_at = datetime('now', '-4 days')", "copying"],
+      ["a row made today", "created_at = datetime('now', '-1 days')", null],
+      [
+        "a row dated to expire",
+        "created_at = datetime('now', '-4 days'), expires_at = datetime('now')",
+        null,
+      ],
+    ] as const) {
+      const { job } = await checkedJob(env, texts(4));
+      await syncDerivatives(env, {
+        scope: "direct",
+        maxStamps: 1,
+        maxObjects: 3,
+        datasets: [job.id],
+      });
+      expect((await rowOf(env, job.stampId))?.state).toBe("copying");
+      await endedAgo(job, 24 * 9);
+      await sql(env, `UPDATE compute_derivatives SET ${change} WHERE stamp_id = ?1`, job.stampId);
+      if (kind !== null) wanted[kind]++;
+      await check(name);
+    }
+    for (const [name, change, kind] of cases) {
+      const { job } = await checkedJob(env, []);
+      await endedAgo(job, 24 * 5);
+      if (change !== null) {
+        const [table, where] = tables[change[0] as keyof typeof tables];
+        await sql(env, `UPDATE ${table} SET ${change.slice(2)} WHERE ${where}`, job.jobId);
+      }
+      if (kind !== null) wanted[kind]++;
+      await check(name);
+    }
+  }, 60_000);
+
+  test("a superseded version raises no alarm, the current one does, and a release with no run yet quiets nothing (MUTATION: drop the superseded kind; call every version superseded)", async () => {
+    const env = envOf();
+    const made: Job[] = [];
+    for (const [version, digit] of [
+      ["1.0.0-b8", "a"],
+      ["1.0.0-b9", "b"],
+    ] as const) {
+      const { job } = await checkedJob(env, []);
+      await versionOf(job, version);
+      await image(job, digit);
+      await endedAgo(job, 24 * 10);
+      made.push(job);
+    }
+    const [older, newer] = made as [Job, Job];
+    // No release in the policy, and then one from whose image no run was made: both still count.
+    expect((await ageLook(env)).failed).toBe("DirectProductsWaiting");
+    await image(newer, "c");
+    await releaseOf(newer);
+    await image(newer, "b");
+    expect((await ageLook(env)).lines[0]).toContain("unkeyed=2 ");
+    await releaseOf(newer);
+    expect(await ageLook(env)).toMatchObject({
+      failed: "DirectProductsWaiting",
+      lines: [
+        expect.stringContaining("unkeyed=1 copying=0 oldest_days=10 ineligible=0 superseded=1"),
+      ],
+    });
+    // The current one was stored: the older one alone is silent.
+    await sql(
+      env,
+      "UPDATE compute_pipeline_stamps SET product_swept_at = datetime('now') WHERE id = ?1",
+      newer.stampId,
+    );
+    expect(await ageLook(env)).toMatchObject({ failed: null, lines: [], age: { superseded: 1 } });
+    expect(older.stampId).toBeLessThan(newer.stampId);
+  }, 30_000);
+
+  test("a backlog of copied products, of the current version and an older one, raises nothing (MUTATION: count copied products as waiting)", async () => {
+    const env = envOf(OFF);
+    const made: Job[] = [];
+    for (const [version, digit] of [
+      ["1.0.0-b6", "a"],
+      ["1.0.0-b6", "a"],
+      ["1.0.0-b7", "b"],
+    ] as const) {
+      const { job } = await runJob(env, { wait: true });
+      await versionOf(job, version);
+      await image(job, digit);
+      await endedAgo(job, 24 * 20);
+      made.push(job);
+    }
+    await releaseOf(made[2] as Job);
+    expect(await ageLook(env)).toEqual({
+      failed: null,
+      lines: [],
+      age: {
+        storing: true,
+        unkeyed: 0,
+        copying: 0,
+        oldest_days: null,
+        ineligible: 0,
+        superseded: 2,
+        copied: 1,
+      },
+    });
   }, 30_000);
 });
 

@@ -110,6 +110,7 @@ import { fetchAndSyncDataPapers } from "./services/data-papers-sync";
 import { drainEmbeddingDirty, embedsNonPublic } from "./services/dataset-search";
 import { DEV_EPHEMERAL_BAND_END, DEV_EPHEMERAL_BAND_START } from "./services/datasetId";
 import { deleteDatasetCascade } from "./services/deletion";
+import { runDirectStoreAgeCron } from "./services/direct-store-age";
 import { reconcileReservedVersionDois } from "./services/doi-reconcile";
 import {
   getAdminEmailsForCategory,
@@ -1953,6 +1954,14 @@ const workerHandlers = recordHandlerFailures({
               err instanceof Error ? err.name : typeof err,
             ),
           ),
+      );
+      // The products that went direct and have waited 3 days or more to be stored (ADR 0175): one D1 read and at most
+      // one line, and a failed heartbeat of its own at 7 days while the owner's storing switch is on. Apart from the
+      // storing passes, so it says what they miss. PRODUCTION-ONLY, and it writes nothing.
+      ctx.waitUntil(
+        beat("direct-store-age", () => runDirectStoreAgeCron(env)).catch((err) =>
+          console.error("[direct-store-age] failed:", errorDetail(err)),
+        ),
       );
       // #969 (epic #967 Phase 2): reclassify falsely-complete imports, retry
       // incomplete/failed/quarantined ones, and blocklist + report ones whose

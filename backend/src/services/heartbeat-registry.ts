@@ -309,6 +309,8 @@ const ENTRIES: HeartbeatEntry[] = [
   worker("compute-tenant-week", "daily"),
   worker("compute-retention", "daily"),
   worker("compute-derivatives-sweep", "daily"),
+  // Fails while a direct product has waited 7 days to be stored (services/direct-store-age.ts).
+  worker("direct-store-age", "daily"),
   worker("import-retry", "daily"),
   worker("import-issue-sweep", "daily"),
   worker("import-coverage", "daily"),
