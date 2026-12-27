@@ -255,7 +255,7 @@ export function registerComputeDerivativeAdminRoutes(admin: AdminRouter): void {
         ...(body.data.pass === undefined ? {} : { scope: body.data.pass }),
       });
       if (!result.available) return refuseDerivative(c, "derivatives_unavailable");
-      const { available: _available, work, ...rest } = result;
+      const { available: _available, work, undone: _undone, ...rest } = result;
       const counts = { ...rest, ...work };
       // Counts only: what a sync did, never a key or a path.
       await auditLogStatement(c.env.DB, {

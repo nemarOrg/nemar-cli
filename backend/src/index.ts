@@ -83,6 +83,7 @@ import {
   sweepComputeCancellations,
 } from "./services/compute-advance";
 import {
+  DirectPassFailed,
   derivativesLogLine,
   runComputeDerivativesCron,
   runComputeDerivativesTickCron,
@@ -1192,12 +1193,13 @@ const workerHandlers = recordHandlerFailures({
       return;
     }
     // The products that went straight into the public store (ADR 0175, amendment of 2026-12-26): keyed, verified
-    // where they are and stored, on their own invocation (production's DIRECT_STORE_CRON, every 15 minutes), whose
-    // memory, CPU and allowances the 30-minute tick could not share. It returns here, before the daily section.
+    // where they are and stored, on their own invocation (production's DIRECT_STORE_CRON, every 15 minutes), because
+    // the 30-minute tick has no CPU time or allowances to spare for it. It returns here, before the daily section.
     // PRODUCTION-ONLY, and not in staging's triggers or DEV_CRON_ALLOWLIST: it writes to and deletes from the public
     // bucket. It also refuses outside exact production on its own, and does nothing, not even a read of D1, unless
     // the owner's COMPUTE_DERIVATIVES_CRON is exactly "1". Its bounds are in services/compute-direct-pass.ts. It makes
-    // no DOI and sends no mail. One line, only when it did something.
+    // no DOI and sends no mail. One line, only when it did something. A pass that could not look at its work rejects,
+    // so its heartbeat says so, and the line of what it did all the same comes first.
     if (event.cron === DIRECT_STORE_CRON) {
       if (isExactProduction(env)) {
         ctx.waitUntil(
@@ -1209,12 +1211,12 @@ const workerHandlers = recordHandlerFailures({
               if (log?.level === "error") console.error(log.line);
               else if (log) console.log(log.line);
             })
-            .catch((err) =>
-              console.error(
-                "[compute-direct-store] pass failed:",
-                err instanceof Error ? err.name : typeof err,
-              ),
-            ),
+            .catch((err) => {
+              const done =
+                err instanceof DirectPassFailed && derivativesLogLine(err.result, "direct");
+              if (done) console.error(done.line);
+              console.error("[compute-direct-store] pass failed:", errorDetail(err));
+            }),
         );
       }
       return;

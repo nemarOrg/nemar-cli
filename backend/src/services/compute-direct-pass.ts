@@ -3,15 +3,19 @@
  * trigger and in an invocation of its own. `runComputeDirectStoringCron` and `syncDerivatives` with the scope `direct`
  * (`compute-derivatives.ts`) work within them, and `directPassWorstCase` counts what they come to.
  *
- * WHY ITS OWN TRIGGER. The 30-minute tick shares one invocation's memory, CPU and allowances with sixteen other jobs, so
+ * WHY ITS OWN TRIGGER. The 30-minute tick shares one invocation's CPU time and allowances with sixteen other jobs, so
  * it may verify 50 files. The archive is over a million. Here a pass verifies up to 4,000, 96 times a day.
+ * MEMORY IS SHARED ALL THE SAME: the 128 MB are an isolate's, and Cloudflare may give the isolate that runs a pass other
+ * invocations at the same time, requests to the API among them. So a pass is held well under it by the bounds of
+ * `compute-direct-verify.ts`, and what is left for the others is to be measured beside real traffic.
  *
- * WHAT A PASS READS IN D1 WHEN THERE IS NOTHING TO DO. Two statements. One reads the rows that are still copying, by
- * their own index: none. The other reads the pipeline jobs that ended in the last `DIRECT_RECENT_HOURS` hours, by the
- * index of the jobs with results, and for each its stamp and whether that has a derivative: four rows a job. A stamp
- * that window has passed over (its dataset came to qualify later, a stopped trigger) is found by the scan of every
- * stamp, which `isFullDirectPass` gives six passes a day, by the daily pass and by a manual sync. No pass counts the
- * stamps that still wait for their addresses.
+ * WHICH STAMPS A PASS LOOKS AT. Most passes look at the pipeline jobs that ended in the last `DIRECT_RECENT_HOURS`
+ * hours, by the index of the jobs with results: four rows of D1 a job. A stamp that window has passed over (its dataset
+ * came to qualify later, a stopped trigger, more work than the passes could take) is found by a scan of every stamp.
+ * One starts every hour (`isFullDirectPass`), and while it has more than a page to look at, every pass goes on with it
+ * from where the last one stopped (`DIRECT_SCAN_AUDIT_ACTION`): so with U undecided stamps each is looked at within
+ * U / `DIRECT_PASS_STAMPS` passes of the scan's start, rounded up, whatever became of the others. A manual direct pass
+ * takes the same turns. No scheduled direct pass counts the stamps that still wait for their addresses.
  */
 
 /** Every 15 minutes, on minutes no other trigger has. Production's only. */
@@ -45,42 +49,56 @@ export const DIRECT_PASS_WORK_MS = 150_000;
 /** How long after its job ended a stamp is looked for by the passes that scan the recent jobs only. */
 export const DIRECT_RECENT_HOURS = 6;
 
-/** The hours between two passes that look at every stamp. */
-const FULL_PASS_EVERY_HOURS = 4;
-
-/** Whether the pass that starts at `at` looks at every stamp: the first of every fourth hour (UTC). */
+/** Whether the pass that starts at `at` starts a scan of every stamp: the first of each hour. */
 export function isFullDirectPass(at: Date): boolean {
-  return at.getUTCHours() % FULL_PASS_EVERY_HOURS === 0 && at.getUTCMinutes() < 15;
+  return at.getUTCMinutes() < 15;
 }
 
-/** What a pass costs at its worst, from its bounds. */
-interface PassCost {
+/** What a pass does, in what it costs. */
+export interface DirectPassUse {
+  stamps: number;
+  rows: number;
+  groups: number;
+  /** Requests for files and listings, and those sent again. */
+  requests: number;
+  retries: number;
+  /** Stored checkpoints resolved. */
+  resolved: number;
+}
+
+/** What a pass costs. */
+export interface PassCost {
   subrequests: number;
   d1: number;
 }
 
 /**
- * The subrequests of one direct pass at its worst, and the D1 queries among them (a batch is one). At the bounds above:
- * 5,044, and 294 in D1, each about half of SUBREQUESTS_PER_INVOCATION and a third of D1_QUERIES_PER_INVOCATION.
- *   the scans: the stamps, the rows, the stored checkpoints, and in a manual pass the count of stamps that wait: 4;
- *   a stamp: 13, and 4 in D1, as `derivativeTickWorstCase` counts them, with its product list;
- *   a row: 11, and 3 in D1: its turn, its list (or, for a row keyed with none, its declaration and its manifest, 3),
- *     one request that asks whether the store answers, the record, the version, two descriptions, the store and the
- *     list's delete; a row that ends for a runner fact takes less, and one that reads nothing gives its turn back (2);
- *   the files and the listings, by the requests each takes (`directRequestsOf`), and the retries;
- *   a group: the count of its files;
- *   a stored checkpoint resolved, up to the stamps and rows of the pass: 5, all in D1.
+ * The most a direct pass that does `use` costs in subrequests, and the D1 queries among them. A batch is one query, as
+ * Cloudflare counts it (`lib/invocation-budget.ts`).
+ *   the pass: the place of the scan read and kept, the stamps, the rows, the stored checkpoints, the history of the
+ *     policy (read once for each of its versions) and, in a manual pass, the count of the stamps that wait: 7, all D1;
+ *   a stamp: 6 in D1 (the policy's version twice, the insert, the key's holder, the dataset, the skip) and 11 besides
+ *     (its declaration, specification, table, record, manifest of 2 and per-store file, the product list, the release's
+ *     manifest twice, and one to spare as `derivativeTickWorstCase` counts it);
+ *   a row: 4 in D1 (its turn, the policy's version, the dataset's version, its end) and 9 besides (its list, or for a
+ *     row keyed with none its declaration and its manifest, 3; one request that asks whether the store answers; the
+ *     release's manifest, the record, two descriptions and the list's delete);
+ *   a group: the count of its files, D1;
+ *   a stored checkpoint: 2 in D1, a read and a batch.
  */
+export function directPassCost(use: DirectPassUse): PassCost {
+  const d1 = 7 + 6 * use.stamps + 4 * use.rows + use.groups + 2 * use.resolved;
+  return { subrequests: d1 + 11 * use.stamps + 9 * use.rows + use.requests + use.retries, d1 };
+}
+
+/** The cost of a pass at every one of its bounds: 5,037 subrequests, 247 of them D1 queries. */
 export function directPassWorstCase(): PassCost {
-  const decided = DIRECT_PASS_STAMPS + DIRECT_PASS_ROWS;
-  const shared = 4 + DIRECT_PASS_GROUPS + 5 * decided;
-  return {
-    subrequests:
-      shared +
-      13 * DIRECT_PASS_STAMPS +
-      11 * DIRECT_PASS_ROWS +
-      DIRECT_PASS_REQUESTS +
-      DIRECT_PASS_RETRIES,
-    d1: shared + 4 * DIRECT_PASS_STAMPS + 3 * DIRECT_PASS_ROWS,
-  };
+  return directPassCost({
+    stamps: DIRECT_PASS_STAMPS,
+    rows: DIRECT_PASS_ROWS,
+    groups: DIRECT_PASS_GROUPS,
+    requests: DIRECT_PASS_REQUESTS,
+    retries: DIRECT_PASS_RETRIES,
+    resolved: DIRECT_PASS_STAMPS + DIRECT_PASS_ROWS,
+  });
 }
