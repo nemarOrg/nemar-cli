@@ -2,8 +2,10 @@ import {
   type AttestationUpstreamDecision,
   attestationUpstreamDecision,
 } from "../../../shared/attestation-upstream.js";
+import { ORIGIN_UNKNOWN, originOfText } from "../../../shared/dataset-origin.js";
 import { applyEditWithAudit } from "../db/audit-log";
 import type { Bindings } from "../types/bindings";
+import { ORIGIN_SET_SQL, originParams } from "./dataset-origin";
 import { getDatasetsToken } from "./github-auth";
 import { getFileContent } from "./github/contents";
 import { errorWords } from "./publication-review-log";
@@ -47,9 +49,16 @@ export async function reconcileAttestationUpstream(
       env.DB.prepare(
         `UPDATE datasets SET attestation = json_set(attestation, '$.upstream_source', ?,
           '$.upstream_source_attested', CASE WHEN json_type(attestation, '$.upstream_source_attested') IS NULL THEN ? ELSE json_extract(attestation, '$.upstream_source_attested') END,
-          '$.upstream_source_derived_at', ?)
+          '$.upstream_source_derived_at', ?), ${ORIGIN_SET_SQL}
          WHERE dataset_id = ? AND attestation = ? AND visibility = 'private' AND first_published_at IS NULL`,
-      ).bind(current, previous, new Date().toISOString(), datasetId, row.attestation),
+      ).bind(
+        current,
+        previous,
+        new Date().toISOString(),
+        ...originParams(originOfText(current) ?? ORIGIN_UNKNOWN),
+        datasetId,
+        row.attestation,
+      ),
       {
         userId,
         action: "attestation_upstream_derived",

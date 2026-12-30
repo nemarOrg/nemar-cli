@@ -89,7 +89,7 @@ const ELECTRODE_SYSTEM_VALUES = [
 const POWERLINE_VALUES = ["50", "60"] as const;
 const ZARR_STATUS_VALUES = ["ready", "pending", "failed"] as const;
 /** Reuses the contract's `source` enum rather than re-deriving it, so the two
- *  can't drift (`datasetSourceSchema.options` is `["openneuro","nemar","gin","other"]`). */
+ *  can't drift. */
 const SOURCE_VALUES = datasetSourceSchema.options;
 
 /**

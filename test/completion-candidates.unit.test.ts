@@ -160,14 +160,14 @@ describe("regression: --flag=value single-token form (zsh/fish tokenize this way
   test("an empty value after '=' offers every value for that flag, still prefixed", () => {
     const result = getCandidates(buildSourceProgram(), ["list", "--source="]);
     expect(result.sort()).toEqual(
-      ["--source=openneuro", "--source=nemar", "--source=gin", "--source=other"].sort(),
+      datasetSourceSchema.options.map((source) => `--source=${source}`).sort(),
     );
   });
 
   test("a boolean flag before '=' offers nothing (it takes no value to complete)", () => {
     // The flag is deliberately named `--source`, and deliberately declared
     // BOOLEAN (no `<value>`), so that staticEnumFor("--source") would happily
-    // return the four source values if the takes-a-value guard were dropped.
+    // return the source values if the takes-a-value guard were dropped.
     //
     // The obvious version of this test used `--doi` and proved nothing:
     // `valueCandidatesFor` returns [] for a boolean flag anyway, so removing
@@ -206,7 +206,7 @@ describe("regression: --flag = value split-token form (bash's default COMP_WORDB
     list.addOption(new Option("--source <values>"));
 
     const result = getCandidates(program, ["list", "--source", "=", ""]);
-    expect(result.sort()).toEqual(["gin", "nemar", "openneuro", "other"]);
+    expect(result.sort()).toEqual([...datasetSourceSchema.options].sort());
   });
 });
 

@@ -75,6 +75,7 @@ import {
 import { forgetRunStatements } from "./copy-lanes-record";
 import { type DataCiteEnrichment, nemarMetadataToEnrichment, parseNemarMetadata } from "./datacite";
 import { publishImportAvailability } from "./dataset-availability";
+import { settleDatasetOrigin } from "./dataset-origin";
 import { runEnrichmentForDataset } from "./dataset-reindex";
 import {
   type DoiProvider,
@@ -1009,6 +1010,8 @@ async function stepRepoPublic(c: ApproveStepContext): Promise<RespondOutcome | u
           );
         }
       }
+
+      await settleDatasetOrigin(c.env, { datasetId, repo: repoName });
 
       // Update dataset visibility in database to match GitHub repo visibility,
       // and record the first publication of the depositor's identity in the

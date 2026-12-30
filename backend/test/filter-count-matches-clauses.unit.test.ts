@@ -242,7 +242,7 @@ describe("the filter cap counts what the query builders act on", () => {
     );
     params.push(25); // the page's LIMIT
     expect(params.length).toBeLessThanOrEqual(MAX_BOUND_PARAMS);
-    expect(params.length).toBe(52);
+    expect(params.length).toBe(67);
   });
 });
 

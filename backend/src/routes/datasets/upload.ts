@@ -10,6 +10,7 @@ import { z } from "zod";
 import { ATTESTATION_UPSTREAM_MAX } from "../../../../shared/attestation-upstream.js";
 import { accountCopy } from "../../../../shared/contract/account-copy.js";
 import type { AccountKind } from "../../../../shared/contract/user.js";
+import { originOfDeposit } from "../../../../shared/dataset-origin.js";
 import type { UploaderPreflight } from "../../../../shared/identifier-screen-report.js";
 import {
   type StorageRoot,
@@ -27,6 +28,7 @@ import {
   hasHeadroomForNewDataset,
 } from "../../services/bucket-policy";
 import { centralCheckDispatchOn } from "../../services/central-check-dispatch";
+import { ORIGIN_SET_SQL, originParams } from "../../services/dataset-origin";
 import { generateDatasetId, isSandboxDatasetId, isValidDatasetId } from "../../services/datasetId";
 import { isNonProductionEnv } from "../../services/environment";
 import {
@@ -260,8 +262,8 @@ export const ATTESTATION_SET_SQL = `attestation = (
 function attestationSetParams(
   column: string,
   preflight: UploaderPreflight | null,
-): [number, string, string] {
-  return [preflight ? 1 : 0, column, column];
+): [number, string, string, string, string | null] {
+  return [preflight ? 1 : 0, column, column, ...originParams(originOfDeposit(column))];
 }
 
 // Sandbox file size limit: 10MB total in production (sandbox is for exercising
@@ -621,7 +623,9 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
         if (attestationColumn) {
           try {
             await db
-              .prepare(`UPDATE datasets SET ${ATTESTATION_SET_SQL} WHERE dataset_id = ?`)
+              .prepare(
+                `UPDATE datasets SET ${ATTESTATION_SET_SQL}, ${ORIGIN_SET_SQL} WHERE dataset_id = ?`,
+              )
               .bind(...attestationSetParams(attestationColumn, preflight.preflight), datasetId)
               .run();
             attestationStored = true;
@@ -822,8 +826,8 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
           const claimed = await db
             .prepare(
               `INSERT INTO datasets (dataset_id, name, description, owner_user_id, github_repo, is_sandbox, visibility,
-                subject_count, file_size, attestation, storage_location)
-             VALUES (?, ?, ?, ?, '', ?, 'private', ?, ?, ?, ?)
+                subject_count, file_size, attestation, storage_location, source, source_id)
+             VALUES (?, ?, ?, ?, '', ?, 'private', ?, ?, ?, ?, ?, ?)
              RETURNING dataset_id, storage_location`,
             )
             .bind(
@@ -836,6 +840,8 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
               seed.bytes,
               attestationColumn,
               location,
+              // Never NULL (ADR 0199): a deposit that declares no home is `unknown`.
+              ...originParams(originOfDeposit(attestationColumn)),
             )
             .first<StorageLocationRow>();
           if (!claimed) throw new Error("the claim returned no row");
@@ -1118,7 +1124,7 @@ export function registerUploadRoutes(datasetRoutes: DatasetsRouter): void {
       // the read above and this write cannot be overwritten, and there is one guard to test.
       const result = await db
         .prepare(
-          `UPDATE datasets SET ${ATTESTATION_SET_SQL} WHERE dataset_id = ? AND visibility = 'private' AND first_published_at IS NULL`,
+          `UPDATE datasets SET ${ATTESTATION_SET_SQL}, ${ORIGIN_SET_SQL} WHERE dataset_id = ? AND visibility = 'private' AND first_published_at IS NULL`,
         )
         .bind(
           ...attestationSetParams(

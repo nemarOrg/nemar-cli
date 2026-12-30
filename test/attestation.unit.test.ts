@@ -53,6 +53,21 @@ describe("attestationFromFlags", () => {
     });
   });
 
+  test.each(["unknown", " Unknown "])(
+    "an upstream source of %p is sent as none",
+    (upstreamSource) => {
+      const sent = attestationFromFlags({
+        depositType: "redistribution",
+        keyStatus: "retained",
+        confirmDeidentified: true,
+        affirmNoDuplicate: true,
+        upstreamSource,
+      });
+      expect(sent).not.toBeNull();
+      expect(sent).not.toHaveProperty("upstream_source");
+    },
+  );
+
   test("rejects partial flag combinations loudly", () => {
     expect(() => attestationFromFlags({ depositType: "owner" })).toThrow(/--key-status/);
     expect(() => attestationFromFlags({ keyStatus: "destroyed" })).toThrow(/--deposit-type/);

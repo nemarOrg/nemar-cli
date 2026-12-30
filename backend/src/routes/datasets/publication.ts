@@ -51,6 +51,7 @@ import {
 } from "../../services/approval-dispatch";
 import { reconcileAttestationUpstream } from "../../services/attestation-upstream";
 import { centralCheckDispatchOn } from "../../services/central-check-dispatch";
+import { settleDatasetOrigin } from "../../services/dataset-origin";
 import { isValidDatasetId } from "../../services/datasetId";
 import {
   NOT_TURNED_PUBLIC,
@@ -1718,6 +1719,7 @@ export function registerPublicationRoutes(datasetRoutes: DatasetsRouter): void {
       }
 
       // Step 3: Update database
+      await settleDatasetOrigin(c.env, { datasetId, repo: repoName });
       try {
         const published = await db
           .prepare(
