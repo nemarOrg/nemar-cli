@@ -230,7 +230,8 @@ This change keeps the first half, a new format name, and was decided as an amend
 
 The amendment of 2026-11-17 said that binding a bucket starts a daily pass that reads no switch.
 From this amendment on, the keying and copying of both storing crons, the daily pass and the 30-minute storing tick of ADR 0148 decision 9, read `COMPUTE_DERIVATIVES_CRON`, and are off unless it is exactly the string "1".
-It is the owner's switch: it is set in no table of `backend/wrangler-sccn.toml`, and `backend/test/compute-derivatives-cron-switch-flag.test.ts` fails a change that sets it there; only the owner turns it on, in a reviewed pull request that edits that test.
+It is the owner's switch: only the owner changes it, in a reviewed pull request that edits `backend/test/compute-derivatives-cron-switch-flag.test.ts`, which pins where `backend/wrangler-sccn.toml` sets it.
+It was set in no table until the owner's pull request of 2026-12-26 turned it on (`"1"`) in production's `[vars]`, its one place.
 
 While it is off, storing is manual: an administrator advances the store with `POST /admin/compute/derivatives/sync`, which runs one bounded pass and reads no switch, so a finished run's `stored` checkpoint resolves, and a child recipe of ADR 0148 can start, only after such a sync.
 The storing tick does nothing at all, since it never ran retention.
@@ -239,8 +240,8 @@ In production a row is due only once its dataset's deletion dates it, since [ADR
 Decisions 1 to 7 and every earlier amendment are unchanged: a key, a row and an object stored by hand are the same as one stored by a cron.
 
 **Why.**
-Copying every finished product into the store is the part the owner wants done by hand for now, while expiry and deletion cleanup must not wait on anyone.
-The store's copy step is to be replaced by a design in which the runner uploads a product directly and nothing is copied; that design gets its own ADR, and until it lands this switch stays off.
+Copying every finished product into the store was the part the owner wanted done by hand at first, while expiry and deletion cleanup must not wait on anyone.
+The store's copy step is to be replaced by a design in which the runner uploads a product directly and nothing is copied; that design got its own ADR ([ADR 0175](0175-a-pipeline-product-is-uploaded-once-into-a-public-store-beside-its-datasets-zarr-copy.md)), whose products this switch keys and verifies too, and the switch stayed off until 2026-12-26.
 
 **Why an amendment and not a new ADR.**
 The verdict of this ADR, what the store holds and how a key is made, is unchanged; the amendment changes only what starts a pass, which the amendment of 2026-11-17 had stated, and points from that sentence here.
