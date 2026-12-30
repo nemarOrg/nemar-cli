@@ -28,9 +28,45 @@ import { versionTagSchema } from "./version.js";
  */
 export const NEUROSCHEMA_VERSION = "0.6.2";
 
-/** neuroschema `source` enum. */
-export const datasetSourceSchema = z.enum(["openneuro", "nemar", "gin", "other"]);
+/**
+ * Where a dataset was first available: the values of `datasets.source` (ADR 0199), and the
+ * vocabulary of the `source` facet. `source_id` is its address there (a DOI or a URL).
+ *
+ * - `openneuro` is a mirror NEMAR imported and keeps in step (an `on` id), and nothing else. The
+ *   submission gate, the storage privacy check and the importer's dedup all read it as that, so a
+ *   deposit whose data came from OpenNeuro is `other`, with the OpenNeuro address in `source_id`.
+ * - `nemar`: first published on NEMAR.
+ * - `other`: a known home without a name here (a laboratory's site, a university's repository).
+ * - `unknown`: nobody could tell. NULL still means that nothing was recorded.
+ */
+export const datasetSourceSchema = z.enum([
+  "openneuro",
+  "nemar",
+  "zenodo",
+  "figshare",
+  "dataverse",
+  "osf",
+  "dryad",
+  "mendeley",
+  "physionet",
+  "bnci_horizon_2020",
+  "gin",
+  "scidb",
+  "huggingface",
+  "pennsieve",
+  "github",
+  "dandi",
+  "synapse",
+  "other",
+  "unknown",
+]);
 export type DatasetSource = z.infer<typeof datasetSourceSchema>;
+
+/**
+ * The `source` of a neuroschema v0.6.2 dataset document, a closed enum of that schema. It is not
+ * the catalog column: `buildDatasetMetadata` always writes `nemar` there.
+ */
+const neuroschemaSourceSchema = z.enum(["openneuro", "nemar", "gin", "other"]);
 
 /** 0/1 tri-state used across the catalog columns (1/0, or null = not classified). */
 const zeroOneNullable = z.union([z.literal(0), z.literal(1)]).nullable();
@@ -559,7 +595,7 @@ export const neuroschemaDatasetSchema = z
     doc_type: z.literal("dataset"),
     dataset_id: z.string().regex(/^[a-z]{2}\d+$/, "neuroschema dataset_id pattern"),
     name: z.string(),
-    source: datasetSourceSchema,
+    source: neuroschemaSourceSchema,
     recording_modality: z.array(z.string()).min(1),
     description: z.string().nullable().optional(),
     bids_version: z.string().nullable().optional(),

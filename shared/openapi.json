@@ -2055,8 +2055,23 @@
               "enum": [
                 "openneuro",
                 "nemar",
+                "zenodo",
+                "figshare",
+                "dataverse",
+                "osf",
+                "dryad",
+                "mendeley",
+                "physionet",
+                "bnci_horizon_2020",
                 "gin",
-                "other"
+                "scidb",
+                "huggingface",
+                "pennsieve",
+                "github",
+                "dandi",
+                "synapse",
+                "other",
+                "unknown"
               ],
               "description": "Source archive."
             },
@@ -2509,8 +2524,23 @@
               "enum": [
                 "openneuro",
                 "nemar",
+                "zenodo",
+                "figshare",
+                "dataverse",
+                "osf",
+                "dryad",
+                "mendeley",
+                "physionet",
+                "bnci_horizon_2020",
                 "gin",
-                "other"
+                "scidb",
+                "huggingface",
+                "pennsieve",
+                "github",
+                "dandi",
+                "synapse",
+                "other",
+                "unknown"
               ],
               "description": "Source archive."
             },

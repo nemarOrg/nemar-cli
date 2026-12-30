@@ -147,24 +147,32 @@ async function reviewDetail(): Promise<Record<string, unknown>> {
 }
 
 const shapes = [
-  { name: "concept DOI", previous: CONCEPT, entry: { DOI: VERSIONED }, current: VERSIONED },
+  {
+    name: "concept DOI",
+    previous: CONCEPT,
+    entry: { DOI: VERSIONED },
+    current: VERSIONED,
+    source: "zenodo",
+  },
   {
     name: "DOI query suffix",
     previous: "10.7910/DVN/SG9TMD&version=2.0",
     entry: { DOI: "10.7910/DVN/SG9TMD", Version: "2.0" },
     current: "10.7910/DVN/SG9TMD",
+    source: "dataverse",
   },
   {
     name: "broken supplement DOI",
     previous: "https://doi.org/10.1371/journal.pone.0000001.s001",
     entry: { DOI: "doi:10.5061/dryad.abc12" },
     current: "10.5061/dryad.abc12",
+    source: "dryad",
   },
 ];
 
 test.each(shapes)(
   "derives a corrected upstream source ($name)",
-  async ({ name, previous, entry, current }) => {
+  async ({ name, previous, entry, current, source }) => {
     const before = storeAttestation(previous);
     declares(entry);
     const res = await publish();
@@ -177,6 +185,12 @@ test.each(shapes)(
     expect(upstream_source_attested).toBe(previous);
     expect(new Date(upstream_source_derived_at).toISOString()).toBe(upstream_source_derived_at);
     expect(fields).toEqual({ ...JSON.parse(before), upstream_source: current });
+    // The recorded origin follows the corrected address (ADR 0199).
+    expect(
+      h.db
+        .query("SELECT source, source_id FROM datasets WHERE dataset_id = ?")
+        .get(PROD_DATASET) as object,
+    ).toEqual({ source, source_id: current.toLowerCase() });
     expect(
       auditRows().map(({ details, ...row }) => ({ ...row, details: JSON.parse(details) })),
     ).toEqual([

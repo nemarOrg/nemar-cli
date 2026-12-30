@@ -49,6 +49,9 @@ export const SANDBOX_ATTESTATION: DepositAttestation = {
   deidentified: true,
 };
 
+/** An unknown origin is sent as no origin: the server records it as `unknown` (ADR 0199). */
+const SAYS_UNKNOWN = /^\s*unknown\s*$/i;
+
 /**
  * Build an attestation purely from flags. Returns null when no attestation
  * flags were given at all; throws on incomplete or inconsistent combinations
@@ -96,7 +99,9 @@ export function attestationFromFlags(options: AttestationFlagOptions): DepositAt
   };
   if (depositType === "redistribution") {
     attestation.no_duplicate = true;
-    if (upstreamSource) attestation.upstream_source = upstreamSource;
+    if (upstreamSource && !SAYS_UNKNOWN.test(upstreamSource)) {
+      attestation.upstream_source = upstreamSource;
+    }
   } else if (upstreamSource) {
     throw new Error("--upstream-source only applies to --deposit-type redistribution.");
   }
@@ -172,10 +177,12 @@ export async function promptForAttestation(): Promise<DepositAttestation> {
         type: "input",
         name: "upstream",
         message:
-          "Upstream source of this dataset in its original form (URL or accession; blank if none):",
+          'Where was this dataset first released (DOI or URL of the data, not of an article; "unknown" if you cannot tell)?',
+        validate: (answer: string) =>
+          answer.trim() !== "" || 'Give the DOI or URL of the data, or type "unknown".',
       },
     ]);
-    if (upstream.trim()) attestation.upstream_source = upstream.trim();
+    if (!SAYS_UNKNOWN.test(upstream)) attestation.upstream_source = upstream.trim();
   }
 
   const { deidentified } = await inquirer.prompt<{ deidentified: boolean }>([
@@ -207,7 +214,16 @@ export async function resolveAttestation(
   isTty: boolean = process.stdin.isTTY === true,
 ): Promise<DepositAttestation> {
   const fromFlags = attestationFromFlags(options);
-  if (fromFlags) return fromFlags;
+  if (fromFlags) {
+    if (fromFlags.deposit_type === "redistribution" && !fromFlags.upstream_source) {
+      console.warn(
+        chalk.yellow(
+          "No --upstream-source given: the dataset is recorded with an unknown origin. Pass the DOI or URL where the data were first released.",
+        ),
+      );
+    }
+    return fromFlags;
+  }
   if (!isTty) {
     throw new Error(
       `Deposit attestation required: run interactively, or pass --deposit-type, --key-status, and --confirm-deidentified (plus --affirm-no-duplicate for redistribution). --yes does not substitute for attestation. Terms: ${CONTRIBUTOR_TERMS_URL}`,

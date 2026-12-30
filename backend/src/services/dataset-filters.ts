@@ -303,6 +303,13 @@ export function assertBoundParamBudget(params: readonly unknown[], context: stri
   }
 }
 
+/**
+ * The upstream accession (`ds005342`) by substring. An address (a DOI or a URL, ADR 0199) always has
+ * a slash and is left out: a search for `osf` or `emg` must not match every address that contains it.
+ */
+const SOURCE_ACCESSION_LIKE_SQL =
+  "(d.source_id NOT LIKE '%/%' AND LOWER(d.source_id) LIKE ? ESCAPE '\\')";
+
 export function buildDatasetFilterClauses(
   params: (string | number)[],
   opts: DatasetFilterOptions,
@@ -313,18 +320,11 @@ export function buildDatasetFilterClauses(
     const pattern = `%${escapeLikePattern(opts.search.toLowerCase())}%`;
     const match = buildFtsMatch(opts.search);
     if (match) {
-      clauses +=
-        " AND (LOWER(d.dataset_id) LIKE ? ESCAPE '\\'" +
-        " OR LOWER(COALESCE(d.source_id, '')) LIKE ? ESCAPE '\\'" +
-        " OR d.id IN (SELECT rowid FROM datasets_fts WHERE datasets_fts MATCH ?))";
+      clauses += ` AND (LOWER(d.dataset_id) LIKE ? ESCAPE '\\' OR ${SOURCE_ACCESSION_LIKE_SQL} OR d.id IN (SELECT rowid FROM datasets_fts WHERE datasets_fts MATCH ?))`;
       params.push(pattern, pattern, match);
     } else {
       // No FTS-usable tokens (e.g. all punctuation): fall back to id/name LIKE.
-      clauses +=
-        " AND (LOWER(d.dataset_id) LIKE ? ESCAPE '\\'" +
-        " OR LOWER(COALESCE(d.source_id, '')) LIKE ? ESCAPE '\\'" +
-        " OR LOWER(d.name) LIKE ? ESCAPE '\\'" +
-        " OR LOWER(COALESCE(d.description, '')) LIKE ? ESCAPE '\\')";
+      clauses += ` AND (LOWER(d.dataset_id) LIKE ? ESCAPE '\\' OR ${SOURCE_ACCESSION_LIKE_SQL} OR LOWER(d.name) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(d.description, '')) LIKE ? ESCAPE '\\')`;
       params.push(pattern, pattern, pattern, pattern);
     }
   }
